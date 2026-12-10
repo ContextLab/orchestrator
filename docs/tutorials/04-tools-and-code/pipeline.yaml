@@ -40,12 +40,17 @@ steps:
     function: helpers.py:summarize
     inputs: {tests: $fix}
 
+  - id: lines
+    tool: count_lines              # a custom tool called by code: counting needs no model
+    args: {path: solution.py}
+
   - id: describe
-    instruction: Use count_lines on solution.py and test_solution.py, then describe the code in two sentences.
-    tools: [count_lines, read_file]
-    output: {description: string, solution_lines: integer}
+    instruction: Read solution.py and describe the code in two sentences.
+    tools: [read_file]
+    output: {description: string}
 
 outputs:
   passed: $fix.exit_code == 0
   test_summary: $size
+  solution_lines: $lines.lines
   description: $describe.description

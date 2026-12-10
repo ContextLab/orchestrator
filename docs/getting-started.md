@@ -89,6 +89,7 @@ Each run writes a folder under `runs/`:
 
 - `events.jsonl` records every step, model call, tool call, check and agent transcript.
 - `outputs.json` holds the pipeline's outputs.
+- `report.md` shows the inputs and outputs in readable form (`--pdf` also writes `report.pdf`).
 - `workspace/` holds files the agents wrote.
 
 If a run fails, `orchestrator run hello.yaml --resume runs/<folder>` reruns it and reuses every step

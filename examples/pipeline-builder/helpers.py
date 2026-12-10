@@ -29,7 +29,8 @@ def assess_trial(trial: dict | None, reviews: list[str], error: str | None = Non
     """Problems with the trial run's outputs, judged against the interface contract. ``error`` is
     why the trial run failed (``$errors.trial``), if it did."""
     if trial is None:
-        return [f"the trial run of the pipeline failed at run time (it validated, but a step failed): {error}"]
+        return ["the trial run of the pipeline failed at run time "
+                f"(it validated, but a step failed): {error}"]
     found = []
     labels, share = trial.get("labels"), trial.get("share_positive")
     if not isinstance(labels, list) or len(labels) != len(reviews):

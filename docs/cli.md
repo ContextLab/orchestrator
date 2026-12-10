@@ -19,7 +19,11 @@ orchestrator draft OUTLINE [options]    turn numbered steps or bullets into a pi
 | `--runs-dir DIR` | where run folders go (default `runs/`) |
 | `--workspace DIR` | the agents' working directory (default `<run folder>/workspace`) |
 | `--resume RUN_DIR` | rerun in an earlier run's folder, reusing steps whose definition and inputs are unchanged |
+| `--pdf` | also convert the run's `report.md` to `report.pdf` (needs [pandoc](https://pandoc.org/installing.html) and a LaTeX engine) |
 | `--quiet` | no progress output |
+
+Every run writes `report.md` in its run folder: the inputs, each output in readable form (markdown
+text as written, lists of records as tables) and the files the run left in its workspace.
 
 The exit status is 0 on success, 1 if the run failed (the failing step's path and the location of its
 record are printed), and 2 if the pipeline is invalid.
@@ -62,8 +66,18 @@ into a pipeline. It runs a built-in pipeline:
 
 1. Code splits the outline into numbered items (`2.1` for a sub-bullet of item 2).
 2. An agent plans a step for every item. A code check rejects any plan that leaves an item uncovered.
-3. Another agent writes the YAML from the plan and the syntax reference. The validator, a check that
-   every planned step, input and output is present, and an independent reviewer must all accept it.
+   The plan gives a model only work that needs judgement or language (rating, summarizing, writing).
+   Exact work (calling an API, parsing XML or CSV, counting, sorting, formatting) is planned as code:
+   an expression, a tool step, or a Python function.
+3. Another agent writes the YAML from the plan and the syntax reference, plus `helpers.py` with the
+   Python functions the pipeline calls and `test_helpers.py` with tests for them. The validator, a
+   check that every planned step, input and output is present, the helpers' tests and an independent
+   reviewer must all accept it.
+
+The helpers' tests make real calls (network requests, files) on your machine while drafting.
+`--no-test` skips running them; they are still checked for syntax and for a test per function.
+`helpers.py` and `test_helpers.py` are written beside the `-o` file (without `-o`, in the run folder),
+and the pipeline needs `helpers.py` beside it to run. Read the helpers as you would read the YAML.
 
 Anything the outline leaves open (sources, limits, formats) is decided by the planner and listed as
 an assumption, both on stderr and as a comment block at the top of the file. Read them before running
@@ -77,4 +91,5 @@ orchestrator validate profiles.yaml && orchestrator run profiles.yaml -i 'compan
 - `--name`: name for the new pipeline.
 - `--model`: the default model for the new pipeline's agent steps.
 - `--notes`: anything else the author should know, such as tools, constraints or pipeline files to reuse.
+- `--no-test`: do not run the drafted helpers' tests.
 - `-m`: the model used for drafting itself, as with `run`.

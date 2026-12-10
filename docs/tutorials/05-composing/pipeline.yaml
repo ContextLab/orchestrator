@@ -31,7 +31,8 @@ steps:
         model: author
         instruction: |
           Write an orchestrator pipeline (YAML) with one input `text` (string) and one output
-          `words` (integer): the number of words in the text, counted by an agent step.
+          `words` (integer): the number of words in the text. Counting is exact work, so use a
+          value step (an expression), not an agent.
           Declare models: {default: "anthropic:claude-haiku-5-5"}. Reply with the YAML only.
           Error from your previous attempt, if any: {{error}}
 

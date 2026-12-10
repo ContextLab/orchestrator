@@ -75,8 +75,7 @@ orchestrator run docs/tutorials/05-composing/pipeline.yaml \
   ...
   > build#0/design [anthropic:claude-sonnet-5-5]
   ✓ build#0/design (2.4s)
-  * build#0/trial: running pipeline 'count-words'
-        > build#0/trial/count [anthropic:claude-haiku-5-5]
+  * build#0/trial: running pipeline 'word-count'
 * build: condition met after 1 iteration(s)
 {
   "translations": [
@@ -84,14 +83,16 @@ orchestrator run docs/tutorials/05-composing/pipeline.yaml \
     {"translation": "早起きは三文の徳、しかし二番目のネズミがチーズを手に入れる。", "faithful": true, ...}
   ],
   "generated": {
-    "yaml": "name: count-words\n...",
+    "yaml": "name: word-count\n...",
     "outputs": {"words": 13}
   }
 }
 ```
 
-The agent wrote a valid pipeline (`count-words`) on its first attempt. When it ran, the pipeline
-returned 13, which is correct.
+The agent wrote a valid pipeline (`word-count`) on its first attempt. It counts with a value step,
+`len([w for w in split($inputs.text) ...])`, so running it calls no model, and it returned 13, which
+is correct. (An earlier version of this tutorial asked for the count to be done by an agent step.
+Counting is exact work: give it to code, and give models only what needs judgement or language.)
 
 ## Where to go from here
 

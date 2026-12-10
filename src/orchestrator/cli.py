@@ -12,6 +12,7 @@ import yaml
 
 from .drafting import DRAFT_PIPELINE
 from .plot import plot_file
+from .report import ReportError
 from .runtime import RunFailed, run
 from .spec import (
     AgentStep,
@@ -113,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--workspace", help="workspace directory (default: <run dir>/workspace)")
     p_run.add_argument("--resume", help="run directory of an earlier run to resume")
     p_run.add_argument("--quiet", action="store_true", help="no progress output")
+    p_run.add_argument("--pdf", action="store_true",
+                       help="also write report.pdf next to report.md (needs pandoc)")
 
     p_val = sub.add_parser("validate", help="check pipelines without running them")
     p_val.add_argument("pipelines", nargs="+")
@@ -126,7 +129,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_draft = sub.add_parser("draft", help="turn an outline (numbered steps or bullets) into a pipeline")
     p_draft.add_argument("outline", help="file with the outline, or - to read it from stdin")
-    p_draft.add_argument("-o", "--output", help="where to write the pipeline (default: print it)")
+    p_draft.add_argument("-o", "--output",
+                         help="where to write the pipeline; helpers.py and test_helpers.py go beside it "
+                              "(default: print the pipeline; helpers go in the run's directory)")
     p_draft.add_argument("--name", default="", help="name for the new pipeline")
     p_draft.add_argument("--model", default=None,
                          help="default model for the new pipeline's agent steps")
@@ -134,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("-m", "--use-model", action="append", default=[], dest="draft_models",
                          help="model for drafting itself: provider:model, or alias=provider:model")
     p_draft.add_argument("--runs-dir", default="runs", help="where run records go (default: runs/)")
+    p_draft.add_argument("--no-test", action="store_true",
+                         help="do not run the drafted helpers' tests (they make real calls on this machine)")
     p_draft.add_argument("--quiet", action="store_true", help="no progress output")
 
     args = parser.parse_args(argv)
@@ -174,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run(
             args.pipeline, _inputs(args), models=_models(args.model), runs_dir=args.runs_dir,
             workspace=args.workspace, resume=args.resume, echo=None if args.quiet else sys.stderr,
+            pdf=args.pdf,
         )
         print(json.dumps(result.outputs, indent=2, ensure_ascii=False, default=str))
         return 0
@@ -183,11 +191,14 @@ def main(argv: list[str] | None = None) -> int:
     except RunFailed as exc:
         print(f"run failed: {exc}", file=sys.stderr)
         return 1
+    except ReportError as exc:
+        print(f"report: {exc}", file=sys.stderr)
+        return 1
 
 
 def _draft(args: argparse.Namespace) -> int:
     outline = sys.stdin.read() if args.outline == "-" else Path(args.outline).read_text()
-    inputs = {"outline": outline, "name": args.name, "notes": args.notes}
+    inputs = {"outline": outline, "name": args.name, "notes": args.notes, "test_helpers": not args.no_test}
     if args.model:
         inputs["model"] = args.model
     result = run(DRAFT_PIPELINE, inputs, models=_models(args.draft_models), runs_dir=args.runs_dir,
@@ -198,6 +209,11 @@ def _draft(args: argparse.Namespace) -> int:
         print(f"wrote {args.output}", file=sys.stderr)
     else:
         print(text)
+    folder = Path(args.output).parent if args.output else result.run_dir
+    for name, key in (("helpers.py", "helpers"), ("test_helpers.py", "tests")):
+        if result.outputs[key].strip():
+            (folder / name).write_text(result.outputs[key].rstrip() + "\n")
+            print(f"wrote {folder / name}", file=sys.stderr)
     assumptions = result.outputs["assumptions"]
     if assumptions:
         print("\nassumptions (things the outline did not say):", file=sys.stderr)

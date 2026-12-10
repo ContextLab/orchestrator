@@ -7,7 +7,11 @@ sure the plan covers every item, and validate the YAML that the author writes.
 
 from __future__ import annotations
 
+import ast
 import re
+import subprocess
+import sys
+import tempfile
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -75,8 +79,76 @@ def plan_covers_outline(output: dict[str, Any], items: list[dict[str, str]]) -> 
 
 
 def yaml_problems(output: dict[str, Any]) -> list[str]:
-    """Check: the pipeline YAML in ``output['yaml']`` is valid (an empty list means it is)."""
-    return problems(output["yaml"])
+    """Check: the pipeline YAML in ``output['yaml']`` is valid (an empty list means it is), with
+    ``output['helpers']`` (if any) saved beside it as helpers.py, which its function steps name."""
+    with tempfile.TemporaryDirectory() as tmp:
+        _stage(output, Path(tmp))
+        return problems(output["yaml"], base_dir=Path(tmp))
+
+
+def helpers_pass_tests(output: dict[str, Any], run: bool = True) -> list[str]:
+    """Check: every public function in helpers.py has a test in test_helpers.py, and (unless ``run``
+    is false) every test passes. The tests make real calls, so this runs the drafted code here."""
+    helpers, tests = output.get("helpers", "").strip(), output.get("tests", "").strip()
+    if not helpers:
+        return ["test_helpers.py was written but helpers.py is empty"] if tests else []
+    found = []
+    for name, source in (("helpers.py", helpers), ("test_helpers.py", tests)):
+        try:
+            ast.parse(source)
+        except SyntaxError as exc:
+            found.append(f"{name} line {exc.lineno}: {exc.msg}")
+    if found:
+        return found
+    untested = [f for f in _public_functions(helpers) if not re.search(rf"\b{f}\(", tests)]
+    if untested:
+        return [f"no test calls {', '.join(untested)} in test_helpers.py"]
+    if not run:
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        _stage(output, Path(tmp))
+        try:
+            proc = subprocess.run([sys.executable, "-c", _RUN_TESTS], cwd=tmp, capture_output=True,
+                                  text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            return ["the helper tests did not finish within 10 minutes"]
+    if proc.returncode != 0:
+        tail = (proc.stdout + proc.stderr).strip()[-3000:]
+        return [f"helper tests failed:\n{tail}"]
+    return []
+
+
+_RUN_TESTS = """
+import sys, traceback
+sys.path.insert(0, '.')
+import test_helpers
+tests = [(n, f) for n, f in vars(test_helpers).items() if n.startswith('test_') and callable(f)]
+failed = 0
+for name, fn in tests:
+    try:
+        fn()
+        print('passed', name)
+    except Exception:
+        failed += 1
+        print('FAILED', name)
+        traceback.print_exc(limit=4, file=sys.stdout)
+if not tests:
+    print('test_helpers.py defines no test_ functions')
+sys.exit(1 if failed or not tests else 0)
+"""
+
+
+def _stage(output: dict[str, Any], folder: Path) -> None:
+    """Write a drafted pipeline and its helpers into ``folder``, as ``orchestrator draft`` saves them."""
+    (folder / "pipeline.yaml").write_text(output["yaml"])
+    for name, key in (("helpers.py", "helpers"), ("test_helpers.py", "tests")):
+        if output.get(key, "").strip():
+            (folder / name).write_text(output[key])
+
+
+def _public_functions(source: str) -> list[str]:
+    return [node.name for node in ast.parse(source).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and not node.name.startswith("_")]
 
 
 def yaml_matches_plan(output: dict[str, Any], plan: dict[str, Any]) -> list[str]:

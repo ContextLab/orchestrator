@@ -1,8 +1,9 @@
 name: draft
 description: >
   Turn an outline (numbered steps or bullet points) into a valid orchestrator pipeline. Code splits
-  the outline into items; an agent plans a step for every item; another writes the YAML from the
-  plan and the syntax reference; the validator and an independent reviewer check it against the
+  the outline into items; an agent plans a step for every item, giving a model only the work
+  that needs judgement; another writes the YAML, plus Python helpers (with tests) for the exact
+  work. The validator, the helpers' tests and an independent reviewer check it against the
   outline. Gaps in the outline come back as stated assumptions, not silent guesses.
 
 inputs:
@@ -17,6 +18,10 @@ inputs:
     type: string
     default: anthropic:claude-sonnet-5-5
     description: the default model the new pipeline's agent steps should use
+  test_helpers:
+    type: boolean
+    default: true
+    description: run the drafted helpers' tests (they make real calls on this machine)
   notes:
     type: string
     default: ""
@@ -51,30 +56,40 @@ steps:
       - outputs: what the pipeline returns, each with a name and what it is.
       - steps, in order. Every outline item must be covered by at least one step (list the item ids
         in `covers`). Choose each step's kind:
-        * instruction: an agent does it (reading, writing, judging, deciding)
-        * tool: one built-in tool call with fixed arguments and no judgement (fetch a URL, run a
-          command, read or write a file)
-        * value: a computation on earlier results (counting, filtering, arithmetic)
+        * instruction: a model does it. Only for work that needs judgement or language: reading for
+          meaning, rating, classifying, summarizing, writing prose, choosing between options.
+        * value: a short computation on earlier results (counting, filtering by a rule, sorting by a
+          score, arithmetic, assembling a record or a markdown table from known fields).
+        * tool: one built-in tool call (read or write a file, fetch one URL).
+        * function: everything else that is deterministic, as a Python function written for this
+          pipeline in helpers.py: calling an API, building queries or URLs, parsing XML, JSON, CSV or
+          HTML, statistics, data cleaning by stated rules, formatting files. Name the function and
+          its arguments in `does`.
         * for_each / until / parallel: when the outline says "for each", "repeat until", "at the
           same time", and so on. Steps inside one of these name it as their `parent`.
         * pipeline: run another pipeline file the notes mention
-        Do not plan `function` steps; the user has not written Python helpers.
+        If a step would give a model work that code can do exactly, split it: code does the exact
+        part, the model only the judgement (a model gives scores; code sorts and filters by them).
       - Design rules:
-        * Structured data (XML, JSON, CSV, HTML tables) is parsed by code: an agent with run_python
-          that writes and runs the parser, never a model reading the raw text.
         * Ask for each piece of information once. If one input can be derived from another (rubric
           criteria from the rubric text), derive it in a step instead of asking for both.
         * Decide whether each input is the text itself or a file path, and say which in its
-          description; never let a step guess. Give each agent only the tools it needs for its job.
+          description. A file is read by a read_file tool step or a function, never by an agent
+          with a file tool; give each agent only the tools its judgement needs.
         * A review check that re-does research (web tools) is expensive: give a reviewer web tools only
           if the outline asks for verification, and then tell it how many sources to check.
         * Searches (web, arXiv, any database) aim for recall: query the topic's key phrase and
           close variants (synonyms, singular/plural), not every word of the topic joined with AND,
-          and leave precision to a later rating or filtering step. If a search finds nothing, the
-          step broadens the query and tries again before reporting that nothing exists; plan a check
-          that an empty result was reached only after a broadened search.
-        * Outputs written to files get a path input with a sensible default (for example
-          "draft-improved.md"), not a name built by string concatenation.
+          and leave precision to a later rating or filtering step. A search that finds nothing
+          broadens its query and tries again (in the function) before reporting that nothing
+          exists.
+        * Nothing may fail silently. Plan code checks for every result that could come back empty,
+          short or wrong without an error: an empty search, a list shorter than its input, a quote
+          that is not in the source text (`contains`), numbers outside their range, dates outside
+          the requested window.
+        * The result a person reads is a document: plan a step that writes it as a markdown file (a
+          path input with a sensible default such as "digest.md"), and return it as an output too.
+          Tables for people are markdown tables; tables for other programs are CSV files.
       - For each step, `produces` is the type of its result in the type syntax, and `checks` lists
         how its result can be verified (code-checkable properties first, a reviewer for the rest).
       - assumptions: everything you had to decide that the outline does not say (sources, formats,
@@ -90,7 +105,7 @@ steps:
       steps:
         - id: {type: string, description: a short snake_case step id}
           parent: {type: 'string?', description: id of the for_each/until/parallel step it is inside}
-          kind: enum[instruction, tool, value, for_each, until, parallel, pipeline]
+          kind: enum[instruction, tool, value, function, for_each, until, parallel, pipeline]
           does: string
           produces: string
           covers: list[string]
@@ -101,14 +116,15 @@ steps:
         inputs: {items: $items}
 
   - id: write
-    system: You write orchestrator pipelines in YAML. You follow the syntax reference exactly.
+    system: You write orchestrator pipelines in YAML, and the Python helpers they call. You follow the syntax reference exactly.
     instruction: |
-      Write the orchestrator pipeline for this plan, in YAML.
+      Write the orchestrator pipeline for this plan: the YAML file, plus helpers.py with the
+      functions its `function` steps call and test_helpers.py that tests them.
       Plan: {{plan}}
       Pipeline name: {{name}} (if empty, use the plan's name)
       Default model for its agent steps: {{model}} (declare it under models: as default)
 
-      Rules:
+      Pipeline rules:
       - Use exactly the plan's step ids, inputs and outputs, in the plan's order and nesting.
       - Give every agent step an `output` type that later steps and outputs actually need; prefer
         objects with named fields over free text when later steps use parts of the result.
@@ -121,6 +137,22 @@ steps:
       - A tool step's result is the tool's result object, not text: read_file gives {path, content},
         web_fetch gives {url, status, title, text}, shell and run_python give {exit_code, stdout,
         stderr}. Refer to the field you need ($doc.content, $page.text).
+      - Function steps are written `function: helpers.py:<name>` with `inputs:` (its keyword
+        arguments) and an `output:` type matching what the function returns.
+
+      Helper rules (helpers.py; leave helpers and tests empty if no step is a function step):
+      - Standard library only (urllib.request, json, csv, xml.etree.ElementTree, statistics, re,
+        datetime ...) unless the notes name other packages. Type hints and a docstring on every
+        function.
+      - Arguments and return values are plain JSON-like data (str, int, float, bool, list, dict).
+      - A function that reads or writes files takes a `workspace: str` argument (the run fills it
+        in) and resolves relative paths inside it.
+      - Raise an exception with a clear message on failure (network error, bad response, nothing
+        parsed from a non-empty response); never return an empty or partial result as if it were
+        complete. Web requests set a User-Agent and a timeout, and retry once on a transient error.
+      - test_helpers.py does `from helpers import ...` and has a test function (no arguments; use
+        tempfile for files) for every helper. Tests make real calls (real network, real files),
+        assert specific properties of the real results, and print what they got. No mocks.
 
       The syntax reference:
       {{reference}}
@@ -131,24 +163,36 @@ steps:
       reference: $reference
     output:
       yaml: {type: string, description: the complete pipeline file}
+      helpers: {type: string, description: "helpers.py source, or empty"}
+      tests: {type: string, description: "test_helpers.py source, or empty"}
     check:
       - function: orchestrator.drafting:yaml_problems
       - function: orchestrator.drafting:yaml_matches_plan
         inputs: {plan: $plan}
+      - function: orchestrator.drafting:helpers_pass_tests
+        inputs: {run: $inputs.test_helpers}
       - review:
           instruction: |
             Review a drafted pipeline against the outline it was written from. Approve only if:
             - every outline item is carried out by the pipeline, in a sensible order;
             - data flows correctly: each step receives what it needs from earlier steps;
+            - a model (instruction step) does only work that needs judgement or language; exact
+              work (fetching, parsing, counting, sorting, formatting) is done by code;
+            - results that could come back empty or wrong have code checks;
+            - the person running it gets a readable document (markdown), not only raw data;
             - loops have a sensible stopping condition and parallel work is really independent;
             - nothing is invented beyond the outline except what the header lists as assumptions.
             Ignore style. Outline items: {{items}}
             Pipeline:
             {{output.yaml}}
+            helpers.py:
+            {{output.helpers}}
           inputs: {items: $items}
     max_attempts: 4
 
 outputs:
   yaml: $write.yaml
+  helpers: $write.helpers
+  tests: $write.tests
   plan: $plan
   assumptions: $plan.assumptions

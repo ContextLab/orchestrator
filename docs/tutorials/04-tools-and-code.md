@@ -52,9 +52,15 @@ runs only `when:` the tests failed, and receives pytest's actual output.
 `summarize` is a **function step**: an ordinary Python function, called with the step's inputs.
 Here it takes the last line of pytest's output.
 
-`count_lines` is a **custom tool**, declared under `tools:` at the top of the pipeline and offered to
-the `describe` agent. The function's type hints and docstring tell the model how to call it. A
-parameter named `workspace` receives the workspace path and is not shown to the model.
+`count_lines` is a **custom tool**, declared under `tools:` at the top of the pipeline. Here the
+`lines` step calls it directly, like a built-in tool step. It could also be offered to an agent
+(`tools: [count_lines]`); the function's type hints and docstring would then tell the model how to
+call it. A parameter named `workspace` receives the workspace path in either case and is not shown to
+a model.
+
+Counting lines is exact work, so code does it and the `describe` agent only writes the description.
+An earlier version asked the agent to count, and nothing checked the number it reported. Give a
+model only the parts that need judgement or language.
 
 ## Run it
 
@@ -73,11 +79,13 @@ orchestrator run docs/tutorials/04-tools-and-code/pipeline.yaml -i task="a funct
 {
   "passed": true,
   "test_summary": "15 passed in 0.01s",
-  "description": "solution.py (16 non-empty lines) defines slugify(title), which turns a title into a URL slug. ..."
+  "solution_lines": 16,
+  "description": "solution.py defines slugify(title), which turns a title into a URL slug. ..."
 }
 ```
 
-The code and tests are in the run's `workspace/` folder.
+The code and tests are in the run's `workspace/` folder, and `report.md` beside it shows the
+inputs, outputs and files in readable form.
 
 :::{note}
 An earlier version of this tutorial passed the repair agent only `$tests.stdout`. When pytest was

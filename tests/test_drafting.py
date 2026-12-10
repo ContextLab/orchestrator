@@ -5,6 +5,7 @@ from pathlib import Path
 from orchestrator import load_pipeline, validate
 from orchestrator.drafting import (
     DRAFT_PIPELINE,
+    helpers_pass_tests,
     outline_items,
     plan_covers_outline,
     syntax_reference,
@@ -80,3 +81,64 @@ def test_draft_pipeline_is_valid_and_has_its_reference():
     validate(load_pipeline(DRAFT_PIPELINE))
     assert "for_each" in syntax_reference()
     assert Path(DRAFT_PIPELINE).is_file()
+
+
+HELPER_YAML = """
+name: t
+inputs:
+  text: string
+steps:
+  - id: words
+    function: helpers.py:count_words
+    inputs: {text: $inputs.text}
+    output: integer
+outputs:
+  words: $words
+"""
+
+HELPERS = '''
+def count_words(text: str) -> int:
+    """Number of whitespace-separated words."""
+    return len(text.split())
+'''
+
+PASSING_TESTS = '''
+from helpers import count_words
+
+
+def test_count_words():
+    got = count_words("one two  three")
+    print("got", got)
+    assert got == 3
+'''
+
+
+def test_yaml_problems_finds_function_steps_in_the_drafted_helpers():
+    found = yaml_problems({"yaml": HELPER_YAML, "helpers": HELPERS, "tests": ""})
+    print(found)
+    assert found == []
+    missing = yaml_problems({"yaml": HELPER_YAML, "helpers": "", "tests": ""})
+    print(missing)
+    assert any("helpers.py" in p for p in missing)
+
+
+def test_helpers_pass_tests_runs_the_drafted_tests():
+    ok = {"yaml": HELPER_YAML, "helpers": HELPERS, "tests": PASSING_TESTS}
+    assert helpers_pass_tests(ok) == []
+    wrong = dict(ok, tests=PASSING_TESTS.replace("== 3", "== 4"))
+    found = helpers_pass_tests(wrong)
+    print(found)
+    assert len(found) == 1 and "FAILED test_count_words" in found[0] and "AssertionError" in found[0]
+    # not run when asked not to, but still checked for syntax and coverage
+    assert helpers_pass_tests(wrong, run=False) == []
+
+
+def test_helpers_pass_tests_needs_a_test_for_every_public_helper():
+    extra = HELPERS + '\n\ndef shout(text: str) -> str:\n    """Upper case."""\n    return text.upper()\n'
+    found = helpers_pass_tests({"yaml": HELPER_YAML, "helpers": extra, "tests": PASSING_TESTS})
+    print(found)
+    assert found == ["no test calls shout in test_helpers.py"]
+    broken = helpers_pass_tests({"yaml": HELPER_YAML, "helpers": "def f(:\n", "tests": ""})
+    print(broken)
+    assert broken and broken[0].startswith("helpers.py line 1")
+    assert helpers_pass_tests({"yaml": HELPER_YAML, "helpers": "", "tests": ""}) == []

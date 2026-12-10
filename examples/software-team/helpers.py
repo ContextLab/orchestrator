@@ -44,7 +44,8 @@ def design_problems(output: dict, package: str) -> list[str]:
         unknown = [d for d in m["depends_on"]
                    if d not in paths and d.replace(".", "/") + ".py" not in paths]
         if unknown:
-            problems.append(f"{m['path']} depends_on must list file paths of modules in this design; unknown: {unknown}")
+            problems.append(f"{m['path']} depends_on must list file paths of modules in this design; "
+                            f"unknown: {unknown}")
     return problems
 
 
@@ -141,5 +142,6 @@ def final_check(workspace: str, hashes: dict) -> dict:
     if problems:
         raise RuntimeError("; ".join(problems))
     return {"all_tests": everything["summary"], "acceptance_tests": acceptance["summary"],
-            "acceptance_passed": acceptance["passed"], "unit_passed": everything["passed"] - acceptance["passed"],
+            "acceptance_passed": acceptance["passed"],
+            "unit_passed": everything["passed"] - acceptance["passed"],
             "files": sorted(str(p.relative_to(ws)) for p in ws.rglob("*.py") if "__pycache__" not in p.parts)}

@@ -19,6 +19,7 @@ from .agent import AgentEnv, StepFailed, run_agent_step
 from .expr import ExprError
 from .functions import call_function, load_function
 from .providers import UsageTotals
+from .report import report_pdf, write_report
 from .runlog import RunLog, fingerprint, load_completed
 from .spec import (
     AgentStep,
@@ -57,6 +58,7 @@ class RunResult:
     usage: dict[str, dict[str, int]]
     seconds: float
     warnings: list[str] = field(default_factory=list)
+    report: Path | None = None  # report.md (and report.pdf beside it when asked for)
 
 
 def resolve_inputs(pipeline: Pipeline, given: dict[str, Any]) -> dict[str, Any]:
@@ -348,9 +350,10 @@ def new_run_dir(runs_dir: Path, name: str) -> Path:
 async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
                models: dict[str, str] | None = None, runs_dir: str | Path = "runs",
                workspace: str | Path | None = None, resume: str | Path | None = None,
-               echo: TextIO | None = sys.stderr) -> RunResult:
+               echo: TextIO | None = sys.stderr, pdf: bool = False) -> RunResult:
     """Validate and run a pipeline. Raises :class:`PipelineError` (invalid pipeline or inputs) or
-    :class:`RunFailed` (a step failed; the run record says why)."""
+    :class:`RunFailed` (a step failed; the run record says why). Every run writes a readable
+    ``report.md`` in its run directory; ``pdf=True`` also converts it to ``report.pdf`` (needs pandoc)."""
     validate(pipeline)
     values = resolve_inputs(pipeline, inputs or {})
     completed: dict[str, tuple[str, Any]] = {}
@@ -389,8 +392,13 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         (run_dir / "outputs.json").write_text(json.dumps(outputs, indent=2, ensure_ascii=False,
                                                          default=str))
         tokens = sum(u["input_tokens"] + u["output_tokens"] for u in result.usage.values())
+        result.report = write_report(pipeline.name, pipeline.description, values, outputs, run_dir, ws,
+                                     seconds=seconds, tokens=tokens, warnings=warnings)
+        if pdf:
+            report_pdf(result.report)
         log.say(f"✓ done in {seconds:.1f}s, {tokens:,} tokens"
-                + (f", {len(warnings)} warning(s)" if warnings else ""))
+                + (f", {len(warnings)} warning(s)" if warnings else "")
+                + f"\n  report: {result.report.with_suffix('.pdf') if pdf else result.report}")
     return result
 
 

@@ -13,6 +13,9 @@ steps:
     tools: [web_search]
     output:
       pages: [{url: string, title: string}]
+    check:
+      - expr: len($output.pages) > 0
+        message: no pages found; search again with broader terms (key phrases, synonyms) before giving up
 
   - id: assess
     for_each: $search.pages          # every page...

@@ -47,7 +47,8 @@ def expected_results() -> dict:
         "flipper_mass_r_all": _r(rows, "flipper_length_mm", "body_mass_g"),
         "flipper_mass_r_by_species": {s: _r(by[s], "flipper_length_mm", "body_mass_g") for s in species},
         "male_minus_female_mass_by_species": {
-            s: mass([r for r in by[s] if r["sex"] == "male"]) - mass([r for r in by[s] if r["sex"] == "female"])
+            s: mass([r for r in by[s] if r["sex"] == "male"])
+            - mass([r for r in by[s] if r["sex"] == "female"])
             for s in species},
         "bill_r_all": _r(rows, "bill_length_mm", "bill_depth_mm"),
         "bill_r_by_species": {s: _r(by[s], "bill_length_mm", "bill_depth_mm") for s in species},

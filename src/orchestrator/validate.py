@@ -430,13 +430,14 @@ def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> l
     return found
 
 
-def problems(pipeline_yaml: str) -> list[str]:
+def problems(pipeline_yaml: str, base_dir: Path | None = None) -> list[str]:
     """Validation problems for pipeline YAML text (empty list when valid). Useful as a check function
-    for steps that write pipelines."""
+    for steps that write pipelines. Relative file references resolve in ``base_dir`` (default: the
+    current directory)."""
     from .spec import load_yaml_text, parse_pipeline
 
     try:
-        validate(parse_pipeline(load_yaml_text(pipeline_yaml)))
+        validate(parse_pipeline(load_yaml_text(pipeline_yaml), base_dir=base_dir))
     except PipelineError as exc:
         return exc.problems
     return []

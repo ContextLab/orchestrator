@@ -67,7 +67,7 @@ def agreement(rows: list[dict], workspace: Path) -> dict:
         "pearson_r_correctness": r_of("correctness", "correctness"),
         "pearson_r_error_handling": r_of("error_handling", "error_handling"),
         "mean_abs_diff_functional_points": round(mean(abs(a - t["functional"])
-                                                      for a, t in zip(llm, tests)), 2),
+                                                      for a, t in zip(llm, tests, strict=True)), 2),
         "grader_a_vs_b_mean_abs_diff": round(mean(abs(r["grader_a"]["total"] - r["grader_b"]["total"])
                                                   for r in rows), 2),
     }

@@ -321,6 +321,7 @@ Each run writes `runs/<timestamp>-<name>-<id>/` containing:
 |-|-|
 | `events.jsonl` | every step start and finish (with inputs and outputs), model call (tokens, timing), tool call, check result, review and full agent transcript |
 | `outputs.json` | the pipeline's outputs |
+| `report.md` | the inputs, the outputs in readable form and the files written (`report.pdf` too with `--pdf`) |
 | `workspace/` | the files the steps worked on (unless you passed `--workspace`) |
 
 `orchestrator run ... --resume runs/<id>` reruns a pipeline in the same run directory. A step whose
