@@ -262,3 +262,23 @@ def test_function_checks_receive_the_workspace(write_pipeline, tmp_path):
     assert asyncio.run(run_checks(env, step, "present.txt", {}, "m", "name", 0)) == []
     assert asyncio.run(run_checks(env, step, "absent.txt", {}, "m", "name", 0)) == [
         "absent.txt does not exist in the workspace"]
+
+
+def test_literal_inputs_to_a_sub_pipeline_file_are_type_checked(write_pipeline):
+    write_pipeline("""
+        name: child
+        inputs: {xs: 'list[integer]'}
+        steps:
+          - {id: n, value: len($inputs.xs)}
+        outputs: {n: $n}
+    """, name="child.yaml")
+    p = write_pipeline("""
+        name: parent
+        steps:
+          - id: s
+            pipeline: child.yaml
+            inputs: {xs: "[1, 2]"}     # a plain string: the '=' that makes it an expression is missing
+    """)
+    with pytest.raises(PipelineError, match=r"inputs\.xs") as info:
+        validate(p)
+    print(info.value)

@@ -303,9 +303,13 @@ class Validator:
             for problem in exc.problems:
                 self.error(where, f"in {ref}: {problem}")
             return ANY
-        for name in step.inputs:
+        for name, binding in step.inputs.items():
             if name not in child.inputs:
                 self.error(f"{where}.inputs", f"'{ref}' has no input '{name}'")
+            elif binding.expression is None:
+                for problem in child.inputs[name].type.validate(binding.literal):
+                    self.error(f"{where}.inputs.{name}", f"{problem} (write expressions as '$...' "
+                               "or '=...')")
         for name, spec in child.inputs.items():
             if name not in step.inputs and not spec.has_default:
                 self.error(f"{where}.inputs", f"'{ref}' needs input '{name}'")
