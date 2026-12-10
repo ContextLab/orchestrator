@@ -123,6 +123,8 @@ def test_pdf_report_draws_images_only_from_the_workspace(tmp_path):
     assert images("![a figure](figure.png)") == 1
     assert images(f"![leak]({outside})") == 0
     assert images("![leak](../private.png)") == 0
+    assert images("![leak](%2e%2e/private.png)") == 0
+    assert images("![leak](sub/%2E%2E/%2E%2E/private.png)") == 0
 
 
 def _png() -> bytes:

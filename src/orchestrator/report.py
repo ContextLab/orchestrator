@@ -19,8 +19,8 @@ _IMAGES_LUA = """
 local workspace = os.getenv("ORCHESTRATOR_WORKSPACE")
 function Image(img)
   local src = img.src
-  local inside = not src:find("^%a[%w+.-]*:") and src:sub(1, 1) ~= "/" and src:sub(1, 1) ~= "~"
-    and not src:find("%.%.") and not src:find("\\\\")
+  -- a plain relative path: letters, digits, _ - . / only (no scheme, %-escapes, ~ or ..)
+  local inside = src:find("^[%w_][%w_./-]*$") and not src:find("%.%.")
   if inside then
     img.src = workspace .. "/" .. src
     return img
