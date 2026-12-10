@@ -1,4 +1,4 @@
-"""Command line: ``orchestrator run``, ``validate``, ``show`` and ``draft``."""
+"""Command line: ``orchestrator run``, ``validate``, ``show``, ``plot`` and ``draft``."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from .drafting import DRAFT_PIPELINE
+from .plot import plot_file
 from .runtime import RunFailed, run
 from .spec import (
     AgentStep,
@@ -119,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     p_show = sub.add_parser("show", help="print a pipeline's structure and step types")
     p_show.add_argument("pipeline")
 
+    p_plot = sub.add_parser("plot", help="draw a pipeline as a clickable HTML flow chart")
+    p_plot.add_argument("pipeline")
+    p_plot.add_argument("-o", "--output", help="HTML file to write (default: the pipeline's name + .html)")
+
     p_draft = sub.add_parser("draft", help="turn an outline (numbered steps or bullets) into a pipeline")
     p_draft.add_argument("outline", help="file with the outline, or - to read it from stdin")
     p_draft.add_argument("-o", "--output", help="where to write the pipeline (default: print it)")
@@ -159,6 +164,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("outputs:")
                 for name, expr in pipeline.outputs.items():
                     print(f"  {name} = {expr.source}")
+            return 0
+        if args.command == "plot":
+            out = args.output or Path(args.pipeline).with_suffix(".html").name
+            print(f"wrote {plot_file(args.pipeline, out)}", file=sys.stderr)
             return 0
         if args.command == "draft":
             return _draft(args)

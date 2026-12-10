@@ -29,3 +29,5 @@ runs/
 # Session notes are kept locally
 notes/
 docs/_build/
+docs/_static/charts/
+.playwright-mcp/

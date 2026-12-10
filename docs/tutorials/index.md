@@ -12,6 +12,7 @@ suite validates them, and the outputs shown come from real runs.
 | [3. Parallel work and loops](03-parallel-and-loops.md) | a headline workshop with an editor | `for_each`, `until` and `$previous`, `parallel`, `when` |
 | [4. Tools, workspaces and code](04-tools-and-code.md) | an agent that writes code until its tests pass | tools, tool steps, function steps, custom tools |
 | [5. Composing pipelines](05-composing.md) | a translation checker, and a pipeline that an agent writes | sub-pipelines, generated pipelines, `on_error` and `$errors` |
+| [6. Flow charts](06-flow-charts.md) | a clickable chart of the headline workshop | `orchestrator plot`, reading data flow |
 
 To run the tutorials as written, you need an Anthropic key (each run costs a few cents at most). To
 use another provider, add `-m provider:model` to any command.
@@ -24,4 +25,5 @@ use another provider, add `-m provider:model` to any command.
 03-parallel-and-loops
 04-tools-and-code
 05-composing
+06-flow-charts
 ```

@@ -4,6 +4,7 @@
 orchestrator run PIPELINE [options]     run a pipeline and print its outputs as JSON
 orchestrator validate PIPELINE...       check pipelines without running them
 orchestrator show PIPELINE              print a pipeline's steps and their types
+orchestrator plot PIPELINE [-o FILE]    draw a pipeline as a clickable HTML flow chart
 orchestrator draft OUTLINE [options]    turn numbered steps or bullets into a pipeline
 ```
 
@@ -46,6 +47,13 @@ steps:
     theme: agent → string
     best: agent → integer
 ```
+
+## plot
+
+`orchestrator plot pipeline.yaml` writes `pipeline.html`, a flow chart of the pipeline in one file
+that works offline. Use `-o` to choose the file. Click any step for its instruction, inputs, output
+type, checks, tools and model, and for the steps it reads from and the steps that use it. Sub-pipeline
+files are drawn inside the step that runs them. See [tutorial 6](tutorials/06-flow-charts.md).
 
 ## draft
 

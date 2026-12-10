@@ -18,13 +18,14 @@ from .validate import problems
 
 DRAFT_PIPELINE = Path(__file__).parent / "pipelines" / "draft.yaml"
 
-_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?:(?P<number>\d+)[.)]|[-*•])\s+(?P<text>\S.*)$")
+_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?:\(?(?:\d+|[a-zA-Z])[.)]|[-*•+])\s+(?P<text>\S.*)$")
 
 
 def outline_items(outline: str) -> list[dict[str, str]]:
     """Split an outline into items with hierarchical ids ("1", "2", "2.1", ...).
 
-    Numbered lines (``1.``/``1)``) and bullets (``-``, ``*``, ``•``) start items; deeper indentation
+    Numbered or lettered lines (``1.``, ``1)``, ``a.``, ``(b)``) and bullets (``-``, ``*``, ``+``, ``•``)
+    start items; deeper indentation
     makes a sub-item; other non-empty lines continue the previous item. Items are numbered by
     position, so "1." twice still gives "1" and "2". If there are no list markers at all, each
     non-empty line is an item.

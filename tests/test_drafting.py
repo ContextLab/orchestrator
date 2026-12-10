@@ -42,6 +42,13 @@ def test_outline_items_numbers_nests_and_joins_continuations():
     assert items[2]["text"] == "fetch the abstract"
 
 
+def test_lettered_sub_items_nest():
+    items = outline_items("1. For each chapter:\n   a. split it\n   (b) summarize\n2. Combine")
+    print(items)
+    assert [(i["id"], i["text"]) for i in items] == [
+        ("1", "For each chapter:"), ("1.1", "split it"), ("1.2", "summarize"), ("2", "Combine")]
+
+
 def test_outline_without_markers_uses_lines():
     assert outline_items("read the file\n\nsummarize it\n") == [
         {"id": "1", "text": "read the file"}, {"id": "2", "text": "summarize it"}]
