@@ -80,10 +80,21 @@ def plan_covers_outline(output: dict[str, Any], items: list[dict[str, str]]) -> 
 
 
 def yaml_problems(output: dict[str, Any]) -> list[str]:
-    """Check: the pipeline YAML in ``output['yaml']`` is valid (an empty list means it is), with
-    ``output['helpers']`` (if any) saved beside it as helpers.py, which its function steps name."""
+    """Check: the pipeline YAML in ``output['yaml']`` is valid (an empty list means it is). Its
+    function steps may only name functions in the drafted helpers.py. The validator imports what
+    function steps name, so it sees a stub of helpers.py (the same function names, empty bodies):
+    validating never runs model-written code."""
+    helpers = output.get("helpers", "")
+    try:
+        stub = _stub(helpers)
+    except SyntaxError as exc:
+        return [f"helpers.py line {exc.lineno}: {exc.msg}"]
+    refs = re.findall(r"^\s*-?\s*function:\s*['\"]?([^'\"\s#]+)", output["yaml"], re.MULTILINE)
+    outside = [r for r in refs if not r.startswith("helpers.py:")]
+    if outside:
+        return [f"function steps and checks may only call helpers.py:<name>, not {', '.join(outside)}"]
     with tempfile.TemporaryDirectory() as tmp:
-        _stage(output, Path(tmp))
+        _stage({"yaml": output["yaml"], "helpers": stub}, Path(tmp))
         return problems(output["yaml"], base_dir=Path(tmp))
 
 
@@ -156,6 +167,12 @@ def _stage(output: dict[str, Any], folder: Path) -> None:
     for name, key in (("helpers.py", "helpers"), ("test_helpers.py", "tests")):
         if output.get(key, "").strip():
             (folder / name).write_text(output[key])
+
+
+def _stub(source: str) -> str:
+    """helpers.py with every top-level function kept by name only: nothing in it runs on import."""
+    names = [n.name for n in ast.parse(source).body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    return "".join(f"def {name}(*args, **kwargs):\n    pass\n\n\n" for name in names)
 
 
 def _public_functions(source: str) -> list[str]:

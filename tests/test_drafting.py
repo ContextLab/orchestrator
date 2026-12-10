@@ -157,3 +157,15 @@ def test_environment():
     found = helpers_pass_tests({"yaml": HELPER_YAML, "helpers": HELPERS, "tests": spy})
     print(found)
     assert found == []
+
+
+def test_validating_a_draft_never_runs_its_helpers(tmp_path):
+    marker = tmp_path / "ran.txt"
+    loud = HELPERS + f"\nopen({str(marker)!r}, 'w').write('imported')\n"
+    found = yaml_problems({"yaml": HELPER_YAML, "helpers": loud, "tests": ""})
+    print(found)
+    assert found == [] and not marker.exists()
+    elsewhere = HELPER_YAML.replace("helpers.py:count_words", "os:system")
+    found = yaml_problems({"yaml": elsewhere, "helpers": HELPERS, "tests": ""})
+    print(found)
+    assert found == ["function steps and checks may only call helpers.py:<name>, not os:system"]

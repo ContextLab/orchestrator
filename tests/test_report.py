@@ -2,6 +2,7 @@
 deterministic pipelines: no model is called, so every value in the report is known exactly."""
 
 import shutil
+import subprocess
 
 import pytest
 
@@ -78,3 +79,23 @@ def test_pdf_report_is_a_real_pdf(write_pipeline):
     data = pdf.read_bytes()
     print(pdf, len(data), "bytes")
     assert data.startswith(b"%PDF-") and len(data) > 5000
+
+
+@pytest.mark.skipif(shutil.which("pandoc") is None or shutil.which("pdftotext") is None,
+                    reason="needs pandoc and pdftotext")
+def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
+    from orchestrator.report import report_pdf
+    secret = tmp_path / "secret.tex"
+    secret.write_text("TOPSECRET")
+    md = write_report("t", None, {}, {"text": f"\\input{{{secret}}} and $x$"}, tmp_path, tmp_path / "ws",
+                      seconds=0, tokens=0, warnings=[])
+    def pdf_text(pdf):
+        return subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
+
+    # control: plain pandoc reads the file the LaTeX names into the PDF
+    unsafe = tmp_path / "unsafe.pdf"
+    subprocess.run(["pandoc", str(md), "-o", str(unsafe)], check=True)
+    assert "TOPSECRET" in pdf_text(unsafe)
+    text = pdf_text(report_pdf(md))
+    print(md.read_text(), text)
+    assert "TOPSECRET" not in text and "and x" in text

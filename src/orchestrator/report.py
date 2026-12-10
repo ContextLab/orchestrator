@@ -57,7 +57,10 @@ def report_pdf(markdown: Path) -> Path:
         raise ReportError("PDF reports need pandoc (https://pandoc.org/installing.html); "
                           f"the markdown report is at {markdown}")
     out = markdown.with_suffix(".pdf")
-    proc = subprocess.run(["pandoc", str(markdown), "-o", str(out), "-V", "geometry:margin=2.5cm"],
+    # Outputs can hold text from models and web pages: raw LaTeX is read as plain text, and
+    # --sandbox stops pandoc reading any file but the report.
+    proc = subprocess.run(["pandoc", "--sandbox", "-f", "markdown-raw_tex-raw_attribute", str(markdown),
+                           "-o", str(out), "-V", "geometry:margin=2.5cm"],
                           capture_output=True, text=True, timeout=300)
     if proc.returncode != 0:
         raise ReportError(f"pandoc could not make a PDF: {proc.stderr.strip()[:500]}")
