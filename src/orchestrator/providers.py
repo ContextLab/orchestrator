@@ -145,6 +145,19 @@ def known_provider(name: str) -> bool:
     return name in provider_configs()
 
 
+def _context_hint(provider: str, model: str, error: str) -> str:
+    """Advice for a request that did not fit the model's context window, or nothing."""
+    if not any(s in error.lower() for s in ("context size", "context length", "context window",
+                                            "maximum context")):
+        return ""
+    hint = ("\n  The request did not fit the model's context window. Shorten the step's inputs, or "
+            "give the model a larger window")
+    if provider == "lmstudio":
+        hint += (f": LM Studio loads models with a small window by default, shared by its parallel "
+                 f"requests. Reload it with, for example, `lms load {model} -c 65536`.")
+    return hint + "."
+
+
 def local_model() -> str | None:
     """The LM Studio chat model to use, as ``lmstudio:<id>``, or None if LM Studio is not serving one.
     A loaded model is preferred; otherwise the first one LM Studio can load. Embedding models are
@@ -358,7 +371,8 @@ class OpenAISession(Session):
             completion = await _client(self.config).chat.completions.create(**kwargs)
         except openai.APIError as exc:
             detail = getattr(exc, "body", None) or getattr(exc, "message", "")
-            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}") from exc
+            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}"
+                                + _context_hint(self.config.name, self.model, f"{exc} {detail}")) from exc
         if not completion.choices:
             raise ProviderError(f"{self.config.name} returned no choices ({self.model})")
         choice = completion.choices[0]

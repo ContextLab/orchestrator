@@ -43,6 +43,10 @@ problem listed, up to the step's `retries`.
   share its author's blind spots.
 - To try a whole pipeline on a free local model, add `-m lmstudio:<model>` on the command line. It
   overrides every alias.
+- LM Studio loads a model with a small context window unless told otherwise (8,192 tokens in
+  current versions), and its parallel requests share that window. Agent steps with tools, an output
+  schema and some reasoning need more. Load the model with a larger window, for example
+  `lms load qwen/qwen4-35b-a3b -c 65536`, and check it with `lms ps`.
 
 ## Your own servers
 

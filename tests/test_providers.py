@@ -68,3 +68,13 @@ def test_local_model_names_a_chat_model_from_lm_studio():
     else:
         assert found in {f"lmstudio:{c}" for c in chat}
         assert "embed" not in found
+
+
+def test_context_errors_say_how_to_fix_them():
+    from orchestrator.providers import _context_hint
+    lm = _context_hint("lmstudio", "qwen/q", 'Error code: 400 {"message":"Context size has been exceeded."}')
+    print(lm)
+    assert "lms load qwen/q -c 65536" in lm
+    other = _context_hint("openai", "gpt", "This model's maximum context length is 128000 tokens")
+    assert "larger window" in other and "lms" not in other
+    assert _context_hint("lmstudio", "qwen/q", "rate limited") == ""
