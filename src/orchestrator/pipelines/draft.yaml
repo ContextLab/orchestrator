@@ -70,6 +70,9 @@ steps:
         * pipeline: run another pipeline file the notes mention
         If a step would give a model work that code can do exactly, split it: code does the exact
         part, the model only the judgement (a model gives scores; code sorts and filters by them).
+        Judgement about each item of a list (rate, summarize, classify) is a for_each with one item
+        per agent call, so a failed check retries one item, not the whole list. A step that works on
+        the whole list (grouping, ordering) refers to items by id and leaves their text to code.
       - Design rules:
         * Ask for each piece of information once. If one input can be derived from another (rubric
           criteria from the rubric text), derive it in a step instead of asking for both.
@@ -78,11 +81,23 @@ steps:
           with a file tool; give each agent only the tools its judgement needs.
         * A review check that re-does research (web tools) is expensive: give a reviewer web tools only
           if the outline asks for verification, and then tell it how many sources to check.
-        * Searches (web, arXiv, any database) aim for recall: query the topic's key phrase and
-          close variants (synonyms, singular/plural), not every word of the topic joined with AND,
-          and leave precision to a later rating or filtering step. A search that finds nothing
-          broadens its query and tries again (in the function) before reporting that nothing
-          exists.
+        * Searches (web, arXiv, any database) aim for recall without drowning in noise:
+          - query the topic's core concepts as phrases ("sparse autoencoder" and "mechanistic
+            interpretability" for "sparse autoencoders for mechanistic interpretability"), with
+            close variants (singular/plural, hyphenation), joined with OR; not the whole topic as
+            one exact phrase, not every word joined with AND, and never single common words;
+          - if that finds nothing, broaden by dropping a qualifier phrase or adding a synonym,
+            still as phrases, before reporting that nothing exists;
+          - when more results match than the step keeps, keep the most relevant (the source's
+            relevance order), not the newest; apply date windows and other exact filters in code;
+          - leave precision to a later rating step, and plan a check that fails loudly when the
+            ratings show the search found mostly unrelated items.
+        * Review checks name concrete criteria that would make the result wrong (a claim the source
+          does not support, a required item missing), not matters of taste, so a correct result is
+          approved on the first try.
+        * Length limits on text a model writes are in words, not characters (models cannot count
+          characters). The instruction asks for a target ("about 30 words"); the code check allows
+          half as much again (at most 45), so it catches a runaway answer, not a near miss.
         * Nothing may fail silently. Plan code checks for every result that could come back empty,
           short or wrong without an error: an empty search, a list shorter than its input, a quote
           that is not in the source text (`contains`), numbers outside their range, dates outside

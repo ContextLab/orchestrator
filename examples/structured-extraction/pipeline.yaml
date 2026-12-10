@@ -31,7 +31,8 @@ steps:
           - year: the year the first version was submitted;
           - primary_category: the arXiv code of the primary subject (the first one listed under
             "Subjects"), e.g. cs.LG;
-          - contribution: one sentence, in your own words, saying what the paper contributes.
+          - contribution: one sentence of about 30 words, in your own words, saying what the paper
+            contributes.
 
           Page text:
           {{page}}
@@ -41,12 +42,12 @@ steps:
           authors: list[string]
           year: integer
           primary_category: {type: string, description: "arXiv category code, e.g. cs.LG"}
-          contribution: {type: string, description: one sentence of at most 40 words}
+          contribution: {type: string, description: one sentence of about 30 words}
         check:
           - function: helpers.py:grounded_in_page
             inputs: {page: $page.content}
-          - expr: len(split($output.contribution)) <= 40
-            message: the contribution must be one sentence of at most 40 words
+          - expr: len(split($output.contribution)) <= 45
+            message: the contribution is too long; cut it to one sentence of about 30 words
     collect: "{'file': $doc, 'record': $record}"
 
   - id: scores

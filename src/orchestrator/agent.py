@@ -44,7 +44,8 @@ FINALIZE_PROMPT = "Now give your final answer, in exactly the required structure
 REVIEW_SYSTEM = """\
 You are an independent reviewer in an automated pipeline. You did not produce the work you are \
 reviewing. Judge it strictly against the criteria you are given. Approve only if it fully meets them; \
-otherwise give specific, actionable feedback that says what is wrong and how to fix it."""
+otherwise give specific, actionable feedback that says what is wrong and how to fix it. Reject only for \
+a failure of the criteria: not for wording, emphasis or detail that the criteria do not ask for."""
 
 REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
 
