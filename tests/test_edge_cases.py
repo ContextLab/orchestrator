@@ -204,3 +204,61 @@ def test_sub_pipeline_keeps_its_own_default_model(write_pipeline, tmp_path, monk
         run_quiet(p)
     print(info.value)
     assert "child-model" in str(info.value) and "parent-model" not in str(info.value)
+
+
+def test_errors_expose_why_a_nulled_step_failed_and_clear_after_success(write_pipeline):
+    p = write_pipeline("""
+        name: t
+        inputs: {divisors: 'list[integer]'}
+        steps:
+          - id: tries
+            for_each: $inputs.divisors
+            as: d
+            steps:
+              - {id: div, value: 10 // $d, on_error: "null"}
+              - {id: why, value: $errors.div}
+        outputs: {tries: $tries}
+    """)
+    tries = run_quiet(p, {"divisors": [0, 5]}).outputs["tries"]
+    print(tries)
+    assert "ZeroDivisionError" in tries[0]
+    assert tries[1] is None
+
+
+def test_errors_only_has_steps_that_can_be_nulled(write_pipeline):
+    p = write_pipeline("""
+        name: t
+        steps:
+          - {id: a, value: "1"}
+          - {id: why, value: $errors.a}
+    """)
+    with pytest.raises(PipelineError, match="errors"):
+        validate(p)
+
+
+def test_function_checks_receive_the_workspace(write_pipeline, tmp_path):
+    import asyncio
+
+    from orchestrator.agent import AgentEnv, run_checks
+    from orchestrator.providers import UsageTotals
+    from orchestrator.runlog import RunLog
+    from orchestrator.tools import BUILTIN_TOOLS, ToolContext
+
+    p = write_pipeline("""
+        name: t
+        models: {default: "lmstudio:unused"}
+        steps:
+          - id: name
+            instruction: Name a file.
+            check:
+              - function: helpers.py:marker_exists
+    """)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "present.txt").write_text("x")
+    env = AgentEnv(lambda m: m, dict(BUILTIN_TOOLS), ToolContext(ws), RunLog(tmp_path / "run", echo=None),
+                   UsageTotals(), p.base_dir, None)
+    step = p.steps[0]
+    assert asyncio.run(run_checks(env, step, "present.txt", {}, "m", "name", 0)) == []
+    assert asyncio.run(run_checks(env, step, "absent.txt", {}, "m", "name", 0)) == [
+        "absent.txt does not exist in the workspace"]

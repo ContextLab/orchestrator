@@ -30,7 +30,7 @@ from .expr import ExprError, Expression, is_expression_value, value_expression
 from .types import Type, TypeSpecError, is_descriptor, parse_type
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-RESERVED_NAMES = {"inputs", "item", "index", "iteration", "previous", "output", "workspace"}
+RESERVED_NAMES = {"inputs", "item", "index", "iteration", "previous", "output", "workspace", "errors"}
 
 
 class PipelineError(ValueError):

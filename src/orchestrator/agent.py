@@ -15,6 +15,7 @@ The loop for one agent step:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -282,6 +283,8 @@ async def run_checks(env: AgentEnv, step: AgentStep, value: Any, scope: dict[str
         elif isinstance(check, FunctionCheck):
             fn = load_function(check.function, env.base_dir)
             kwargs = {k: b.resolve(check_scope) for k, b in check.inputs.items()}
+            if "workspace" in inspect.signature(fn).parameters and "workspace" not in kwargs:
+                kwargs["workspace"] = str(env.tool_context.workspace)
             failures.extend(_normalize_check_result(await call_function(fn, kwargs, value)))
         elif isinstance(check, ReviewCheck):
             inputs = {"output": value, **{k: b.resolve(check_scope) for k, b in check.inputs.items()}}

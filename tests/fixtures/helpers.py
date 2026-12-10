@@ -76,3 +76,10 @@ def append_in_place(values: list) -> int:
     """Mutate the argument, then return its length (steps must not see each other's mutations)."""
     values.append("mutated")
     return len(values)
+
+
+def marker_exists(output: str, workspace: str) -> list[str]:
+    """Check function that asks for the workspace: the answer must name a file that exists there."""
+    from pathlib import Path
+
+    return [] if (Path(workspace) / output).exists() else [f"{output} does not exist in the workspace"]

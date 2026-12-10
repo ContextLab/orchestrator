@@ -37,7 +37,7 @@ from .spec import (
     parse_pipeline,
 )
 from .tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
-from .validate import code_execution, step_runs_code, validate
+from .validate import all_steps, code_execution, step_runs_code, validate
 
 
 class RunFailed(Exception):
@@ -87,6 +87,9 @@ class Runner:
         # untrusted: this pipeline (or one that started it) was written during the run, so no step in
         # it may run code on this machine; enforced as each step is reached
         self.untrusted = untrusted
+        # $errors: why each on_error: null step last failed (None until it fails, and after a success)
+        self.errors: dict[str, str | None] = {s.id: None for s in all_steps(pipeline.steps)
+                                              if s.on_error == "null"}
         self.log = log
         self.workspace = workspace
         self.models = models
@@ -134,18 +137,22 @@ class Runner:
         path = f"{prefix}{step.id}"
         if step.when is not None and not step.when.evaluate(scope):
             self.log.event("step_skipped", path=path)
-            self.log.say(f"{'  ' * self._indent(path)}- {step.id} skipped (when: {step.when.source})")
+            self.log.say(f"{'  ' * self._indent(path)}- {path} skipped (when: {step.when.source})")
             return None
         started = time.time()
         try:
             if self.untrusted and (refused := step_runs_code(step)):
                 raise StepFailed("a pipeline written during the run may not run code; it uses "
                                  + ", ".join(refused))
-            return await self._dispatch(step, scope, path, started)
+            value = await self._dispatch(step, scope, path, started)
+            if step.on_error == "null":
+                self.errors[step.id] = None
+            return value
         except Exception as exc:  # any failure inside a step is that step's failure
             message = f"{type(exc).__name__}: {exc}"
             self.log.event("step_failed", path=path, error=message)
             if step.on_error == "null":
+                self.errors[step.id] = message
                 warning = f"{path} failed and was set to null (on_error: null): {message}"
                 self.warnings.append(warning)
                 self.log.say(f"{'  ' * self._indent(path)}! {warning}")
@@ -297,7 +304,8 @@ class Runner:
                         models=self.models, completed=self.completed,
                         usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,
                         untrusted=untrusted)
-        inner = await runner.run_steps(child.steps, _root_scope(inputs, self.workspace), f"{path}/")
+        root = _root_scope(inputs, self.workspace, runner.errors)
+        inner = await runner.run_steps(child.steps, root, f"{path}/")
         return {k: e.evaluate(inner) for k, e in child.outputs.items()}
 
 
@@ -327,8 +335,8 @@ async def _gather_or_cancel(coros: list[Any]) -> list[Any]:
         raise
 
 
-def _root_scope(inputs: dict[str, Any], workspace: Path) -> dict[str, Any]:
-    return {"inputs": inputs, "workspace": str(workspace)}
+def _root_scope(inputs: dict[str, Any], workspace: Path, errors: dict[str, str | None]) -> dict[str, Any]:
+    return {"inputs": inputs, "workspace": str(workspace), "errors": errors}
 
 
 def new_run_dir(runs_dir: Path, name: str) -> Path:
@@ -365,7 +373,7 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         runner = Runner(pipeline, log=log, workspace=ws, models=models or {}, completed=completed,
                         usage=usage, warnings=warnings)
         try:
-            scope = await runner.run_steps(pipeline.steps, _root_scope(values, ws), "")
+            scope = await runner.run_steps(pipeline.steps, _root_scope(values, ws, runner.errors), "")
             outputs = {k: e.evaluate(scope) for k, e in pipeline.outputs.items()}
         except RunFailed as exc:
             log.event("run_failed", error=str(exc), usage=usage.as_dict())

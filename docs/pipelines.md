@@ -85,7 +85,9 @@ Any step may also have:
 - `when: <expression>` — the step runs only if the expression is true; otherwise its value is `null`.
 - `on_error: null` — if the step fails for any reason, its value becomes `null` and the run continues
   (the failure is recorded as a warning). The default, `on_error: fail`, stops the run. For a
-  `parallel` block, the children's values become `null` too.
+  `parallel` block, the children's values become `null` too. `$errors.<id>` gives the error message
+  of such a step's most recent failure, or `null` if it has not failed or has since succeeded, so a
+  loop can show an agent why its last attempt failed.
 - `description: ...` — free text.
 
 A step's **value** is available to later steps as `$<id>`. Function and tool steps receive copies of
@@ -151,7 +153,7 @@ check:
 ```
 
 - A **function check** receives the answer as its first argument, plus its `inputs` as keyword
-  arguments. It returns a list of problems: empty (or `None`) means pass, a string is one problem,
+  arguments (and the workspace path, if it has a `workspace` parameter). It returns a list of problems: empty (or `None`) means pass, a string is one problem,
   and `False` fails without detail.
 - A **review check** is a separate agent with its own conversation; it never sees the author's
   reasoning. It answers `{approved, feedback}`. When it does not approve, its feedback goes back to
@@ -259,7 +261,8 @@ Expressions appear in `value`, `when`, `until`, `for_each`, `collect`, `outputs`
 input values that start with `$` or `=`.
 
 - `$name` refers to a step's value or a name in scope: `$inputs`, a `for_each` item, `$index`,
-  `$iteration`, `$previous`, `$output` (in checks) and `$workspace` (the workspace path).
+  `$iteration`, `$previous`, `$output` (in checks), `$workspace` (the workspace path) and `$errors`
+  (see `on_error`).
 - Follow a reference with `.field` and `[index]`: `$search.sources[0].url`.
 - The syntax is Python's: literals, `and`/`or`/`not`, comparisons including `in`, `+ - * / // %`,
   `a if c else b`, list and dict literals, and list comprehensions

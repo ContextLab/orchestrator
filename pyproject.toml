@@ -23,6 +23,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+# libraries the example agents use from run_python (data-analysis)
+examples = ["pandas>=2", "matplotlib>=3.8"]
 
 [project.scripts]
 orchestrator = "orchestrator.cli:main"

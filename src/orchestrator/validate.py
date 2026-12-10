@@ -66,7 +66,9 @@ class Validator:
         self._load_custom_tools()
         scope: Scope = {"inputs": obj(**{k: v.type for k, v in self.p.inputs.items()})
                         if self.p.inputs else Type("object", fields=()),
-                        "workspace": STRING}
+                        "workspace": STRING,
+                        "errors": obj(**{s.id: STRING.as_optional() for s in all_steps(self.p.steps)
+                                         if s.on_error == "null"})}
         scope = self._steps(self.p.steps, scope)
         for name, expr in self.p.outputs.items():
             self._expr(expr, scope, f"outputs.{name}")
@@ -326,6 +328,18 @@ def validate(pipeline: Pipeline) -> dict[str, Type]:
     if v.problems:
         raise PipelineError(v.problems, pipeline.source)
     return types
+
+
+def all_steps(steps: list[StepBase]) -> list[StepBase]:
+    """Every step, including those nested in for_each, until and parallel bodies."""
+    out = []
+    for step in steps:
+        out.append(step)
+        if isinstance(step, ForEachStep | LoopStep):
+            out.extend(all_steps(step.steps))
+        if isinstance(step, ParallelStep):
+            out.extend(all_steps(step.parallel))
+    return out
 
 
 def step_runs_code(step: StepBase) -> list[str]:
