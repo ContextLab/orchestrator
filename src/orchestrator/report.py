@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 _SHORT = 400  # longest input value quoted in full
+_UNTRUSTED_MARKDOWN = ("markdown-raw_tex-raw_attribute-tex_math_dollars-tex_math_single_backslash"
+                       "-tex_math_double_backslash")
 
 
 class ReportError(RuntimeError):
@@ -57,9 +59,10 @@ def report_pdf(markdown: Path) -> Path:
         raise ReportError("PDF reports need pandoc (https://pandoc.org/installing.html); "
                           f"the markdown report is at {markdown}")
     out = markdown.with_suffix(".pdf")
-    # Outputs can hold text from models and web pages: raw LaTeX is read as plain text, and
-    # --sandbox stops pandoc reading any file but the report.
-    proc = subprocess.run(["pandoc", "--sandbox", "-f", "markdown-raw_tex-raw_attribute", str(markdown),
+    # Outputs can hold text from models and web pages. Raw LaTeX and TeX math are read as plain
+    # text (either would reach the LaTeX engine, which can read local files), and --sandbox stops
+    # pandoc itself reading any file but the report.
+    proc = subprocess.run(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, str(markdown),
                            "-o", str(out), "-V", "geometry:margin=2.5cm"],
                           capture_output=True, text=True, timeout=300)
     if proc.returncode != 0:

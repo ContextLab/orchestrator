@@ -165,7 +165,16 @@ def test_validating_a_draft_never_runs_its_helpers(tmp_path):
     found = yaml_problems({"yaml": HELPER_YAML, "helpers": loud, "tests": ""})
     print(found)
     assert found == [] and not marker.exists()
-    elsewhere = HELPER_YAML.replace("helpers.py:count_words", "os:system")
-    found = yaml_problems({"yaml": elsewhere, "helpers": HELPERS, "tests": ""})
-    print(found)
-    assert found == ["function steps and checks may only call helpers.py:<name>, not os:system"]
+    # anything but helpers.py:<function> is refused before the validator imports it, however it is written
+    sneaky = {
+        "os:system": HELPER_YAML.replace("helpers.py:count_words", "os:system"),
+        "subprocess:run": HELPER_YAML.replace("function: helpers.py:count_words",
+                                              '"function": "subprocess:run"'),
+        "shutil:rmtree": HELPER_YAML + "tools:\n  wipe: shutil:rmtree\n",
+        "helpers.py:../x.py:f": HELPER_YAML.replace("helpers.py:count_words", "helpers.py:../x.py:f"),
+        "builtins:exec": HELPER_YAML.replace("steps:\n", "steps:\n  - {id: z, function: 'builtins:exec'}\n"),
+    }
+    for ref, text in sneaky.items():
+        found = yaml_problems({"yaml": text, "helpers": HELPERS, "tests": ""})
+        print(ref, found)
+        assert len(found) == 1 and found[0].endswith(ref), ref

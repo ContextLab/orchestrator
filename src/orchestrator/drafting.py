@@ -89,10 +89,14 @@ def yaml_problems(output: dict[str, Any]) -> list[str]:
         stub = _stub(helpers)
     except SyntaxError as exc:
         return [f"helpers.py line {exc.lineno}: {exc.msg}"]
-    refs = re.findall(r"^\s*-?\s*function:\s*['\"]?([^'\"\s#]+)", output["yaml"], re.MULTILINE)
-    outside = [r for r in refs if not r.startswith("helpers.py:")]
+    try:
+        data = yaml.safe_load(output["yaml"])
+    except yaml.YAMLError:
+        data = None  # the validator reports it, without importing anything
+    outside = [r for r in _function_refs(data) if not _HELPER_REF.fullmatch(r)]
     if outside:
-        return [f"function steps and checks may only call helpers.py:<name>, not {', '.join(outside)}"]
+        return ["function steps, checks and custom tools may only name helpers.py:<function>, not "
+                + ", ".join(outside)]
     with tempfile.TemporaryDirectory() as tmp:
         _stage({"yaml": output["yaml"], "helpers": stub}, Path(tmp))
         return problems(output["yaml"], base_dir=Path(tmp))
@@ -167,6 +171,30 @@ def _stage(output: dict[str, Any], folder: Path) -> None:
     for name, key in (("helpers.py", "helpers"), ("test_helpers.py", "tests")):
         if output.get(key, "").strip():
             (folder / name).write_text(output[key])
+
+
+_HELPER_REF = re.compile(r"helpers\.py:[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _function_refs(data: Any) -> list[str]:
+    """Every Python reference in parsed pipeline YAML: ``function:`` values at any depth, and the
+    custom tools declared under the top-level ``tools:``."""
+    found: list[str] = []
+    if isinstance(data, dict) and isinstance(data.get("tools"), dict):
+        found += [str(v) for v in data["tools"].values()]
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "function":
+                    found.append(str(value))
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(data)
+    return found
 
 
 def _stub(source: str) -> str:

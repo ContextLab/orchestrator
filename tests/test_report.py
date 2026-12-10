@@ -87,7 +87,8 @@ def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     from orchestrator.report import report_pdf
     secret = tmp_path / "secret.tex"
     secret.write_text("TOPSECRET")
-    md = write_report("t", None, {}, {"text": f"\\input{{{secret}}} and $x$"}, tmp_path, tmp_path / "ws",
+    attack = f"\\input{{{secret}}} and $\\input{{{secret}}}$ and $x$"
+    md = write_report("t", None, {}, {"text": attack}, tmp_path, tmp_path / "ws",
                       seconds=0, tokens=0, warnings=[])
     def pdf_text(pdf):
         return subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
@@ -98,4 +99,4 @@ def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     assert "TOPSECRET" in pdf_text(unsafe)
     text = pdf_text(report_pdf(md))
     print(md.read_text(), text)
-    assert "TOPSECRET" not in text and "and x" in text
+    assert "TOPSECRET" not in text and "and $x$" in text  # TeX math is shown as typed, not run
