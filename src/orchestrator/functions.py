@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.util
 import inspect
@@ -57,10 +58,8 @@ def load_function(ref: str, base_dir: Path) -> Callable[..., Any]:
     return fn
 
 
-async def call_function(fn: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
-    """Call a sync or async function with keyword arguments (sync ones run in a worker thread)."""
+async def call_function(fn: Callable[..., Any], kwargs: dict[str, Any], *args: Any) -> Any:
+    """Call a sync or async function (sync ones run in a worker thread)."""
     if inspect.iscoroutinefunction(fn):
-        return await fn(**kwargs)
-    import asyncio
-
-    return await asyncio.to_thread(fn, **kwargs)
+        return await fn(*args, **kwargs)
+    return await asyncio.to_thread(fn, *args, **kwargs)

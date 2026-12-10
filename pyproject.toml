@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 orchestrator = "orchestrator.cli:main"
@@ -32,7 +32,6 @@ packages = ["src/orchestrator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_mode = "auto"
 markers = [
     "live: calls a real model endpoint (LM Studio, Anthropic, OpenAI, ...); skipped when the endpoint is unavailable",
     "network: needs internet access",

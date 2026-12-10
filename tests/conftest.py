@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import textwrap
+from pathlib import Path
+
+import httpx
+import pytest
+
+from orchestrator import load_pipeline
+
+FIXTURES = Path(__file__).parent / "fixtures"
+LMSTUDIO_MODEL = os.environ.get("ORCHESTRATOR_TEST_LMSTUDIO_MODEL", "qwen/qwen4-35b-a3b")
+
+
+@pytest.fixture
+def write_pipeline(tmp_path):
+    """Write YAML text to a pipeline file next to a copy of the helper functions; return a Pipeline."""
+    (tmp_path / "helpers.py").write_text((FIXTURES / "helpers.py").read_text())
+
+    def write(text: str, name: str = "pipeline.yaml"):
+        path = tmp_path / name
+        path.write_text(textwrap.dedent(text))
+        return load_pipeline(path)
+
+    return write
+
+
+def _lmstudio_has_model() -> bool:
+    base = os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    try:
+        models = httpx.get(f"{base}/models", timeout=3).json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        return False
+    return any(m["id"] == LMSTUDIO_MODEL for m in models)
+
+
+def _keychain(service: str) -> str | None:
+    try:
+        out = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+                             capture_output=True, text=True, timeout=5)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip() or None
+
+
+@pytest.fixture(scope="session")
+def lmstudio_model() -> str:
+    if not _lmstudio_has_model():
+        pytest.skip(f"LM Studio is not serving {LMSTUDIO_MODEL}")
+    return f"lmstudio:{LMSTUDIO_MODEL}"
+
+
+@pytest.fixture(scope="session")
+def anthropic_model() -> str:
+    """Live Anthropic tests use ANTHROPIC_API_KEY (or, on macOS, the keychain item
+    'anthropic-api-key')."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        key = _keychain("anthropic-api-key")
+        if not key:
+            pytest.skip("no Anthropic API key")
+        os.environ["ANTHROPIC_API_KEY"] = key
+    return "anthropic:claude-haiku-5-5"
+
+
+@pytest.fixture(scope="session")
+def openai_model() -> str:
+    if not os.environ.get("OPENAI_API_KEY"):
+        key = _keychain("openai-api-key")
+        if not key:
+            pytest.skip("no OpenAI API key")
+        os.environ["OPENAI_API_KEY"] = key
+    try:
+        resp = httpx.get("https://api.openai.com/v1/models", timeout=10,
+                         headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"})
+    except httpx.HTTPError as exc:
+        pytest.skip(f"OpenAI unreachable: {exc}")
+    if resp.status_code == 401:
+        pytest.skip("the OpenAI API key was rejected (401)")
+    return "openai:" + os.environ.get("ORCHESTRATOR_TEST_OPENAI_MODEL", "gpt-5-mini")

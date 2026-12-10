@@ -1,0 +1,309 @@
+"""Running pipelines made of deterministic steps (value, function, tool), so every result is exact.
+
+These exercise the real runtime, real files and real subprocesses; no model is called.
+"""
+
+import json
+
+import pytest
+
+from orchestrator import PipelineError, RunFailed, run
+from orchestrator.runlog import load_completed
+
+
+def run_quiet(pipeline, inputs=None, **kw):
+    return run(pipeline, inputs, runs_dir=pipeline.base_dir / "runs", echo=None, **kw)
+
+
+def test_sequence_for_each_value_function_and_outputs(write_pipeline):
+    p = write_pipeline("""
+        name: arithmetic
+        inputs:
+          numbers: list[integer]
+        steps:
+          - id: squares
+            for_each: $inputs.numbers
+            as: x
+            max_parallel: 3
+            steps:
+              - id: sq
+                function: helpers.py:square
+                inputs: {x: $x}
+                output: integer
+          - id: summary
+            function: helpers.py:total
+            inputs: {values: $squares}
+            output: {total: integer, count: integer}
+          - id: doubled
+            function: helpers.py:async_double
+            inputs: {x: $summary.total}
+        outputs:
+          squares: $squares
+          total: $summary.total
+          doubled: $doubled
+          big: "[s for s in $squares if s > 10]"
+    """)
+    result = run_quiet(p, {"numbers": [1, 2, 3, 4]})
+    assert result.outputs == {"squares": [1, 4, 9, 16], "total": 30, "doubled": 60, "big": [16]}
+    assert json.loads((result.run_dir / "outputs.json").read_text()) == result.outputs
+    events = [json.loads(line)["event"] for line in (result.run_dir / "events.jsonl").open()]
+    assert events[0] == "run_start" and events[-1] == "run_done"
+
+
+def test_for_each_preserves_order_under_parallelism_and_index_is_available(write_pipeline):
+    p = write_pipeline("""
+        name: order
+        steps:
+          - id: tagged
+            for_each: "list(range(20))"
+            max_parallel: 8
+            steps:
+              - id: pause
+                tool: shell
+                args: {command: "=  'sleep 0.' + str((19 - $item) % 3) + ' && echo ' + str($item)"}
+            collect: "{'item': $item, 'index': $index, 'echo': int(strip($pause.stdout))}"
+        outputs:
+          tagged: $tagged
+    """)
+    result = run_quiet(p)
+    assert result.outputs["tagged"] == [{"item": i, "index": i, "echo": i} for i in range(20)]
+    record = load_completed(result.run_dir)
+    assert record["tagged[7]/pause"][1]["stdout"].strip() == "7"
+
+
+def test_loop_until_with_previous_and_iteration(write_pipeline):
+    p = write_pipeline("""
+        name: counter
+        steps:
+          - id: count
+            until: $tick >= 3
+            max_iterations: 10
+            steps:
+              - id: tick
+                function: helpers.py:bump
+              - id: history
+                value: "($previous.history if $previous else []) + [$iteration]"
+        outputs:
+          last: $count
+    """)
+    result = run_quiet(p)
+    # the loop's result is the last body step's value
+    assert result.outputs["last"] == [0, 1, 2]
+    assert (result.workspace / "counter.txt").read_text() == "3"
+
+
+def test_loop_exhaustion_fails_by_default_and_can_continue(write_pipeline):
+    body = """
+        name: never
+        steps:
+          - id: spin
+            until: "False"
+            max_iterations: 2
+            {extra}
+            steps:
+              - id: n
+                function: helpers.py:bump
+        outputs:
+          n: $spin
+    """
+    with pytest.raises(RunFailed, match="max_iterations=2"):
+        run_quiet(write_pipeline(body.format(extra="")))
+    result = run_quiet(write_pipeline(body.format(extra="on_exhausted: continue"), "p2.yaml"))
+    assert result.outputs == {"n": 2}
+    assert any("max_iterations" in w for w in result.warnings)
+
+
+def test_parallel_block_when_and_on_error(write_pipeline):
+    p = write_pipeline("""
+        name: branches
+        inputs:
+          x: integer
+        steps:
+          - id: both
+            parallel:
+              - id: left
+                function: helpers.py:square
+                inputs: {x: $inputs.x}
+              - id: right
+                function: helpers.py:fail_on_negative
+                inputs: {x: $inputs.x}
+                on_error: "null"
+          - id: only_if_positive
+            when: $right is not None
+            value: $right + $left
+        outputs:
+          left: $left
+          right: $right
+          combined: $only_if_positive
+          both: $both
+    """)
+    ok = run_quiet(p, {"x": 3})
+    assert ok.outputs == {"left": 9, "right": 3, "combined": 12, "both": {"left": 9, "right": 3}}
+    neg = run_quiet(p, {"x": -2})
+    assert neg.outputs["right"] is None and neg.outputs["combined"] is None
+    assert any("negative input -2" in w for w in neg.warnings)
+
+
+def test_failing_step_stops_the_run_and_names_the_step(write_pipeline):
+    p = write_pipeline("""
+        name: boom
+        steps:
+          - id: fine
+            value: 1
+          - id: bad
+            function: helpers.py:fail_on_negative
+            inputs: {x: -1}
+          - id: never
+            value: 2
+    """)
+    with pytest.raises(RunFailed) as info:
+        run_quiet(p)
+    assert info.value.step == "bad"
+    assert "negative input -1" in str(info.value)
+    events = [json.loads(line) for line in (info.value.run_dir / "events.jsonl").open()]
+    assert events[-1]["event"] == "run_failed"
+    assert not any(e.get("path") == "never" for e in events)
+
+
+def test_function_output_type_is_enforced(write_pipeline):
+    p = write_pipeline("""
+        name: typed
+        steps:
+          - id: t
+            function: helpers.py:total
+            inputs: {values: [1, 2]}
+            output: {total: string, count: integer}
+    """)
+    with pytest.raises(RunFailed, match="does not match its output type"):
+        run_quiet(p)
+
+
+def test_tool_steps_use_the_workspace_and_function_steps_receive_it(write_pipeline):
+    p = write_pipeline("""
+        name: files
+        steps:
+          - id: marker
+            function: helpers.py:write_marker
+            inputs: {name: hello}
+          - id: write
+            tool: write_file
+            args: {path: "notes/a.txt", content: "line one"}
+          - id: listing
+            tool: list_files
+            args: {path: "."}
+          - id: shell
+            tool: shell
+            args: {command: "cat notes/a.txt hello.txt"}
+        outputs:
+          files: $listing.files
+          out: $shell.stdout
+    """)
+    result = run_quiet(p)
+    assert sorted(result.outputs["files"]) == ["hello.txt", "notes/a.txt"]
+    assert result.outputs["out"] == "line onehello"
+
+
+def test_inputs_are_checked_against_their_types(write_pipeline):
+    p = write_pipeline("""
+        name: inputs
+        inputs:
+          n: integer
+          tag: {type: string, default: none}
+        steps:
+          - id: a
+            value: $inputs.n
+    """)
+    with pytest.raises(PipelineError, match="missing input 'n'"):
+        run_quiet(p, {})
+    with pytest.raises(PipelineError, match="input 'n'"):
+        run_quiet(p, {"n": "three"})
+    with pytest.raises(PipelineError, match="unknown input 'm'"):
+        run_quiet(p, {"n": 1, "m": 2})
+
+
+def test_sub_pipeline_from_file_and_from_generated_yaml(write_pipeline, tmp_path):
+    write_pipeline("""
+        name: child
+        inputs:
+          x: integer
+        steps:
+          - id: sq
+            function: helpers.py:square
+            inputs: {x: $inputs.x}
+        outputs:
+          y: $sq
+    """, "child.yaml")
+    parent = write_pipeline("""
+        name: parent
+        steps:
+          - id: from_file
+            pipeline: child.yaml
+            inputs: {x: 4}
+          - id: text
+            function: helpers.py:generated_pipeline
+          - id: generated
+            pipeline: $text
+        outputs:
+          y: $from_file.y
+          answer: $generated.answer
+    """)
+    result = run_quiet(parent)
+    assert result.outputs == {"y": 16, "answer": 42}
+
+
+def test_generated_sub_pipeline_is_validated_before_running(write_pipeline):
+    p = write_pipeline("""
+        name: parent
+        steps:
+          - id: text
+            function: helpers.py:generated_pipeline
+            inputs: {broken: true}
+          - id: generated
+            pipeline: $text
+    """)
+    with pytest.raises(RunFailed, match="'\\$nope' is not available"):
+        run_quiet(p)
+
+
+def test_resume_reuses_finished_steps_and_reruns_the_rest(write_pipeline):
+    p = write_pipeline("""
+        name: resumable
+        inputs:
+          stop: boolean
+        steps:
+          - id: first
+            function: helpers.py:bump
+          - id: second
+            function: helpers.py:fail_on_negative
+            inputs: {x: "=-1 if $inputs.stop else 5"}
+        outputs:
+          first: $first
+          second: $second
+    """)
+    with pytest.raises(RunFailed) as info:
+        run_quiet(p, {"stop": True})
+    run_dir = info.value.run_dir
+    # The resumed run has a different input, so 'first' would run again only if its own inputs
+    # changed; they did not, so the counter is not bumped a second time.
+    with pytest.raises(PipelineError):
+        run_quiet(p, {}, resume=run_dir)
+    result = run(p, {"stop": False}, resume=run_dir, echo=None)
+    assert result.outputs == {"first": 1, "second": 5}
+    assert (run_dir / "workspace" / "counter.txt").read_text() == "1"
+    reused = [json.loads(line) for line in (run_dir / "events.jsonl").open()]
+    assert any(e.get("cached") and e["path"] == "first" for e in reused)
+
+
+def test_custom_tool_from_python_function(write_pipeline):
+    p = write_pipeline("""
+        name: custom
+        tools:
+          word_count: helpers.py:word_count
+        steps:
+          - id: n
+            tool: word_count
+            args: {text: "one two three"}
+        outputs:
+          n: $n
+    """)
+    assert run_quiet(p).outputs == {"n": 3}

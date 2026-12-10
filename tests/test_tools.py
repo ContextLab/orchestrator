@@ -1,0 +1,108 @@
+"""Built-in tools, run for real against a temporary workspace (and the network where marked)."""
+
+import asyncio
+import time
+
+import pytest
+
+from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
+
+
+def call(ctx, name, **args):
+    return asyncio.run(BUILTIN_TOOLS[name].fn(ctx, **args))
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return ToolContext(tmp_path, shell_timeout=5)
+
+
+def test_write_read_edit_list(ctx):
+    call(ctx, "write_file", path="pkg/mod.py", content="x = 1\ny = 2\n")
+    assert call(ctx, "read_file", path="pkg/mod.py")["content"] == "x = 1\ny = 2\n"
+    call(ctx, "edit_file", path="pkg/mod.py", old="y = 2", new="y = 3")
+    assert (ctx.workspace / "pkg/mod.py").read_text() == "x = 1\ny = 3\n"
+    assert call(ctx, "list_files", path=".") == {"files": ["pkg/mod.py"], "truncated": False}
+
+
+def test_edit_requires_exactly_one_match(ctx):
+    call(ctx, "write_file", path="a.txt", content="aa aa")
+    with pytest.raises(ToolError, match="occurs 2 times"):
+        call(ctx, "edit_file", path="a.txt", old="aa", new="b")
+
+
+@pytest.mark.parametrize("path", ["../outside.txt", "/etc/passwd", "a/../../x"])
+def test_paths_cannot_escape_the_workspace(ctx, path):
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "read_file", path=path)
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "write_file", path=path, content="x")
+
+
+def test_shell_runs_in_workspace_and_reports_exit_code(ctx):
+    (ctx.workspace / "f.txt").write_text("hi")
+    result = call(ctx, "shell", command="cat f.txt; echo err >&2; exit 3")
+    assert result == {"exit_code": 3, "stdout": "hi", "stderr": "err\n", "timed_out": False}
+
+
+def test_shell_timeout_kills_the_whole_process_group(ctx):
+    ctx.shell_timeout = 1
+    started = time.time()
+    result = call(ctx, "shell", command="sleep 30 & sleep 30; echo never")
+    assert result["timed_out"] and result["exit_code"] == -1
+    assert time.time() - started < 5
+
+
+def test_run_python_uses_stdin_source(ctx):
+    result = call(ctx, "run_python", code="import sys\nprint(sum(range(10)))\nprint(sys.argv)")
+    assert result["exit_code"] == 0
+    assert result["stdout"].splitlines()[0] == "45"
+
+
+def test_long_output_is_truncated_in_the_middle(ctx):
+    result = call(ctx, "run_python", code="print('a' * 30000 + 'END')")
+    assert "characters omitted" in result["stdout"]
+    assert result["stdout"].rstrip().endswith("END")
+
+
+def test_custom_tool_schema_from_annotations():
+    def lookup(name: str, limit: int, tags: list[str], note: str | None) -> dict:
+        """Look something up."""
+        return {}
+
+    spec = tool_from_function("lookup", lookup)
+    assert spec.description == "Look something up."
+    props = spec.parameters["properties"]
+    assert props["limit"] == {"type": "integer"}
+    assert props["tags"] == {"type": "array", "items": {"type": "string"}}
+    assert props["note"] == {"type": ["string", "null"]}
+    assert spec.parameters["required"] == ["name", "limit", "tags", "note"]
+
+    def untyped(x):
+        return x
+
+    with pytest.raises(TypeError, match="needs a type annotation"):
+        tool_from_function("untyped", untyped)
+
+
+@pytest.mark.network
+def test_web_fetch_real_page(ctx):
+    result = call(ctx, "web_fetch", url="https://example.com/")
+    print(result)
+    assert result["status"] == 200
+    assert "Example Domain" in result["title"]
+    assert "documentation examples" in result["text"]
+
+
+@pytest.mark.network
+def test_web_search_real_query(ctx):
+    result = call(ctx, "web_search", query="Python programming language", max_results=3)
+    print(result)
+    if not result["results"]:
+        pytest.skip("search backend returned no results (rate limited?)")
+    assert all(r["url"].startswith("http") for r in result["results"])
+
+
+def test_web_fetch_rejects_non_http(ctx):
+    with pytest.raises(ToolError, match="http"):
+        call(ctx, "web_fetch", url="file:///etc/passwd")

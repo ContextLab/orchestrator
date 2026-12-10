@@ -17,11 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import string
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import placeholders
 from .functions import call_function, load_function
 from .providers import ModelResponse, Session, ToolResult, TruncatedOutput, open_session
 from .spec import AgentStep, ExprCheck, FunctionCheck, ReviewCheck
@@ -78,35 +78,6 @@ class AgentTask:
 
 
 # ------------------------------------------------------------------ prompt building
-def format_value(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, indent=2, ensure_ascii=False)
-
-
-class _Lookup(string.Formatter):
-    def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
-        root, *rest = re.split(r"\.|\[", field_name)
-        value = kwargs[root]
-        for part in rest:
-            if part.endswith("]"):
-                value = value[int(part[:-1])]
-            elif isinstance(value, dict):
-                value = value[part]
-            else:
-                value = None
-        return value, field_name
-
-    def format_field(self, value: Any, format_spec: str) -> str:
-        return format_value(value)
-
-
-def render_instruction(instruction: str, inputs: dict[str, Any]) -> tuple[str, set[str]]:
-    """Fill ``{placeholders}``; return the text and the set of input names it used."""
-    used = {re.split(r"\.|\[", f)[0] for _, f, _, _ in string.Formatter().parse(instruction) if f}
-    return _Lookup().format(instruction, **inputs), used
-
-
 def wraps_output(output: Type) -> bool:
     return output.kind != "object" or output.optional
 
@@ -119,11 +90,12 @@ def output_schema(output: Type) -> dict[str, Any]:
 
 
 def build_prompt(task: AgentTask) -> str:
-    text, used = render_instruction(task.instruction, task.inputs)
+    text, used = placeholders.render(task.instruction, task.inputs)
     parts = [f"<task>\n{text.strip()}\n</task>"]
     extra = {k: v for k, v in task.inputs.items() if k not in used}
     if extra:
-        body = "\n\n".join(f'<input name="{k}">\n{format_value(v)}\n</input>' for k, v in extra.items())
+        body = "\n\n".join(f'<input name="{k}">\n{placeholders.format_value(v)}\n</input>'
+                             for k, v in extra.items())
         parts.append(f"<inputs>\n{body}\n</inputs>")
     shape = obj(result=task.output) if wraps_output(task.output) else task.output
     parts.append(
@@ -308,7 +280,7 @@ async def run_checks(env: AgentEnv, step: AgentStep, value: Any, scope: dict[str
         elif isinstance(check, FunctionCheck):
             fn = load_function(check.function, env.base_dir)
             kwargs = {k: b.resolve(check_scope) for k, b in check.inputs.items()}
-            failures.extend(_normalize_check_result(await call_function(fn, {"output": value, **kwargs})))
+            failures.extend(_normalize_check_result(await call_function(fn, kwargs, value)))
         elif isinstance(check, ReviewCheck):
             inputs = {"output": value, **{k: b.resolve(check_scope) for k, b in check.inputs.items()}}
             reviewer = env.resolve_model(check.model or env.reviewer_model or model)

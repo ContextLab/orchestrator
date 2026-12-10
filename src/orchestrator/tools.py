@@ -167,8 +167,12 @@ async def _web_search(ctx: ToolContext, query: str, max_results: int) -> dict[st
         hits = await asyncio.to_thread(search)
     except Exception as exc:  # the search backend raises its own exception types
         raise ToolError(f"search failed: {type(exc).__name__}: {exc}") from exc
-    return {"results": [{"title": h.get("title", ""), "url": h.get("href", ""),
-                         "snippet": h.get("body", "")} for h in hits]}
+    results = []
+    for hit in hits:
+        url = hit.get("href") or hit.get("url") or ""
+        if url.startswith(("http://", "https://")):
+            results.append({"title": hit.get("title", ""), "url": url, "snippet": hit.get("body", "")})
+    return {"results": results}
 
 
 _USER_AGENT = "Mozilla/5.0 (compatible; orchestrator-pipeline/2.0)"

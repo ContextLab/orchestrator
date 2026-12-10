@@ -5,7 +5,7 @@ The runtime relies on these checks; it never re-interprets the pipeline differen
 - step ids are unique across the whole pipeline
 - every ``$reference`` names something in scope at that point, and its field path exists in the
   referenced value's type (when the type is known)
-- every ``{placeholder}`` in an instruction names one of the step's inputs (and a valid field path)
+- every ``{{placeholder}}`` in an instruction names one of the step's inputs (and a valid field path)
 - models are aliases defined in ``models:`` or ``provider:model`` strings with a known provider
 - tools exist (built-in or declared under ``tools:``) and tool steps pass exactly the tool's arguments
 - agent output types are concrete (no ``any``)
@@ -15,9 +15,7 @@ The runtime relies on these checks; it never re-interprets the pipeline differen
 
 from __future__ import annotations
 
-import re
-import string
-
+from . import placeholders
 from .expr import Expression, Reference
 from .functions import FunctionLoadError, load_function
 from .providers import known_provider, split_model
@@ -45,18 +43,6 @@ from .types import ANY, BOOLEAN, INTEGER, STRING, Type, list_of, obj
 REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
 
 Scope = dict[str, Type]
-
-
-def placeholders(instruction: str) -> list[str]:
-    """Field names used as ``{name}`` / ``{name.field}`` in an instruction (``{{`` escapes)."""
-    names = []
-    for _, field, _, _ in string.Formatter().parse(instruction):
-        if field is not None and field != "":
-            names.append(field)
-    return names
-
-
-_PLACEHOLDER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*\Z")
 
 
 class Validator:
@@ -173,21 +159,7 @@ class Validator:
 
     def _AgentStep(self, step: AgentStep, scope: Scope, where: str) -> Type:  # noqa: N802
         input_types = self._bindings(step.inputs, scope, f"{where}.inputs")
-        for name in placeholders(step.instruction):
-            if not _PLACEHOLDER.match(name):
-                self.error(where, f"placeholder '{{{name}}}' is not a name or field path "
-                           "(write literal braces as '{{' and '}}')")
-                continue
-            root, *rest = re.split(r"\.|\[", name)
-            if root not in step.inputs:
-                self.error(where, f"instruction uses '{{{name}}}' but '{root}' is not one of the "
-                           f"step's inputs ({', '.join(step.inputs) or 'none'})")
-                continue
-            path: list[str | int] = [int(p[:-1]) if p.endswith("]") else p for p in rest]
-            try:
-                input_types[root].lookup(path)
-            except KeyError as exc:
-                self.error(where, f"placeholder '{{{name}}}': {exc.args[0]}")
+        self._placeholders(step.instruction, input_types, where)
         if step.output.contains_any():
             self.error(f"{where}.output", "agent outputs need concrete types ('any' is not allowed)")
         self._model(step.model, f"{where}.model")
@@ -201,15 +173,28 @@ class Validator:
                 self._bindings(check.inputs, check_scope, f"{cwhere}.inputs")
                 self._model(check.model, f"{cwhere}.model")
                 self._tools(check.tools, f"{cwhere}.tools")
-                for name in placeholders(check.instruction):
-                    root = re.split(r"\.|\[", name)[0]
-                    if root not in check.inputs and root != "output":
-                        self.error(cwhere, f"review instruction uses '{{{name}}}' but '{root}' is "
-                                   "not one of its inputs (the output itself is '{output}')")
+                review_types = {"output": step.output, **{k: ANY for k in check.inputs}}
+                self._placeholders(check.instruction, review_types, cwhere)
             elif isinstance(check, FunctionCheck):
                 self._bindings(check.inputs, check_scope, f"{cwhere}.inputs")
                 self._function(check.function, cwhere)
         return step.output
+
+    def _placeholders(self, text: str, input_types: dict[str, Type], where: str) -> None:
+        for content in placeholders.find(text):
+            try:
+                root, path = placeholders.parse(content)
+            except ValueError as exc:
+                self.error(where, str(exc))
+                continue
+            if root not in input_types:
+                self.error(where, f"'{{{{{content.strip()}}}}}' uses '{root}', which is not one of the "
+                           f"inputs ({', '.join(input_types) or 'none'})")
+                continue
+            try:
+                input_types[root].lookup(path)
+            except KeyError as exc:
+                self.error(where, f"'{{{{{content.strip()}}}}}': {exc.args[0]}")
 
     def _ValueStep(self, step: ValueStep, scope: Scope, where: str) -> Type:  # noqa: N802
         return self._expr(step.value, scope, f"{where}.value")

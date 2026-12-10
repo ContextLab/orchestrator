@@ -120,7 +120,8 @@ class ReviewCheck(_Base):
 
 
 class FunctionCheck(_Base):
-    """A Python function ``fn(output, **inputs)`` returning a list of problems (empty = pass)."""
+    """A Python function called as ``fn(output, **inputs)``; it returns a list of problems (empty or
+    ``None`` = pass; a string is one problem; ``False`` fails without detail)."""
 
     function: str
     inputs: dict[str, Binding] = Field(default_factory=dict)
