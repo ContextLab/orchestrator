@@ -182,6 +182,8 @@ async def _web_search(ctx: ToolContext, query: str, max_results: int) -> dict[st
     try:
         hits = await asyncio.to_thread(search)
     except Exception as exc:  # the search backend raises its own exception types
+        if "no results found" in str(exc).lower():
+            return {"results": []}  # an answer, not a failure: the pipeline decides what to do
         raise ToolError(f"search failed: {type(exc).__name__}: {exc}") from exc
     results = []
     for hit in hits:

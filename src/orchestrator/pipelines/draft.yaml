@@ -68,6 +68,10 @@ steps:
         * for_each / until / parallel: when the outline says "for each", "repeat until", "at the
           same time", and so on. Steps inside one of these name it as their `parent`.
         * pipeline: run another pipeline file the notes mention
+        Structured data (an API's JSON, XML feeds, CSV, HTML tables) is parsed by code. Facts in
+        unstructured text (web pages, articles, prose: which events a page lists, what a paper
+        claims) are read by a model, which quotes the source for each fact; code fetches the text
+        before and filters the extracted facts after.
         If a step would give a model work that code can do exactly, split it: code does the exact
         part, the model only the judgement (a model gives scores; code sorts and filters by them).
         Judgement about each item of a list (rate, summarize, classify) is a for_each with one item
@@ -87,7 +91,9 @@ steps:
             close variants (singular/plural, hyphenation), joined with OR; not the whole topic as
             one exact phrase, not every word joined with AND, and never single common words;
           - if that finds nothing, broaden by dropping a qualifier phrase or adding a synonym,
-            still as phrases, before reporting that nothing exists;
+            still as phrases, before reporting that nothing exists. So a search is a function
+            that tries its queries in turn (or a loop), never one tool step with one fixed query;
+            plain words search better than search-engine operators (quotes, OR, site:);
           - when more results match than the step keeps, keep the most relevant (the source's
             relevance order), not the newest; apply date windows and other exact filters in code;
           - leave precision to a later rating step, and plan a check that fails loudly when the
@@ -98,6 +104,15 @@ steps:
         * Length limits on text a model writes are in words, not characters (models cannot count
           characters). The instruction asks for a target ("about 30 words"); the code check allows
           half as much again (at most 45), so it catches a runaway answer, not a near miss.
+        * A check must be able to fail. Never fill a missing value with a placeholder that passes it
+          ("date not confirmed", "unknown", an empty string): an item that does not meet a
+          requirement is dropped, and too few items left fails the step with a clear message.
+        * A model's claims about a text (what it quotes, what an edit removed or added) are checked
+          in code against that text: quoted phrases appear in it, phrases said to be removed do not.
+          Ask for such claims as structured fields (a list of quoted phrases), not prose, so code
+          can check them.
+        * Results from a search or a source are checked for relevance in code where it is checkable
+          (the requested city, date window, topic phrase or language appears in them).
         * Nothing may fail silently. Plan code checks for every result that could come back empty,
           short or wrong without an error: an empty search, a list shorter than its input, a quote
           that is not in the source text (`contains`), numbers outside their range, dates outside

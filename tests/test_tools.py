@@ -157,3 +157,11 @@ def test_agent_tool_calls_are_logged_with_the_step_path_even_when_refused(tmp_pa
     assert [(e["tool"], e["path"], e["is_error"]) for e in events if e["event"] == "tool_call"] == [
         ("read_file", "items[2]/find", False), ("write_file", "items[2]/find", True),
         ("read_file", "items[2]/find", True)]
+
+
+@pytest.mark.network
+def test_web_search_with_no_hits_returns_an_empty_list(ctx):
+    # quoted nonsense: the search backend reports "No results found", which is an answer, not an error
+    result = call(ctx, "web_search", query='"qzxv-vrrq-8812-wplk-ttzz-0093"', max_results=3)
+    print(result)
+    assert result == {"results": []}
