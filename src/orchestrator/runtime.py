@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
 import inspect
 import json
@@ -16,8 +17,8 @@ from typing import Any, TextIO
 
 from .agent import AgentEnv, StepFailed, run_agent_step
 from .expr import ExprError
-from .functions import FunctionLoadError, call_function, load_function
-from .providers import ProviderError, UsageTotals
+from .functions import call_function, load_function
+from .providers import UsageTotals
 from .runlog import RunLog, fingerprint, load_completed
 from .spec import (
     AgentStep,
@@ -36,7 +37,7 @@ from .spec import (
     parse_pipeline,
 )
 from .tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
-from .validate import validate
+from .validate import code_execution, validate
 
 
 class RunFailed(Exception):
@@ -122,7 +123,8 @@ class Runner:
         for step in steps:
             scope[step.id] = await self.run_step(step, scope, prefix)
             if isinstance(step, ParallelStep):
-                scope.update(scope[step.id])
+                children = scope[step.id] or {}  # None when skipped (when:) or failed (on_error: null)
+                scope.update({c.id: children.get(c.id) for c in step.parallel})
         return scope
 
     async def run_step(self, step: StepBase, scope: dict[str, Any], prefix: str) -> Any:
@@ -134,8 +136,7 @@ class Runner:
         started = time.time()
         try:
             return await self._dispatch(step, scope, path, started)
-        except (RunFailed, StepFailed, ExprError, ProviderError, ToolError, FunctionLoadError,
-                PipelineError) as exc:
+        except Exception as exc:  # any failure inside a step is that step's failure
             message = f"{type(exc).__name__}: {exc}"
             self.log.event("step_failed", path=path, error=message)
             if step.on_error == "null":
@@ -192,7 +193,8 @@ class Runner:
         if isinstance(step, ToolStep):
             return {k: b.resolve(scope) for k, b in step.args.items()}, step.tool
         assert isinstance(step, ValueStep)
-        return {}, "value"
+        refs = {r.root for r in step.value.references()}
+        return {name: scope.get(name) for name in sorted(refs)}, "value"
 
     async def _leaf(self, step: StepBase, inputs: dict[str, Any], label: str,
                     scope: dict[str, Any], path: str) -> Any:
@@ -202,13 +204,13 @@ class Runner:
             return step.value.evaluate(scope)
         if isinstance(step, ToolStep):
             spec = self.tools[step.tool]
-            result = await spec.fn(self.tool_context, **inputs)
+            result = await spec.fn(self.tool_context, **copy.deepcopy(inputs))
             self.log.event("tool_call", path=path, tool=step.tool, arguments=inputs,
                            result=json.dumps(result, default=str)[:4000])
             return result
         assert isinstance(step, FunctionStep)
         fn = load_function(step.function, self.p.base_dir)
-        kwargs = dict(inputs)
+        kwargs = copy.deepcopy(inputs)  # functions must not change values other steps can see
         if "workspace" in inspect.signature(fn).parameters and "workspace" not in kwargs:
             kwargs["workspace"] = self.workspace
         try:
@@ -275,11 +277,17 @@ class Runner:
         else:
             data = load_yaml_text(ref, f"{path}.pipeline") if isinstance(ref, str) else ref
             child = parse_pipeline(data, base_dir=self.p.base_dir, source=f"{path} (generated)")
+        if step.pipeline.expression is not None:
+            refused = code_execution(child)
+            if refused:
+                raise StepFailed("a pipeline written during the run may not run code; it uses "
+                                 + ", ".join(refused))
         validate(child)
+        child = child.model_copy(update={"models": {**self.p.models, **child.models}})
         inputs = resolve_inputs(child, {k: b.resolve(scope) for k, b in step.inputs.items()})
         self.log.say(f"{'  ' * self._indent(path)}* {step.id}: running pipeline '{child.name}'")
         runner = Runner(child, log=self.log, workspace=self.workspace,
-                        models={**self.p.models, **self.models}, completed=self.completed,
+                        models=self.models, completed=self.completed,
                         usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1)
         inner = await runner.run_steps(child.steps, _root_scope(inputs, self.workspace), f"{path}/")
         return {k: e.evaluate(inner) for k, e in child.outputs.items()}

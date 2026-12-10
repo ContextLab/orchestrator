@@ -15,6 +15,8 @@ The runtime relies on these checks; it never re-interprets the pipeline differen
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import placeholders
 from .expr import Expression, Reference
 from .functions import FunctionLoadError, load_function
@@ -37,7 +39,7 @@ from .spec import (
     ValueStep,
     load_pipeline_file,
 )
-from .tools import BUILTIN_TOOLS, tool_from_function
+from .tools import BUILTIN_TOOLS, CODE_TOOLS, tool_from_function
 from .types import ANY, BOOLEAN, INTEGER, STRING, Type, list_of, obj
 
 REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
@@ -46,8 +48,10 @@ Scope = dict[str, Type]
 
 
 class Validator:
-    def __init__(self, pipeline: Pipeline):
+    def __init__(self, pipeline: Pipeline, visiting: frozenset[Path] = frozenset()):
         self.p = pipeline
+        source = Path(pipeline.source) if pipeline.source else None
+        self.visiting = visiting | ({source.resolve()} if source and source.is_file() else set())
         self.problems: list[str] = []
         self.step_types: dict[str, Type] = {}
         self.tool_specs = dict(BUILTIN_TOOLS)
@@ -147,7 +151,10 @@ class Validator:
             scope[step.id] = t
             if isinstance(step, ParallelStep):
                 for child in step.parallel:
-                    scope[child.id] = self.step_types.get(child.id, ANY)
+                    child_type = self.step_types.get(child.id, ANY)
+                    if step.when is not None or step.on_error == "null":
+                        child_type = child_type.as_optional()
+                    self.step_types[child.id] = scope[child.id] = child_type
         return scope
 
     def _step(self, step: StepBase, scope: Scope) -> Type:
@@ -281,9 +288,12 @@ class Validator:
             self.error(where, "'pipeline' must be a file path or an expression")
             return ANY
         path = (self.p.base_dir / ref).resolve()
+        if path in self.visiting:
+            self.error(where, f"'{ref}' runs itself (sub-pipelines cannot be recursive)")
+            return ANY
         try:
             child = load_pipeline_file(path)
-            child_types = Validator(child)
+            child_types = Validator(child, self.visiting | {path})
             child_types.run()
             for problem in child_types.problems:
                 self.error(where, f"in {ref}: {problem}")
@@ -316,6 +326,47 @@ def validate(pipeline: Pipeline) -> dict[str, Type]:
     if v.problems:
         raise PipelineError(v.problems, pipeline.source)
     return types
+
+
+def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> list[str]:
+    """Every way a pipeline could run code on this machine: custom tools, function steps and checks,
+    the shell/run_python tools (as tool steps or given to agents and reviewers), and sub-pipeline files
+    that do any of these. Pipelines written by a model must have none."""
+    found = [f"custom tool '{name}' ({ref})" for name, ref in pipeline.tools.items()]
+
+    def walk(steps: list[StepBase]) -> None:
+        for step in steps:
+            where = f"step '{step.id}'"
+            if isinstance(step, FunctionStep):
+                found.append(f"{where} (function {step.function})")
+            if isinstance(step, ToolStep) and step.tool in CODE_TOOLS:
+                found.append(f"{where} (tool {step.tool})")
+            if isinstance(step, AgentStep):
+                found.extend(f"{where} (tool {t})" for t in step.tools if t in CODE_TOOLS)
+                for check in step.check:
+                    if isinstance(check, FunctionCheck):
+                        found.append(f"a check on {where} (function {check.function})")
+                    if isinstance(check, ReviewCheck):
+                        found.extend(f"the reviewer of {where} (tool {t})"
+                                     for t in check.tools if t in CODE_TOOLS)
+            if isinstance(step, PipelineStep):
+                if step.pipeline.expression is not None:
+                    continue  # itself checked when it is produced
+                path = (pipeline.base_dir / str(step.pipeline.literal)).resolve()
+                if path in seen:
+                    continue
+                try:
+                    child = load_pipeline_file(path)
+                except PipelineError:
+                    continue  # reported by validation
+                found.extend(f"{where} → {item}" for item in code_execution(child, seen | {path}))
+            if isinstance(step, ForEachStep | LoopStep):
+                walk(step.steps)
+            if isinstance(step, ParallelStep):
+                walk(step.parallel)
+
+    walk(pipeline.steps)
+    return found
 
 
 def problems(pipeline_yaml: str) -> list[str]:

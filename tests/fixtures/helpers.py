@@ -62,3 +62,17 @@ def pipeline_problems(output: dict) -> list[str]:
     from orchestrator import problems
 
     return problems(output["yaml"])
+
+
+async def fail_after(delay: float) -> None:
+    """Raise after ``delay`` seconds (to fail while a sibling step is still running)."""
+    import asyncio
+
+    await asyncio.sleep(delay)
+    raise RuntimeError("deliberate failure")
+
+
+def append_in_place(values: list) -> int:
+    """Mutate the argument, then return its length (steps must not see each other's mutations)."""
+    values.append("mutated")
+    return len(values)

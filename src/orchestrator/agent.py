@@ -173,7 +173,9 @@ class Conversation:
                 resp = await self.session.step(allow_tools=has_tools, schema=schema)
                 break
             except TruncatedOutput as exc:
-                self.env.log.event("truncated_output", path=self.path, attempt=attempt, error=str(exc))
+                self.env.usage.add(self.task.model, exc.usage)
+                self.env.log.event("truncated_output", path=self.path, attempt=attempt, error=str(exc),
+                                   output_tokens=exc.usage.output_tokens)
                 if attempt == 2:
                     raise
         self.env.usage.add(self.task.model, resp.usage)

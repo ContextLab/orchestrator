@@ -49,7 +49,11 @@ def render(text: str, values: dict[str, Any]) -> tuple[str, set[str]]:
         used.add(root)
         value = values[root]
         for segment in path:
-            value = None if value is None else value[segment]
+            try:
+                value = None if value is None else value[segment]
+            except (KeyError, IndexError, TypeError):
+                raise ValueError(f"'{{{{{match.group(1).strip()}}}}}': the input has no "
+                                 f"{segment!r} (value: {format_value(value)[:200]})") from None
         return format_value(value)
 
     return PATTERN.sub(replace, text), used

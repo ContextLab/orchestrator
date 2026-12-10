@@ -117,6 +117,14 @@ async def _list_files(ctx: ToolContext, path: str) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ process tools
+async def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await proc.wait()
+
+
 async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | None = None
                       ) -> dict[str, Any]:
     """Run a process; kill its whole process group on timeout."""
@@ -133,13 +141,12 @@ async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | N
             proc.communicate(stdin.encode() if stdin is not None else None), timeout
         )
     except TimeoutError:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        await _kill_group(proc)
         return {"exit_code": -1, "stdout": "", "stderr": f"timed out after {timeout:.0f}s",
                 "timed_out": True}
+    except BaseException:  # cancelled (e.g. a parallel sibling failed): do not leave it running
+        await _kill_group(proc)
+        raise
     return {
         "exit_code": proc.returncode,
         "stdout": _truncate(out.decode(errors="replace")),
@@ -204,6 +211,8 @@ async def _web_fetch(ctx: ToolContext, url: str) -> dict[str, Any]:
     return {"url": str(resp.url), "status": resp.status_code, "title": title,
             "text": _truncate(text, 40_000)}
 
+
+CODE_TOOLS = frozenset({"shell", "run_python"})  # tools that run arbitrary code as the user
 
 PROCESS_RESULT = obj(exit_code=INTEGER, stdout=STRING, stderr=STRING, timed_out=Type("boolean"))
 

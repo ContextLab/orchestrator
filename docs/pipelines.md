@@ -83,11 +83,13 @@ Every step has an `id` (unique in the pipeline) and exactly one key that says wh
 Any step may also have:
 
 - `when: <expression>` — the step runs only if the expression is true; otherwise its value is `null`.
-- `on_error: null` — if the step fails, its value becomes `null` and the run continues (the failure is
-  recorded as a warning). The default, `on_error: fail`, stops the run.
+- `on_error: null` — if the step fails for any reason, its value becomes `null` and the run continues
+  (the failure is recorded as a warning). The default, `on_error: fail`, stops the run. For a
+  `parallel` block, the children's values become `null` too.
 - `description: ...` — free text.
 
-A step's **value** is available to later steps as `$<id>`.
+A step's **value** is available to later steps as `$<id>`. Function and tool steps receive copies of
+their inputs, so one step cannot change a value that other steps see.
 
 ### Agent steps
 
@@ -216,9 +218,14 @@ value (`$research.background`).
   inputs: {numbers: [1, 2, 3]}
 ```
 
-The value is the sub-pipeline's `outputs`. A sub-pipeline written by a model is validated before it
-runs, and a pipeline with problems fails the step. A pipeline file is validated together with its
-parent.
+The value is the sub-pipeline's `outputs`. A pipeline file is validated together with its parent, and
+it cannot run itself, directly or through other files. Its own `models:` aliases are used first; the
+parent's aliases fill in any it does not define, and command-line `-m` overrides apply to both.
+
+A pipeline produced during the run (`pipeline: $expr`) is validated before it runs, and a pipeline
+with problems fails the step. It may not run code on your machine: function steps, function checks,
+custom tools, the `shell` and `run_python` tools, and pipeline files that use any of these are all
+refused.
 
 ## Types
 

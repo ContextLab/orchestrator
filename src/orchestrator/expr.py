@@ -277,8 +277,9 @@ class Expression:
                     path.append(node.attr)
                     node = node.value
                 elif isinstance(node, ast.Subscript):
-                    if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int | str):
-                        path.append(node.slice.value)
+                    index = _constant_index(node.slice)
+                    if index is not None:
+                        path.append(index)
                     else:
                         path.clear()  # dynamic index: only the part before it is checkable
                     node = node.value
@@ -295,7 +296,7 @@ class Expression:
                     refs.append(ref)
                     # still visit dynamic subscripts for their own references
                     for sub in ast.walk(node):
-                        if isinstance(sub, ast.Subscript) and not isinstance(sub.slice, ast.Constant):
+                        if isinstance(sub, ast.Subscript) and _constant_index(sub.slice) is None:
                             visit(sub.slice)
                     return
             if isinstance(node, ast.Name) and node.id.startswith(REF_PREFIX):
@@ -322,6 +323,17 @@ class Expression:
             raise
         except Exception as exc:  # arithmetic errors, bad function arguments, ...
             raise ExprError(f"error evaluating '{self.source}': {type(exc).__name__}: {exc}") from None
+
+
+def _constant_index(node: ast.AST) -> int | str | None:
+    """The value of a literal subscript (``[0]``, ``[-1]``, ``['k']``), else None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = _constant_index(node.operand)
+        return -inner if isinstance(inner, int) and not isinstance(inner, bool) else None
+    value = getattr(node, "value", None)
+    if isinstance(node, ast.Constant) and isinstance(value, int | str) and not isinstance(value, bool):
+        return value
+    return None
 
 
 _TRANSLATED_REF_ONLY = re.compile(
