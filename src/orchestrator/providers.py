@@ -1,0 +1,355 @@
+"""Model providers.
+
+Models are named ``provider:model``, e.g. ``anthropic:claude-sonnet-5-5``, ``openai:gpt-5``,
+``lmstudio:qwen/qwen4-35b-a3b``. Two client implementations cover every provider:
+
+- :class:`AnthropicSession` — the Anthropic Messages API
+- :class:`OpenAISession` — the OpenAI Chat Completions API, used for OpenAI itself and for any
+  OpenAI-compatible server (LM Studio, vLLM, Ollama, Hugging Face router, ...)
+
+Built-in providers are listed in :data:`BUILTIN_PROVIDERS`. More OpenAI-compatible endpoints can be
+added in ``~/.config/orchestrator/providers.yaml`` (or the file named by ``ORCHESTRATOR_PROVIDERS``)::
+
+    tensor01:
+      base_url: http://tensor01.dartmouth.edu:8000/v1
+      api_key_env: TENSOR01_KEY     # optional
+      tools_with_schema: false      # whether the server accepts tools and a JSON schema together
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .tools import ToolSpec
+
+
+class ProviderError(RuntimeError):
+    """The model endpoint failed or returned something unusable."""
+
+
+class TruncatedOutput(ProviderError):
+    """The model stopped at its output token limit. Nothing was added to the conversation, so the
+    same request can be retried (local models under constrained decoding occasionally run away)."""
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    name: str
+    kind: str  # "anthropic" | "openai"
+    base_url: str | None = None
+    api_key_env: str | None = None
+    default_api_key: str | None = None  # for local servers that ignore the key
+    tools_with_schema: bool = True  # can one request carry both tools and an output schema?
+
+
+BUILTIN_PROVIDERS: dict[str, ProviderConfig] = {
+    "anthropic": ProviderConfig("anthropic", "anthropic", api_key_env="ANTHROPIC_API_KEY"),
+    "openai": ProviderConfig("openai", "openai", api_key_env="OPENAI_API_KEY"),
+    "lmstudio": ProviderConfig(
+        "lmstudio", "openai",
+        base_url=os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1"),
+        default_api_key="lm-studio", tools_with_schema=False,
+    ),
+    "ollama": ProviderConfig(
+        "ollama", "openai",
+        base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
+        default_api_key="ollama", tools_with_schema=False,
+    ),
+    "vllm": ProviderConfig(
+        "vllm", "openai",
+        base_url=os.environ.get("VLLM_BASE_URL", "http://localhost:8000/v1"),
+        api_key_env="VLLM_API_KEY", default_api_key="vllm", tools_with_schema=False,
+    ),
+    "hf": ProviderConfig(
+        "hf", "openai", base_url="https://router.huggingface.co/v1", api_key_env="HF_TOKEN",
+        tools_with_schema=False,
+    ),
+}
+
+
+def _config_file() -> Path:
+    env = os.environ.get("ORCHESTRATOR_PROVIDERS")
+    if env:
+        return Path(env)
+    return Path.home() / ".config" / "orchestrator" / "providers.yaml"
+
+
+def provider_configs() -> dict[str, ProviderConfig]:
+    configs = dict(BUILTIN_PROVIDERS)
+    path = _config_file()
+    if path.exists():
+        data = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(data, dict):
+            raise ProviderError(f"{path} must map provider names to settings")
+        for name, raw in data.items():
+            if not isinstance(raw, dict) or "base_url" not in raw:
+                raise ProviderError(f"{path}: provider '{name}' needs a base_url")
+            configs[name] = ProviderConfig(
+                name, raw.get("kind", "openai"), base_url=raw["base_url"],
+                api_key_env=raw.get("api_key_env"), default_api_key=raw.get("api_key", "none"),
+                tools_with_schema=bool(raw.get("tools_with_schema", False)),
+            )
+    return configs
+
+
+def split_model(model: str) -> tuple[str, str]:
+    provider, _, name = model.partition(":")
+    if not name:
+        raise ProviderError(f"model '{model}' must be written provider:model")
+    return provider, name
+
+
+def known_provider(name: str) -> bool:
+    return name in provider_configs()
+
+
+# --------------------------------------------------------------------- responses
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any] | None
+    error: str | None = None  # set when the arguments were not valid JSON
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    calls: int = 0
+
+    def add(self, other: Usage) -> None:
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.calls += other.calls
+
+    def as_dict(self) -> dict[str, int]:
+        return {"calls": self.calls, "input_tokens": self.input_tokens,
+                "output_tokens": self.output_tokens}
+
+
+@dataclass
+class ModelResponse:
+    text: str
+    tool_calls: list[ToolCall]
+    stop_reason: str
+    usage: Usage
+    structured: bool = False  # the text was produced under the output schema
+
+
+@dataclass
+class ToolResult:
+    call: ToolCall
+    content: str
+    is_error: bool = False
+
+
+# ---------------------------------------------------------------------- sessions
+class Session(ABC):
+    """One conversation with one model. Keeps the provider's native message history."""
+
+    def __init__(self, config: ProviderConfig, model: str, system: str, tools: list[ToolSpec]):
+        self.config = config
+        self.model = model
+        self.system = system
+        self.tools = tools
+        self.usage = Usage()
+
+    @property
+    def tools_with_schema(self) -> bool:
+        return self.config.tools_with_schema
+
+    @abstractmethod
+    def add_user(self, text: str) -> None: ...
+
+    @abstractmethod
+    def add_tool_results(self, results: list[ToolResult]) -> None: ...
+
+    @abstractmethod
+    async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
+        """Ask the model for its next turn. With ``schema`` the reply text is constrained to it."""
+
+    @abstractmethod
+    def transcript(self) -> list[dict[str, Any]]:
+        """The conversation so far as JSON-serializable dicts (for the run log)."""
+
+
+def _api_key(config: ProviderConfig) -> str | None:
+    if config.api_key_env and os.environ.get(config.api_key_env):
+        return os.environ[config.api_key_env]
+    return config.default_api_key
+
+
+_clients: dict[tuple[str, int], Any] = {}
+
+
+def _client(config: ProviderConfig) -> Any:
+    """One async client per provider per event loop (async clients cannot cross loops)."""
+    import asyncio
+
+    key = (config.name, id(asyncio.get_running_loop()))
+    if key not in _clients:
+        if config.kind == "anthropic":
+            import anthropic
+
+            key_value = _api_key(config)
+            _clients[key] = anthropic.AsyncAnthropic(
+                **({"api_key": key_value} if key_value else {}), max_retries=4, timeout=900
+            )
+        else:
+            import openai
+
+            key_value = _api_key(config)
+            if key_value is None:
+                raise ProviderError(
+                    f"provider '{config.name}' needs an API key in ${config.api_key_env}"
+                )
+            _clients[key] = openai.AsyncOpenAI(
+                api_key=key_value, base_url=config.base_url, max_retries=4, timeout=900
+            )
+    return _clients[key]
+
+
+class AnthropicSession(Session):
+    MAX_TOKENS = 64000
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.messages: list[dict[str, Any]] = []
+
+    def add_user(self, text: str) -> None:
+        self.messages.append({"role": "user", "content": text})
+
+    def add_tool_results(self, results: list[ToolResult]) -> None:
+        self.messages.append({
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": r.call.id, "content": r.content,
+                         **({"is_error": True} if r.is_error else {})} for r in results],
+        })
+
+    async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
+        import anthropic
+
+        kwargs: dict[str, Any] = {
+            "model": self.model, "max_tokens": self.MAX_TOKENS, "system": self.system,
+            "messages": self.messages,
+        }
+        if self.tools:
+            # Tool definitions stay in every request once used; 'none' stops further calls.
+            kwargs["tools"] = [{"name": t.name, "description": t.description,
+                                "input_schema": t.parameters, "strict": True} for t in self.tools]
+            kwargs["tool_choice"] = {"type": "auto" if allow_tools else "none"}
+        if schema is not None:
+            kwargs["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+        try:
+            async with _client(self.config).messages.stream(**kwargs) as stream:
+                message = await stream.get_final_message()
+        except anthropic.APIError as exc:
+            raise ProviderError(f"Anthropic API error ({self.model}): {exc}") from exc
+        usage = Usage(message.usage.input_tokens, message.usage.output_tokens, 1)
+        self.usage.add(usage)
+        if message.stop_reason == "refusal":
+            raise ProviderError(f"{self.model} declined the request (refusal)")
+        if message.stop_reason == "max_tokens":
+            raise TruncatedOutput(f"{self.model} hit the output token limit ({self.MAX_TOKENS})")
+        self.messages.append({"role": "assistant", "content": message.content})
+        text = "".join(b.text for b in message.content if b.type == "text")
+        calls = [ToolCall(b.id, b.name, dict(b.input)) for b in message.content if b.type == "tool_use"]
+        return ModelResponse(text, calls, message.stop_reason or "", usage,
+                             structured=schema is not None and not calls)
+
+    def transcript(self) -> list[dict[str, Any]]:
+        out = []
+        for m in self.messages:
+            content = m["content"]
+            if isinstance(content, list):
+                content = [b.model_dump(exclude_none=True) if hasattr(b, "model_dump") else b
+                           for b in content]
+                content = [b for b in content if b.get("type") != "thinking"]
+            out.append({"role": m["role"], "content": content})
+        return out
+
+
+class OpenAISession(Session):
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": self.system}]
+
+    def add_user(self, text: str) -> None:
+        self.messages.append({"role": "user", "content": text})
+
+    def add_tool_results(self, results: list[ToolResult]) -> None:
+        for r in results:
+            self.messages.append({"role": "tool", "tool_call_id": r.call.id,
+                                  "content": ("ERROR: " if r.is_error else "") + r.content})
+
+    async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
+        import openai
+
+        kwargs: dict[str, Any] = {"model": self.model, "messages": self.messages}
+        if self.tools and allow_tools:
+            kwargs["tools"] = [{"type": "function", "function": {**t.definition(), "strict": True}}
+                               for t in self.tools]
+        if schema is not None:
+            kwargs["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "output", "strict": True, "schema": schema},
+            }
+        try:
+            completion = await _client(self.config).chat.completions.create(**kwargs)
+        except openai.APIError as exc:
+            detail = getattr(exc, "body", None) or getattr(exc, "message", "")
+            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}") from exc
+        if not completion.choices:
+            raise ProviderError(f"{self.config.name} returned no choices ({self.model})")
+        choice = completion.choices[0]
+        u = completion.usage
+        usage = Usage(u.prompt_tokens if u else 0, u.completion_tokens if u else 0, 1)
+        self.usage.add(usage)
+        if choice.finish_reason == "length":
+            raise TruncatedOutput(f"{self.model} hit its output token limit")
+        message = choice.message
+        calls = []
+        for tc in message.tool_calls or []:
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+                calls.append(ToolCall(tc.id, tc.function.name, args))
+            except json.JSONDecodeError as exc:
+                calls.append(ToolCall(tc.id, tc.function.name, None, f"invalid JSON arguments: {exc}"))
+        entry: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
+        if message.tool_calls:
+            entry["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in message.tool_calls]
+        self.messages.append(entry)
+        return ModelResponse(message.content or "", calls, choice.finish_reason or "", usage,
+                             structured=schema is not None and not calls)
+
+    def transcript(self) -> list[dict[str, Any]]:
+        return [dict(m) for m in self.messages]
+
+
+def open_session(model: str, system: str, tools: list[ToolSpec]) -> Session:
+    provider, name = split_model(model)
+    configs = provider_configs()
+    if provider not in configs:
+        raise ProviderError(f"unknown provider '{provider}' (known: {', '.join(sorted(configs))})")
+    config = configs[provider]
+    cls = AnthropicSession if config.kind == "anthropic" else OpenAISession
+    return cls(config, name, system, tools)
+
+
+@dataclass
+class UsageTotals:
+    by_model: dict[str, Usage] = field(default_factory=dict)
+
+    def add(self, model: str, usage: Usage) -> None:
+        self.by_model.setdefault(model, Usage()).add(usage)
+
+    def as_dict(self) -> dict[str, dict[str, int]]:
+        return {k: v.as_dict() for k, v in self.by_model.items()}

@@ -1,0 +1,345 @@
+"""Static checks run before anything executes.
+
+The runtime relies on these checks; it never re-interprets the pipeline differently. Checks:
+
+- step ids are unique across the whole pipeline
+- every ``$reference`` names something in scope at that point, and its field path exists in the
+  referenced value's type (when the type is known)
+- every ``{placeholder}`` in an instruction names one of the step's inputs (and a valid field path)
+- models are aliases defined in ``models:`` or ``provider:model`` strings with a known provider
+- tools exist (built-in or declared under ``tools:``) and tool steps pass exactly the tool's arguments
+- agent output types are concrete (no ``any``)
+- function references can be imported
+- sub-pipeline files exist and are themselves valid
+"""
+
+from __future__ import annotations
+
+import re
+import string
+
+from .expr import Expression, Reference
+from .functions import FunctionLoadError, load_function
+from .providers import known_provider, split_model
+from .spec import (
+    AgentStep,
+    Binding,
+    ExprCheck,
+    ForEachStep,
+    FunctionCheck,
+    FunctionStep,
+    LoopStep,
+    ParallelStep,
+    Pipeline,
+    PipelineError,
+    PipelineStep,
+    ReviewCheck,
+    StepBase,
+    ToolStep,
+    ValueStep,
+    load_pipeline_file,
+)
+from .tools import BUILTIN_TOOLS, tool_from_function
+from .types import ANY, BOOLEAN, INTEGER, STRING, Type, list_of, obj
+
+REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
+
+Scope = dict[str, Type]
+
+
+def placeholders(instruction: str) -> list[str]:
+    """Field names used as ``{name}`` / ``{name.field}`` in an instruction (``{{`` escapes)."""
+    names = []
+    for _, field, _, _ in string.Formatter().parse(instruction):
+        if field is not None and field != "":
+            names.append(field)
+    return names
+
+
+_PLACEHOLDER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*\Z")
+
+
+class Validator:
+    def __init__(self, pipeline: Pipeline):
+        self.p = pipeline
+        self.problems: list[str] = []
+        self.step_types: dict[str, Type] = {}
+        self.tool_specs = dict(BUILTIN_TOOLS)
+
+    def error(self, where: str, message: str) -> None:
+        self.problems.append(f"{where}: {message}")
+
+    # ------------------------------------------------------------------ entry
+    def run(self) -> dict[str, Type]:
+        self._check_ids()
+        self._check_models()
+        self._load_custom_tools()
+        scope: Scope = {"inputs": obj(**{k: v.type for k, v in self.p.inputs.items()})
+                        if self.p.inputs else Type("object", fields=()),
+                        "workspace": STRING}
+        scope = self._steps(self.p.steps, scope)
+        for name, expr in self.p.outputs.items():
+            self._expr(expr, scope, f"outputs.{name}")
+        for name, spec in self.p.inputs.items():
+            if spec.has_default and spec.default is not None:
+                for problem in spec.type.validate(spec.default):
+                    self.error(f"inputs.{name}.default", problem)
+        return self.step_types
+
+    def _check_ids(self) -> None:
+        seen: set[str] = set()
+        for step in self.p.all_steps():
+            if step.id in seen:
+                self.error(f"step '{step.id}'", "duplicate step id (ids must be unique in a pipeline)")
+            seen.add(step.id)
+
+    def _check_models(self) -> None:
+        for alias, model in self.p.models.items():
+            if ":" not in model:
+                self.error(f"models.{alias}", f"'{model}' must be written provider:model")
+            elif not known_provider(split_model(model)[0]):
+                self.error(f"models.{alias}", f"unknown provider in '{model}'")
+
+    def _model(self, model: str | None, where: str) -> None:
+        if model is None:
+            return  # falls back to the 'default' alias or the run's --model
+        if model in self.p.models:
+            return
+        if ":" in model and known_provider(split_model(model)[0]):
+            return
+        self.error(where, f"model '{model}' is neither an alias in 'models:' nor provider:model")
+
+    def _load_custom_tools(self) -> None:
+        for name, ref in self.p.tools.items():
+            if name in BUILTIN_TOOLS:
+                self.error(f"tools.{name}", "shadows a built-in tool; choose another name")
+                continue
+            try:
+                self.tool_specs[name] = tool_from_function(name, load_function(ref, self.p.base_dir))
+            except (FunctionLoadError, TypeError, ValueError) as exc:
+                self.error(f"tools.{name}", str(exc))
+
+    # ------------------------------------------------------------ expressions
+    def _ref_type(self, ref: Reference, scope: Scope, where: str) -> Type | None:
+        if ref.root not in scope:
+            available = ", ".join("$" + k for k in sorted(scope))
+            self.error(where, f"'${ref.root}' is not available here (available: {available})")
+            return None
+        try:
+            return scope[ref.root].lookup(list(ref.path))
+        except KeyError as exc:
+            self.error(where, f"{ref}: {exc.args[0]}")
+            return None
+
+    def _expr(self, expr: Expression, scope: Scope, where: str) -> Type:
+        for ref in expr.references():
+            self._ref_type(ref, scope, where)
+        bare = expr.bare_reference()
+        if bare is not None and bare.root in scope:
+            try:
+                return scope[bare.root].lookup(list(bare.path))
+            except KeyError:
+                return ANY
+        return ANY
+
+    def _binding(self, b: Binding, scope: Scope, where: str) -> Type:
+        if b.expression is not None:
+            return self._expr(b.expression, scope, where)
+        return ANY
+
+    def _bindings(self, bindings: dict[str, Binding], scope: Scope, where: str) -> dict[str, Type]:
+        return {k: self._binding(v, scope, f"{where}.{k}") for k, v in bindings.items()}
+
+    # ------------------------------------------------------------------ steps
+    def _steps(self, steps: list[StepBase], scope: Scope) -> Scope:
+        scope = dict(scope)
+        for step in steps:
+            t = self._step(step, scope)
+            if step.when is not None or step.on_error == "null":
+                t = t.as_optional()
+            self.step_types[step.id] = t
+            scope[step.id] = t
+            if isinstance(step, ParallelStep):
+                for child in step.parallel:
+                    scope[child.id] = self.step_types.get(child.id, ANY)
+        return scope
+
+    def _step(self, step: StepBase, scope: Scope) -> Type:
+        where = f"step '{step.id}'"
+        if step.when is not None:
+            self._expr(step.when, scope, f"{where}.when")
+        method = getattr(self, "_" + type(step).__name__)
+        return method(step, scope, where)
+
+    def _AgentStep(self, step: AgentStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        input_types = self._bindings(step.inputs, scope, f"{where}.inputs")
+        for name in placeholders(step.instruction):
+            if not _PLACEHOLDER.match(name):
+                self.error(where, f"placeholder '{{{name}}}' is not a name or field path "
+                           "(write literal braces as '{{' and '}}')")
+                continue
+            root, *rest = re.split(r"\.|\[", name)
+            if root not in step.inputs:
+                self.error(where, f"instruction uses '{{{name}}}' but '{root}' is not one of the "
+                           f"step's inputs ({', '.join(step.inputs) or 'none'})")
+                continue
+            path: list[str | int] = [int(p[:-1]) if p.endswith("]") else p for p in rest]
+            try:
+                input_types[root].lookup(path)
+            except KeyError as exc:
+                self.error(where, f"placeholder '{{{name}}}': {exc.args[0]}")
+        if step.output.contains_any():
+            self.error(f"{where}.output", "agent outputs need concrete types ('any' is not allowed)")
+        self._model(step.model, f"{where}.model")
+        self._tools(step.tools, f"{where}.tools")
+        check_scope = {**scope, "output": step.output}
+        for i, check in enumerate(step.check):
+            cwhere = f"{where}.check[{i}]"
+            if isinstance(check, ExprCheck):
+                self._expr(check.expr, check_scope, cwhere)
+            elif isinstance(check, ReviewCheck):
+                self._bindings(check.inputs, check_scope, f"{cwhere}.inputs")
+                self._model(check.model, f"{cwhere}.model")
+                self._tools(check.tools, f"{cwhere}.tools")
+                for name in placeholders(check.instruction):
+                    root = re.split(r"\.|\[", name)[0]
+                    if root not in check.inputs and root != "output":
+                        self.error(cwhere, f"review instruction uses '{{{name}}}' but '{root}' is "
+                                   "not one of its inputs (the output itself is '{output}')")
+            elif isinstance(check, FunctionCheck):
+                self._bindings(check.inputs, check_scope, f"{cwhere}.inputs")
+                self._function(check.function, cwhere)
+        return step.output
+
+    def _ValueStep(self, step: ValueStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        return self._expr(step.value, scope, f"{where}.value")
+
+    def _FunctionStep(self, step: FunctionStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        self._bindings(step.inputs, scope, f"{where}.inputs")
+        self._function(step.function, where)
+        return step.output or ANY
+
+    def _function(self, ref: str, where: str) -> None:
+        try:
+            load_function(ref, self.p.base_dir)
+        except FunctionLoadError as exc:
+            self.error(where, str(exc))
+
+    def _ToolStep(self, step: ToolStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        self._bindings(step.args, scope, f"{where}.args")
+        spec = self.tool_specs.get(step.tool)
+        if spec is None:
+            self.error(where, f"unknown tool '{step.tool}' (available: {', '.join(sorted(self.tool_specs))})")
+            return ANY
+        expected = set(spec.parameters["properties"])
+        given = set(step.args)
+        if missing := expected - given:
+            self.error(where, f"tool '{step.tool}' needs args: {', '.join(sorted(missing))}")
+        if extra := given - expected:
+            self.error(where, f"tool '{step.tool}' has no args: {', '.join(sorted(extra))}")
+        return spec.result_type
+
+    def _tools(self, names: list[str], where: str) -> None:
+        for name in names:
+            if name not in self.tool_specs:
+                self.error(where, f"unknown tool '{name}' (available: {', '.join(sorted(self.tool_specs))})")
+
+    def _ForEachStep(self, step: ForEachStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        list_type = self._expr(step.for_each, scope, f"{where}.for_each")
+        if list_type.kind not in ("list", "any"):
+            self.error(f"{where}.for_each", f"expects a list but the expression has type {list_type}")
+        item = list_type.item if list_type.kind == "list" else ANY
+        inner = {**scope, step.as_: item, "index": INTEGER}  # type: ignore[dict-item]
+        inner = self._steps(step.steps, inner)
+        if step.collect is not None:
+            result = self._expr(step.collect, inner, f"{where}.collect")
+        else:
+            result = inner[step.steps[-1].id]
+        return list_of(result)
+
+    def _LoopStep(self, step: LoopStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        # $previous holds the previous iteration's step results (null on the first iteration).
+        # Its type is only known after the body is checked, so check the body twice.
+        previous = Type("object", fields=(), optional=True)
+        for pass_number in range(2):
+            mark = len(self.problems)
+            inner = {**scope, "iteration": INTEGER, "previous": previous}
+            body = self._steps(step.steps, inner)
+            previous = Type(
+                "object", fields=tuple((s.id, body[s.id]) for s in _flat(step.steps)), optional=True
+            )
+            if pass_number == 0:
+                del self.problems[mark:]
+        self._expr(step.until, body, f"{where}.until")
+        if step.collect is not None:
+            return self._expr(step.collect, body, f"{where}.collect")
+        return body[step.steps[-1].id]
+
+    def _ParallelStep(self, step: ParallelStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        fields = []
+        for child in step.parallel:
+            # siblings run at the same time, so they cannot see each other
+            t = self._step(child, scope)
+            if child.when is not None or child.on_error == "null":
+                t = t.as_optional()
+            self.step_types[child.id] = t
+            fields.append((child.id, t))
+        return Type("object", fields=tuple(fields))
+
+    def _PipelineStep(self, step: PipelineStep, scope: Scope, where: str) -> Type:  # noqa: N802
+        self._bindings(step.inputs, scope, f"{where}.inputs")
+        if step.pipeline.expression is not None:
+            self._binding(step.pipeline, scope, f"{where}.pipeline")
+            return ANY  # produced at run time; validated just before it runs
+        ref = step.pipeline.literal
+        if not isinstance(ref, str):
+            self.error(where, "'pipeline' must be a file path or an expression")
+            return ANY
+        path = (self.p.base_dir / ref).resolve()
+        try:
+            child = load_pipeline_file(path)
+            child_types = Validator(child)
+            child_types.run()
+            for problem in child_types.problems:
+                self.error(where, f"in {ref}: {problem}")
+        except PipelineError as exc:
+            for problem in exc.problems:
+                self.error(where, f"in {ref}: {problem}")
+            return ANY
+        for name in step.inputs:
+            if name not in child.inputs:
+                self.error(f"{where}.inputs", f"'{ref}' has no input '{name}'")
+        for name, spec in child.inputs.items():
+            if name not in step.inputs and not spec.has_default:
+                self.error(f"{where}.inputs", f"'{ref}' needs input '{name}'")
+        return Type("object", fields=tuple((k, ANY) for k in child.outputs))
+
+
+def _flat(steps: list[StepBase]) -> list[StepBase]:
+    out = []
+    for s in steps:
+        out.append(s)
+        if isinstance(s, ParallelStep):
+            out.extend(s.parallel)
+    return out
+
+
+def validate(pipeline: Pipeline) -> dict[str, Type]:
+    """Validate a pipeline; return the inferred type of every step. Raises :class:`PipelineError`."""
+    v = Validator(pipeline)
+    types = v.run()
+    if v.problems:
+        raise PipelineError(v.problems, pipeline.source)
+    return types
+
+
+def problems(pipeline_yaml: str) -> list[str]:
+    """Validation problems for pipeline YAML text (empty list when valid). Useful as a check function
+    for steps that write pipelines."""
+    from .spec import load_yaml_text, parse_pipeline
+
+    try:
+        validate(parse_pipeline(load_yaml_text(pipeline_yaml)))
+    except PipelineError as exc:
+        return exc.problems
+    return []

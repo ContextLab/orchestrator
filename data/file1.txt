@@ -1,3 +1,0 @@
-This is the first test file.
-It contains some sample text for processing.
-The pipeline should analyze and transform this content.

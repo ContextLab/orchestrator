@@ -1,1 +1,0 @@
-"""Tests for model optimization module."""

@@ -1,309 +1,46 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
-name = "py-orc"
-version = "0.1.0"
-description = "AI pipeline orchestration framework with intelligent ambiguity resolution"
-authors = [
-    {name = "Contextual Dynamics Lab", email = "contextualdynamics@gmail.com"},
-]
+name = "orchestrator"
+version = "2.0.0.dev0"
+description = "Declarative YAML pipelines whose steps are carried out by LLM agents with typed, validated outputs."
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
 requires-python = ">=3.11"
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Developers",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-    "Topic :: Software Development :: Libraries :: Python Modules",
-]
-# Core runtime dependencies.
-#
-# Scope rule: a package belongs here only if it is required to import
-# `orchestrator` and to compile + execute a YAML pipeline that uses
-# deterministic local tools. Everything else (model provider SDKs, browsers,
-# databases, multimedia, plotting) lives in an extra below and is imported
-# lazily at the point of use, so a missing extra degrades one tool rather than
-# breaking `import orchestrator`.
+authors = [{ name = "Contextual Dynamics Lab" }]
 dependencies = [
-    "pydantic>=2.0.0",
     "pyyaml>=6.0",
-    "jinja2>=3.0.0",
-    "jsonschema>=4.0.0",
-    "networkx>=3.0.0",
-    "click>=8.0.0",
-    "python-dotenv>=0.19.0",
-    "aiofiles>=23.0.0",
-    "aiohttp>=3.8.0",
-    "requests>=2.28.0",
-    "psutil>=5.9.0",
-    "numpy>=1.21.0",
+    "pydantic>=2.7",
+    "jsonschema>=4.21",
+    "openai>=1.60",
+    "anthropic>=0.75",
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "ddgs>=9.0",
 ]
 
 [project.optional-dependencies]
-# --- Model providers -------------------------------------------------------
-anthropic = ["anthropic>=0.7.0"]
-openai = ["openai>=1.0.0"]
-google = ["google-generativeai>=0.3.0"]
-
-# --- Graph runtime ---------------------------------------------------------
-langgraph = [
-    "langchain>=0.1.0",
-    "langchain-core>=0.1.0",
-    "langgraph>=0.2.0",
-    "langgraph-checkpoint-sqlite>=1.0.0",
-]
-
-# --- Web search and browser automation -------------------------------------
-web = [
-    "beautifulsoup4>=4.11.0",
-    "ddgs>=9.0.0",
-    "httpx>=0.25.0",
-    "lxml>=4.9.0",
-    "playwright>=1.40.0",
-]
-
-# --- Multimedia processing -------------------------------------------------
-multimedia = [
-    "pillow>=10.0.0",
-    "librosa>=0.10.1",
-    "soundfile>=0.12.1",
-    "SpeechRecognition>=3.10.0",
-    "pydub>=0.25.1",
-    "moviepy>=1.0.3",
-    "imageio-ffmpeg>=0.4.9",
-    "opencv-python>=4.8.0",
-]
-
-# --- Plotting / reporting --------------------------------------------------
-viz = [
-    "matplotlib>=3.5.0",
-    "seaborn>=0.11.0",
-]
-
-# --- Infrastructure backends -----------------------------------------------
-infra = [
-    "docker>=6.0.0",
-    "redis>=4.0.0",
-    "psycopg2-binary>=2.9.0",
-]
-crypto = ["cryptography>=3.4.0"]
-
-dev = [
-    "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
-    "pytest-cov>=4.0.0",
-    "pytest-timeout>=2.1.0",
-    "ruff>=0.6.0",
-    "black>=22.0.0",
-    "isort>=5.10.0",
-    "mypy>=1.0.0",
-    "pre-commit>=2.20.0",
-    "build>=1.0.0",
-    "pandas>=1.5.0",  # Used in data processing tests
-]
-docs = [
-    "sphinx>=5.0.0",
-    "sphinx-rtd-theme>=1.0.0",
-    "sphinx-autoapi>=2.0.0",
-    "myst-parser>=0.18.0",
-    "nbsphinx>=0.8.0",
-]
-notebooks = [
-    "jupyter>=1.0.0",
-    "notebook>=6.4.0",
-    "ipywidgets>=8.0.0",
-    "matplotlib>=3.5.0",
-    "seaborn>=0.11.0",
-    "plotly>=5.0.0",
-]
-# Self-referential extras must use the DISTRIBUTION name (py-orc), not the
-# import name (orchestrator). The previous value referenced a package that
-# does not exist on any index.
-all = [
-    "py-orc[anthropic,openai,google,langgraph,web,multimedia,viz,infra,crypto]",
-]
-all-dev = [
-    "py-orc[all,dev,docs,notebooks]",
-]
-
-[dependency-groups]
-# Test runners only. Deliberately NOT the `dev` extra, which also pulls in
-# pandas, linters and build tooling: CI installs the locked core plus this
-# group, so the blocking layers are still proven to run with no optional
-# extra installed. Keep this minimal for that reason.
-test = [
-    "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
-    "pytest-cov>=4.0.0",
-    "pytest-timeout>=2.1.0",
-]
-
-[project.urls]
-Homepage = "https://www.context-lab.com/"
-Repository = "https://github.com/ContextLab/orchestrator"
-Documentation = "https://orc.readthedocs.io"
-Changelog = "https://github.com/ContextLab/orchestrator/blob/main/CHANGELOG.md"
-Organization = "https://www.context-lab.com/"
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
 
 [project.scripts]
-sherpa = "sherpa.cli:main"
-py-orc = "orchestrator.cli:main"
 orchestrator = "orchestrator.cli:main"
-orchestrator-install-configs = "orchestrator.install_configs:install_default_configs"
-py-orc-test = "orchestrator.test_runner:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-# Only ship files that live inside the package. Anything outside `src/` cannot
-# be packaged by a src-layout wheel, so the default config and registries live
-# in `orchestrator.config` / `orchestrator.registry` and are read with
-# importlib.resources.
-orchestrator = ["py.typed", "*.yaml", "*.yml", "*.json"]
-"orchestrator.config" = ["*.yaml", "*.yml", "*.json"]
-"orchestrator.registry" = ["models/*.yaml", "skills/*.yaml"]
-
-[tool.black]
-line-length = 88
-target-version = ['py311']
-include = '\.pyi?$'
-extend-exclude = '''
-/(
-  # directories
-  \.eggs
-  | \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | build
-  | dist
-)/
-'''
-
-[tool.isort]
-profile = "black"
-multi_line_output = 3
-known_first_party = ["orchestrator"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/orchestrator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-# Coverage is NOT enabled by default: forcing --cov made every invocation
-# depend on pytest-cov and made plain collection slow. CI adds the coverage
-# flags explicitly in the test job.
-addopts = [
-    "-ra",
-    "--strict-markers",
-    "--strict-config",
-]
 asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
-# Test timeout configuration
-timeout = 300
-# "thread" cannot interrupt a test blocked in a C-level call (a socket read, a
-# subprocess wait), so the suite would hang indefinitely part-way through and
-# never produce a summary. "signal" interrupts the main thread and does
-# terminate those, which is what makes the legacy backlog measurable at all:
-# the same run that hung under "thread" completes in ~10 minutes under
-# "signal". Unix-only, which matches the ubuntu/macos CI matrix.
-timeout_method = "signal"
-
-# Exclude local tests from CI (Ollama tests require local setup)
 markers = [
-    # Test layers (see docs/adr/0001-product-contract.md)
-    "unit: hermetic; no network, no services, no API keys",
-    "contract: verifies a published interface contract; hermetic",
-    "integration: needs local services (docker/redis/postgres); opt-in",
-    "live: calls a real model provider API and costs money; opt-in",
-    "e2e: full pipeline through the installed CLI/API",
-    # Resource requirements
-    "local: marks tests as local-only (not run in CI)",
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "docker: marks tests that require docker",
-    "redis: marks tests that require redis",
-    "postgres: marks tests that require postgres",
-    "timeout: marks tests with custom timeout",
-]
-filterwarnings = [
-    "ignore::DeprecationWarning",
-    "ignore::PendingDeprecationWarning",
+    "live: calls a real model endpoint (LM Studio, Anthropic, OpenAI, ...); skipped when the endpoint is unavailable",
+    "network: needs internet access",
 ]
 
-[tool.mypy]
-python_version = "3.11"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_no_return = true
-warn_unreachable = true
-strict_equality = true
-show_error_codes = true
-
-[[tool.mypy.overrides]]
-module = [
-    "docker.*",
-    "redis.*",
-    "psycopg2.*",
-    "openai.*",
-    "anthropic.*",
-]
-ignore_missing_imports = true
-
-
-[tool.coverage.run]
-source = ["src"]
-omit = [
-    "*/tests/*",
-    "*/test_*",
-    "*/__pycache__/*",
-    "*/site-packages/*",
-]
-
-[tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "if self.debug:",
-    "if settings.DEBUG",
-    "raise AssertionError",
-    "raise NotImplementedError",
-    "if 0:",
-    "if __name__ == .__main__.:",
-    "class .*\\bProtocol\\):",
-    "@(abc\\.)?abstractmethod",
-]
 [tool.ruff]
-line-length = 88
+line-length = 110
 target-version = "py311"
-src = ["src", "tests"]
-exclude = [".git", "build", "dist", ".venv", "venv", "test_env", "temp", "checkpoints"]
 
 [tool.ruff.lint]
-# Correctness-first. Style rules are deliberately NOT enabled yet: the tree has
-# ~10k style findings and enabling them would drown the signal from real bugs.
-# The gate that CI enforces is `ruff check --select E9,F63,F7,F82,F823,F601,F811`.
-select = ["E4", "E7", "E9", "F"]
-ignore = [
-    "F401",  # unused imports: 692 findings, tracked separately as cleanup
-    "F841",  # unused locals: 70 findings, tracked separately as cleanup
-]
-
-[tool.ruff.lint.per-file-ignores]
-"__init__.py" = ["F401"]
+select = ["E", "F", "W", "I", "B", "UP"]
