@@ -395,7 +395,7 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         result.report = write_report(pipeline.name, pipeline.description, values, outputs, run_dir, ws,
                                      seconds=seconds, tokens=tokens, warnings=warnings)
         if pdf:
-            report_pdf(result.report)
+            report_pdf(result.report, ws)
         log.say(f"✓ done in {seconds:.1f}s, {tokens:,} tokens"
                 + (f", {len(warnings)} warning(s)" if warnings else "")
                 + f"\n  report: {result.report.with_suffix('.pdf') if pdf else result.report}")

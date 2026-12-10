@@ -7,12 +7,27 @@ become labelled fields. Files the run left in the workspace are listed so a read
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+_IMAGES_LUA = """
+local workspace = os.getenv("ORCHESTRATOR_WORKSPACE")
+function Image(img)
+  local src = img.src
+  local inside = not src:find("^%a[%w+.-]*:") and src:sub(1, 1) ~= "/" and src:sub(1, 1) ~= "~"
+    and not src:find("%.%.") and not src:find("\\\\")
+  if inside then
+    img.src = workspace .. "/" .. src
+    return img
+  end
+  return pandoc.Link(img.caption, src)
+end
+"""
 _SHORT = 400  # longest input value quoted in full
 _UNTRUSTED_MARKDOWN = ("markdown-raw_tex-raw_attribute-tex_math_dollars-tex_math_single_backslash"
                        "-tex_math_double_backslash")
@@ -53,18 +68,24 @@ def write_report(name: str, description: str | None, inputs: dict[str, Any], out
     return path
 
 
-def report_pdf(markdown: Path) -> Path:
-    """Convert a report to PDF with pandoc (which needs a LaTeX engine for PDF output)."""
+def report_pdf(markdown: Path, workspace: Path) -> Path:
+    """Convert a report to PDF with pandoc (which needs a LaTeX engine for PDF output). Images are
+    drawn only from the run's ``workspace``; any other image becomes a link."""
     if shutil.which("pandoc") is None:
         raise ReportError("PDF reports need pandoc (https://pandoc.org/installing.html); "
                           f"the markdown report is at {markdown}")
     out = markdown.with_suffix(".pdf")
     # Outputs can hold text from models and web pages. Raw LaTeX and TeX math are read as plain
     # text (either would reach the LaTeX engine, which can read local files), and --sandbox stops
-    # pandoc itself reading any file but the report.
-    proc = subprocess.run(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, str(markdown),
-                           "-o", str(out), "-V", "geometry:margin=2.5cm"],
-                          capture_output=True, text=True, timeout=300)
+    # pandoc itself reading any file but the report. The filter keeps the LaTeX engine from
+    # embedding images from anywhere but the workspace.
+    with tempfile.TemporaryDirectory() as tmp:
+        lua = Path(tmp) / "images.lua"
+        lua.write_text(_IMAGES_LUA)
+        env = os.environ | {"ORCHESTRATOR_WORKSPACE": str(workspace.resolve())}
+        proc = subprocess.run(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, "--lua-filter", str(lua),
+                               str(markdown), "-o", str(out), "-V", "geometry:margin=2.5cm"],
+                              capture_output=True, text=True, timeout=300, env=env)
     if proc.returncode != 0:
         raise ReportError(f"pandoc could not make a PDF: {proc.stderr.strip()[:500]}")
     return out

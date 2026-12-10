@@ -97,6 +97,42 @@ def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     unsafe = tmp_path / "unsafe.pdf"
     subprocess.run(["pandoc", str(md), "-o", str(unsafe)], check=True)
     assert "TOPSECRET" in pdf_text(unsafe)
-    text = pdf_text(report_pdf(md))
+    text = pdf_text(report_pdf(md, tmp_path / "ws"))
     print(md.read_text(), text)
     assert "TOPSECRET" not in text and "and $x$" in text  # TeX math is shown as typed, not run
+
+
+@pytest.mark.skipif(shutil.which("pandoc") is None or shutil.which("pdfimages") is None,
+                    reason="needs pandoc and pdfimages")
+def test_pdf_report_draws_images_only_from_the_workspace(tmp_path):
+    from orchestrator.report import report_pdf
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    picture = _png()
+    (ws / "figure.png").write_bytes(picture)
+    outside = tmp_path / "private.png"
+    outside.write_bytes(picture)
+
+    def images(text):
+        md = write_report("t", None, {}, {"text": text}, tmp_path, ws, seconds=0, tokens=0, warnings=[])
+        listing = subprocess.run(["pdfimages", "-list", str(report_pdf(md, ws))], capture_output=True,
+                                 text=True, check=True).stdout
+        print(text, listing)
+        return sum(1 for line in listing.splitlines()[2:] if " image " in line)
+
+    assert images("![a figure](figure.png)") == 1
+    assert images(f"![leak]({outside})") == 0
+    assert images("![leak](../private.png)") == 0
+
+
+def _png() -> bytes:
+    """A real 2x2 PNG, built with the standard library."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))

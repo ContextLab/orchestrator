@@ -93,10 +93,14 @@ def yaml_problems(output: dict[str, Any]) -> list[str]:
         data = yaml.safe_load(output["yaml"])
     except yaml.YAMLError:
         data = None  # the validator reports it, without importing anything
-    outside = [r for r in _function_refs(data) if not _HELPER_REF.fullmatch(r)]
+    outside = [r for r in _refs(data, "function") if not _HELPER_REF.fullmatch(r)]
     if outside:
         return ["function steps, checks and custom tools may only name helpers.py:<function>, not "
                 + ", ".join(outside)]
+    away = [r for r in _refs(data, "pipeline") if not r.startswith(("$", "="))
+            and (Path(r).is_absolute() or r.startswith("~") or ".." in Path(r).parts)]
+    if away:
+        return ["pipeline steps may only name files beside the drafted pipeline, not " + ", ".join(away)]
     with tempfile.TemporaryDirectory() as tmp:
         _stage({"yaml": output["yaml"], "helpers": stub}, Path(tmp))
         return problems(output["yaml"], base_dir=Path(tmp))
@@ -176,17 +180,17 @@ def _stage(output: dict[str, Any], folder: Path) -> None:
 _HELPER_REF = re.compile(r"helpers\.py:[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _function_refs(data: Any) -> list[str]:
-    """Every Python reference in parsed pipeline YAML: ``function:`` values at any depth, and the
+def _refs(data: Any, key: str) -> list[str]:
+    """Every value of ``key`` at any depth of parsed pipeline YAML. For ``function``, also the
     custom tools declared under the top-level ``tools:``."""
     found: list[str] = []
-    if isinstance(data, dict) and isinstance(data.get("tools"), dict):
+    if key == "function" and isinstance(data, dict) and isinstance(data.get("tools"), dict):
         found += [str(v) for v in data["tools"].values()]
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
-            for key, value in node.items():
-                if key == "function":
+            for name, value in node.items():
+                if name == key:
                     found.append(str(value))
                 walk(value)
         elif isinstance(node, list):

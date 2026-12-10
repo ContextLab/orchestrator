@@ -178,3 +178,9 @@ def test_validating_a_draft_never_runs_its_helpers(tmp_path):
         found = yaml_problems({"yaml": text, "helpers": HELPERS, "tests": ""})
         print(ref, found)
         assert len(found) == 1 and found[0].endswith(ref), ref
+    # a sub-pipeline outside the draft's folder would bring its own functions into validation
+    for path in ("/Users/x/pipeline.yaml", "../other/pipeline.yaml", "~/p.yaml"):
+        text = HELPER_YAML.replace("steps:\n", f"steps:\n  - {{id: sub, pipeline: '{path}'}}\n")
+        found = yaml_problems({"yaml": text, "helpers": HELPERS, "tests": ""})
+        print(path, found)
+        assert found == [f"pipeline steps may only name files beside the drafted pipeline, not {path}"]
