@@ -1,0 +1,107 @@
+name: review-panel
+description: >
+  A panel of reviewers, each with a different lens, critiques a document in parallel. Every critique
+  must quote the document verbatim; an editor merges them into a prioritised report that an
+  independent reviewer checks against the critiques. Optionally scores the panel against a list of
+  deliberately seeded issues.
+
+inputs:
+  document: {type: string, description: the text to review (use -i document=@file.md)}
+  lenses:
+    type: list[string]
+    default:
+      - "clarity and structure: is the main point stated early and clearly, is the organisation logical, is anything redundant or confusing?"
+      - "argument and logic: are the inferences valid? Look for fallacies, contradictions, and unsupported leaps."
+      - "evidence and accuracy: are claims and numbers sourced, accurate, and consistent with each other and with what is known?"
+      - "audience and fairness: do tone and vocabulary suit general newspaper readers, are opponents treated fairly, are the strongest objections addressed?"
+  seeded_issues: {type: 'string?', default: null, description: optional SEEDED_ISSUES.md text for scoring}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: reviews
+    for_each: $inputs.lenses
+    as: lens
+    max_parallel: 4
+    steps:
+      - id: critique
+        instruction: |
+          You are one reviewer on an editorial panel. Your lens: {{lens}}
+          Critique the document below strictly through that lens (other reviewers cover the
+          others). Give 3 to 8 critiques, the most important first. For each, quote the exact
+          passage it is about, copied verbatim from the document (for something missing, quote the
+          passage where it should have been addressed), explain the problem, and suggest a fix.
+          Mark a critique "major" if it would mislead readers or seriously weaken the piece.
+
+          Document:
+          {{document}}
+        inputs: {lens: $lens, document: $inputs.document}
+        output:
+          critiques:
+            - quote: string
+              problem: string
+              suggestion: string
+              severity: enum[major, minor]
+        check:
+          - expr: 3 <= len($output.critiques) <= 8
+            message: give between 3 and 8 critiques
+          - function: helpers.py:quotes_in_document
+            inputs: {document: $inputs.document}
+
+  - id: critiques
+    function: helpers.py:number_critiques
+    inputs: {reviews: $reviews, lenses: $inputs.lenses}
+
+  - id: editor
+    instruction: |
+      You are the editor. Merge the panel's critiques into a prioritised revision plan for the
+      author: 4 to 8 priorities, most important first. Group critiques that describe the same
+      problem; every priority cites the ids of the critiques it draws on, and every "major"
+      critique must appear somewhere. Do not add problems the panel did not raise.
+      Also write a two- or three-sentence overall summary.
+    inputs: {critiques: $critiques}
+    output:
+      summary: string
+      priorities:
+        - title: string
+          why: string
+          fix: string
+          critique_ids: list[string]
+    check:
+      - expr: 4 <= len($output.priorities) <= 8
+        message: give between 4 and 8 priorities
+      - function: helpers.py:editor_covers
+        inputs: {critiques: $critiques}
+      - review:
+          instruction: |
+            Check an editor's revision plan against the reviewers' critiques it summarises.
+            Approve only if: each priority faithfully reflects the critiques it cites (no
+            distortion, nothing invented); the ordering puts problems that mislead readers or break
+            the argument ahead of stylistic ones; and no important reviewer point is lost.
+            Plan: {{output}}
+          inputs: {critiques: $critiques}
+    max_attempts: 4
+
+  - id: render
+    function: helpers.py:render_report
+    inputs: {editor: $editor, critiques: $critiques}
+
+  - id: save
+    tool: write_file
+    args: {path: report.md, content: $render}
+
+  - id: recall
+    when: $inputs.seeded_issues is not None
+    pipeline: recall.yaml
+    inputs: {seeded_text: $inputs.seeded_issues, critiques: $critiques}
+
+outputs:
+  report_file: $save.path
+  critiques: len($critiques)
+  critiques_per_lens: "[len(r.critiques) for r in $reviews]"
+  priorities: "[p.title for p in $editor.priorities]"
+  recall: "None if $recall is None else {'caught': $recall.caught, 'total': $recall.total, 'recall': $recall.recall, 'missed': $recall.missed}"
+  seeded_matches: "None if $recall is None else $recall.matches"

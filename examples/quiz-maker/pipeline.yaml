@@ -1,0 +1,108 @@
+name: quiz-maker
+description: >
+  Generate a reading quiz from a text and keep only questions that hold up: each answer key is backed
+  by a verbatim quote, and an independent solver that never sees the key must reach the same answer
+  from the text alone.
+
+inputs:
+  text: {type: string, description: the source text (use -i text=@file.txt)}
+  multiple_choice: {type: integer, default: 6}
+  short_answer: {type: integer, default: 4}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  # 1. Two question writers work at the same time.
+  - id: write
+    parallel:
+      - id: mc
+        instruction: |
+          Write {{n}} multiple-choice questions that test understanding of how and why things
+          happen in the text below (not trivia about wording). Each has exactly 4 options, one
+          correct; the wrong options must be plausible but clearly wrong according to the text, and
+          all four must be of similar length and style so that the form gives nothing away. Vary
+          the position of the correct option. Give its letter (A is the first) and an evidence
+          quote, copied verbatim from the text, that settles the answer. Spread the questions
+          across the whole text.
+
+          Text:
+          {{text}}
+        inputs: {n: $inputs.multiple_choice, text: $inputs.text}
+        output:
+          questions:
+            - question: string
+              options: list[string]
+              answer: enum[A, B, C, D]
+              evidence: string
+        check:
+          - expr: len($output.questions) == $inputs.multiple_choice
+            message: write exactly the requested number of questions
+          - function: helpers.py:options_valid
+          - function: helpers.py:evidence_in_text
+            inputs: {text: $inputs.text}
+      - id: short
+        instruction: |
+          Write {{n}} short-answer questions about specific facts in the text below (materials,
+          names, quantities, objects, observations), each answerable in a short phrase from the
+          text alone, with the expected answer and an evidence quote, copied
+          verbatim from the text, that settles it. Spread the questions across the whole text.
+
+          Text:
+          {{text}}
+        inputs: {n: $inputs.short_answer, text: $inputs.text}
+        output:
+          questions:
+            - question: string
+              answer: string
+              evidence: string
+        check:
+          - expr: len($output.questions) == $inputs.short_answer
+            message: write exactly the requested number of questions
+          - function: helpers.py:evidence_in_text
+            inputs: {text: $inputs.text}
+
+  - id: questions
+    function: helpers.py:merge_questions
+    inputs: {mc: $mc, short: $short}
+
+  # 2. Each question goes to a solver that sees the text and the question, never the key.
+  - id: solved
+    for_each: $questions
+    as: q
+    max_parallel: 4
+    steps:
+      - id: solve
+        pipeline: solve.yaml
+        inputs: {text: $inputs.text, question: $q.question, options: $q.options}
+      - id: judge
+        when: $q.kind == 'short_answer'
+        model: fast
+        instruction: |
+          Does the student's answer mean the same as the answer key for this question? Minor
+          wording differences are fine; a different, vaguer or partly wrong answer is not.
+          Question: {{question}}
+          Answer key: {{key}}
+          Student's answer: {{answer}}
+        inputs: {question: $q.question, key: $q.answer, answer: $solve.answer}
+        output: {match: boolean, reason: string}
+    collect: >-
+      {'answer': $solve.answer,
+       'correct': $solve.answer == $q.answer if $q.kind == 'multiple_choice' else $judge.match,
+       'reason': 'exact letter match' if $q.kind == 'multiple_choice' else $judge.reason}
+
+  # 3. Keep only questions the solver got right.
+  - id: quiz
+    function: helpers.py:assemble
+    inputs: {questions: $questions, results: $solved}
+
+  - id: save
+    tool: write_file
+    args: {path: quiz.md, content: $quiz.markdown}
+
+outputs:
+  quiz_file: $save.path
+  generated: len($questions)
+  kept: len($quiz.kept)
+  dropped: $quiz.dropped

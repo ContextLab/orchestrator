@@ -1,0 +1,40 @@
+name: solve-question
+description: >
+  Answer one quiz question using only the given text. This pipeline never receives the answer key,
+  so the solver cannot see it.
+
+inputs:
+  text: string
+  question: string
+  options: {type: 'list[string]', description: "four options for multiple choice; empty for short answer"}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  - id: answer
+    model: fast
+    instruction: |
+      Answer the question using ONLY the text below, not your own knowledge. If `options` is not
+      empty, answer with the letter (A, B, C or D) of the option at that position (A is the first).
+      Otherwise answer in a short phrase or sentence. Support your answer with a quote copied
+      verbatim from the text.
+
+      Question: {{question}}
+
+      Text:
+      {{text}}
+    inputs: {question: $inputs.question, options: $inputs.options, text: $inputs.text}
+    output:
+      answer: string
+      quote: string
+    check:
+      - expr: len($inputs.options) == 0 or $output.answer in ['A', 'B', 'C', 'D']
+        message: answer with a single letter A, B, C or D
+      - function: helpers.py:quote_in_text
+        inputs: {text: $inputs.text}
+
+outputs:
+  answer: $answer.answer
+  quote: $answer.quote

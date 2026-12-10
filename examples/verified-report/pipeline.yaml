@@ -1,0 +1,151 @@
+name: verified-report
+description: >
+  Research a question on the web and write a short markdown report in which every citation points
+  at a source whose supporting quotes were found verbatim in the page text fetched by the pipeline.
+
+inputs:
+  topic: {type: string, default: "How do mRNA vaccines work?"}
+  sources: {type: integer, default: 5, description: number of readable pages to collect}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5   # a strong model, in its own conversation, gates the report
+
+steps:
+  # 1-2. An agent proposes URLs (it does not read pages); code fetches them. Pages that cannot be
+  #      fetched, or have too little text, are reported back via $previous and replaced.
+  - id: gather
+    until: len($usable.pages) >= $inputs.sources
+    max_iterations: 3
+    on_exhausted: continue
+    steps:
+      - id: search
+        model: fast
+        instruction: |
+          Find candidate sources for a short, well-sourced explainer answering: {{topic}}
+          Use web_search with several different queries (retry with other wording if a search
+          fails). Return {{count}} distinct pages, preferring authoritative sources (public-health
+          agencies, universities, hospitals, encyclopedias, open-access review articles) that are
+          HTML articles. Avoid PDFs, videos, social media, forums and paywalled journals. Do not
+          fetch them.
+          A simple HTTP client will fetch your pages. `already_tried` lists pages from earlier
+          rounds: do not return any of them, and avoid sites whose pages failed (bot protection
+          or access denied), since other pages there will fail too.
+        inputs:
+          topic: $inputs.topic
+          count: =$inputs.sources + 2
+          already_tried: "=None if $previous is None else {'kept': [p.url for p in $previous.usable.pages], 'failed': $previous.usable.dropped}"
+        tools: [web_search]
+        output:
+          sources:
+            - url: string
+              title: string
+        check:
+          - expr: len($output.sources) >= $inputs.sources
+            message: return at least the requested number of sources
+          - expr: len(unique([s.url for s in $output.sources])) == len($output.sources)
+            message: the URLs must be distinct
+      - id: fetch
+        for_each: $search.sources
+        as: source
+        max_parallel: 4
+        steps:
+          - id: page
+            tool: web_fetch
+            args: {url: $source.url}
+            on_error: "null"
+        collect: "{'url': $source.url, 'title': $source.title, 'page': $page}"
+      - id: usable
+        function: helpers.py:usable_pages
+        inputs: {fetched: $fetch, previous: $previous.usable, min_chars: 1500, want: $inputs.sources}
+    collect: $usable
+
+  # 3. In parallel, one agent per page extracts claims with quotes; a function check rejects any
+  #    quote not on the page. A page whose quotes still fail after 3 attempts becomes null.
+  - id: claims
+    for_each: $gather.pages
+    as: page
+    max_parallel: 4
+    steps:
+      - id: extract
+        model: fast
+        instruction: |
+          Below is the text of {{page.url}}, as fetched by the pipeline. Extract 3 to 6 factual
+          claims from it that help answer: {{topic}}
+          For each claim, copy a supporting quote of one or two consecutive sentences EXACTLY as it
+          appears in the text: character for character, no paraphrase, no "...", no joining of
+          separate passages. If the page has nothing relevant, return an empty list.
+
+          Page text:
+          {{text}}
+        inputs: {page: {url: $page.url}, topic: $inputs.topic, text: $page.text}
+        output:
+          claims:
+            - claim: string
+              quote: string
+        check:
+          - function: helpers.py:quotes_on_page
+            inputs: {text: $page.text}
+        max_attempts: 3
+        on_error: "null"
+
+  # 4. Code re-verifies every quote and builds the numbered set of verified sources.
+  - id: verified
+    function: helpers.py:verify_claims
+    inputs: {pages: $gather.pages, extracted: $claims}
+
+  # 5. Draft -> independent review -> revise, with the reviewer's feedback passed back via $previous.
+  - id: write
+    until: $review.approved
+    max_iterations: 4
+    steps:
+      - id: draft
+        instruction: |
+          Write a markdown report of 500 to 800 words answering "{{topic}}" for a curious general
+          reader. Start with a "# " title.
+          Use ONLY the verified claims in `sources`; do not add facts from your own knowledge.
+          Every sentence of the body must carry at least one citation [n], where n is the source's
+          number (no uncited transitions or summaries).
+          End with a "## Sources" section listing every cited source, and only those, one per line
+          as `n. [Title](URL)` using the source's own number and URL.
+          If `feedback` is not null, it is an independent reviewer's verdict on your previous
+          draft (`previous_draft`): fix every point it raises.
+        inputs:
+          topic: $inputs.topic
+          sources: $verified.sources
+          feedback: $previous.review.feedback
+          previous_draft: $previous.draft
+        output: string
+        check:
+          - function: helpers.py:citations_verified
+            inputs: {sources: $verified.sources}
+      - id: review
+        model: reviewer
+        instruction: |
+          You are fact-checking a report against its evidence. `sources` holds the only evidence:
+          numbered sources, each with claims and verbatim quotes from the source page.
+          Approve only if ALL of these hold:
+          - every sentence that states a fact carries a citation [n], and the quotes of source n
+            actually support that sentence (not merely the same topic);
+          - nothing in the report goes beyond what the quotes say;
+          - the report clearly answers "{{topic}}" for a general reader.
+          If you do not approve, list each failing sentence and say exactly what to change.
+
+          Report:
+          {{report}}
+        inputs: {report: $draft, sources: $verified.sources, topic: $inputs.topic}
+        output: {approved: boolean, feedback: string}
+    collect: $draft
+
+  - id: save
+    tool: write_file
+    args: {path: report.md, content: $write}
+
+outputs:
+  report_file: $save.path
+  report: $write
+  verified_sources: "[{'n': s.n, 'url': s.url, 'claims': len(s.claims)} for s in $verified.sources]"
+  dropped_sources: $gather.dropped + $verified.dropped
+  quotes_checked: $verified.quotes_checked
+  quotes_rejected: $verified.quotes_rejected

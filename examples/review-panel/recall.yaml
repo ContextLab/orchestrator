@@ -1,0 +1,55 @@
+name: seeded-recall
+description: >
+  Score a review panel against a list of deliberately seeded issues. An LLM matcher decides which
+  critiques identify which seeded issue, an independent reviewer audits those matches, and code
+  counts the result.
+
+inputs:
+  seeded_text: string        # SEEDED_ISSUES.md
+  critiques: "list[any]"     # numbered critiques from the panel
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: seeded
+    function: helpers.py:parse_seeded
+    inputs: {text: $inputs.seeded_text}
+
+  - id: match
+    instruction: |
+      A review panel critiqued an essay into which known problems had been planted. For each
+      seeded issue, list the ids of the critiques that identify THAT problem: the critique must
+      name the same flaw (for example, "this number has no source" for an unsourced statistic), not
+      merely quote the same passage for a different reason. Set caught to true exactly when at
+      least one critique qualifies, and explain your decision in one sentence. Be strict.
+    inputs: {seeded_issues: $seeded, critiques: $inputs.critiques}
+    output:
+      matches:
+        - seeded_id: string
+          caught: boolean
+          critique_ids: list[string]
+          explanation: string
+    check:
+      - function: helpers.py:matches_valid
+        inputs: {seeded: $seeded, critiques: $inputs.critiques}
+      - review:
+          instruction: |
+            Audit these matches between seeded essay problems and reviewer critiques. Approve only
+            if every critique listed under a seeded issue really identifies that same flaw, and no
+            seeded issue marked not caught is in fact identified by one of the critiques.
+            Name each wrong match.
+            Matches: {{output}}
+          inputs: {seeded_issues: $seeded, critiques: $inputs.critiques}
+
+  - id: score
+    function: helpers.py:recall
+    inputs: {matches: $match.matches, seeded: $seeded}
+
+outputs:
+  caught: $score.caught
+  total: $score.total
+  recall: $score.recall
+  missed: $score.missed
+  matches: $match.matches

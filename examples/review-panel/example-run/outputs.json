@@ -1,0 +1,134 @@
+{
+  "report_file": "report.md",
+  "critiques": 31,
+  "critiques_per_lens": [
+    7,
+    8,
+    8,
+    8
+  ],
+  "priorities": [
+    "Correct the causal overclaim on test scores",
+    "Fix the contradictory and inflated savings claim",
+    "Replace the strawman with a fair counterargument section",
+    "Cut or replace the alarmist 'act now' paragraph",
+    "Demote the cousin anecdote and state the thesis early",
+    "Plain-language and source the technical paragraph",
+    "Merge the duplicate teacher paragraphs and source the 87 percent statistic",
+    "Correct the history and adoption claims"
+  ],
+  "recall": {
+    "caught": 11,
+    "total": 11,
+    "recall": 1.0,
+    "missed": []
+  },
+  "seeded_matches": [
+    {
+      "seeded_id": "S1",
+      "caught": true,
+      "critique_ids": [
+        "C12",
+        "C17",
+        "C30"
+      ],
+      "explanation": "C12, C17 and C30 each quote the 87 percent claim and say it has no named study or source."
+    },
+    {
+      "seeded_id": "S2",
+      "caught": true,
+      "critique_ids": [
+        "C8",
+        "C18",
+        "C25"
+      ],
+      "explanation": "C8, C18 and C25 say a rise in scores after adoption does not prove the schedule caused it, which is the correlation-as-causation flaw."
+    },
+    {
+      "seeded_id": "S3",
+      "caught": true,
+      "critique_ids": [
+        "C1",
+        "C10",
+        "C16",
+        "C29"
+      ],
+      "explanation": "C1, C10, C16 and C29 point out that the 20 percent savings figure conflicts with the later 2 percent figure."
+    },
+    {
+      "seeded_id": "S4",
+      "caught": true,
+      "critique_ids": [
+        "C7",
+        "C13",
+        "C24"
+      ],
+      "explanation": "C7, C13 and C24 call the 'chained to their desks' line a straw man that replaces opponents' real concerns with a caricature."
+    },
+    {
+      "seeded_id": "S5",
+      "caught": true,
+      "critique_ids": [
+        "C24"
+      ],
+      "explanation": "C24 says the piece never addresses childcare for working parents or school meals for children who rely on them, which is the ignored-counterargument flaw."
+    },
+    {
+      "seeded_id": "S6",
+      "caught": true,
+      "critique_ids": [
+        "C5",
+        "C9",
+        "C20",
+        "C26"
+      ],
+      "explanation": "C5, C9, C20 and C26 flag the leap from the cousin's two children to every child in Millbrook as a generalisation from an anecdote."
+    },
+    {
+      "seeded_id": "S7",
+      "caught": true,
+      "critique_ids": [
+        "C5"
+      ],
+      "explanation": "C5 says the opening buries the thesis and the proposal only appears near the end."
+    },
+    {
+      "seeded_id": "S8",
+      "caught": true,
+      "critique_ids": [
+        "C2",
+        "C30"
+      ],
+      "explanation": "C2 says the 'Teacher morale matters, too' paragraph repeats the previous teacher paragraph point for point, and C30 asks for the duplicate morale paragraphs to be merged."
+    },
+    {
+      "seeded_id": "S9",
+      "caught": true,
+      "critique_ids": [
+        "C4",
+        "C28"
+      ],
+      "explanation": "C4 and C28 say the FTE-weighted ADM and instructional minute elasticity jargon is unintelligible to general newspaper readers."
+    },
+    {
+      "seeded_id": "S10",
+      "caught": true,
+      "critique_ids": [
+        "C19",
+        "C31"
+      ],
+      "explanation": "C19 and C31 say four-day weeks existed for decades in rural districts, contradicting the 'decade ago' claim."
+    },
+    {
+      "seeded_id": "S11",
+      "caught": true,
+      "critique_ids": [
+        "C6",
+        "C11",
+        "C22",
+        "C27"
+      ],
+      "explanation": "C6, C11, C22 and C27 flag the 'schools will have collapsed within five years' prediction as an unsupported catastrophic chain or alarmism."
+    }
+  ]
+}
