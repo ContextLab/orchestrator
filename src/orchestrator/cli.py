@@ -12,6 +12,7 @@ import yaml
 
 from .drafting import DRAFT_PIPELINE
 from .plot import plot_file
+from .providers import local_model
 from .report import ReportError
 from .runtime import RunFailed, run
 from .spec import (
@@ -199,8 +200,13 @@ def main(argv: list[str] | None = None) -> int:
 def _draft(args: argparse.Namespace) -> int:
     outline = sys.stdin.read() if args.outline == "-" else Path(args.outline).read_text()
     inputs = {"outline": outline, "name": args.name, "notes": args.notes, "test_helpers": not args.no_test}
-    if args.model:
-        inputs["model"] = args.model
+    model = args.model or local_model()
+    if model:
+        inputs["model"] = model
+        if not args.quiet:
+            print(f"the new pipeline's agent steps will use {model}"
+                  + ("" if args.model else " (a local LM Studio model; --model to choose another)"),
+                  file=sys.stderr)
     result = run(DRAFT_PIPELINE, inputs, models=_models(args.draft_models), runs_dir=args.runs_dir,
                  echo=None if args.quiet else sys.stderr)
     text = result.outputs["yaml"]

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 
 from .tools import ToolSpec
@@ -141,6 +142,20 @@ def split_model(model: str) -> tuple[str, str]:
 
 def known_provider(name: str) -> bool:
     return name in provider_configs()
+
+
+def local_model() -> str | None:
+    """The LM Studio chat model to use, as ``lmstudio:<id>``, or None if LM Studio is not serving one.
+    A loaded model is preferred; otherwise the first one LM Studio can load. Embedding models are
+    skipped."""
+    base = provider_configs()["lmstudio"].base_url or ""
+    try:
+        models = httpx.get(base.removesuffix("/v1") + "/api/v0/models", timeout=3).json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+    chat = [m for m in models if m.get("type") in ("llm", "vlm")]
+    chat.sort(key=lambda m: m.get("state") != "loaded")
+    return f"lmstudio:{chat[0]['id']}" if chat else None
 
 
 # --------------------------------------------------------------------- responses

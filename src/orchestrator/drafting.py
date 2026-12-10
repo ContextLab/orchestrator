@@ -106,9 +106,10 @@ def yaml_problems(output: dict[str, Any]) -> list[str]:
         return problems(output["yaml"], base_dir=Path(tmp))
 
 
-def helpers_pass_tests(output: dict[str, Any], run: bool = True) -> list[str]:
+def helpers_pass_tests(output: dict[str, Any], run: bool = True, model: str = "") -> list[str]:
     """Check: every public function in helpers.py has a test in test_helpers.py, and (unless ``run``
-    is false) every test passes. The tests make real calls, so this runs the drafted code here."""
+    is false) every test passes. The tests make real calls, so this runs the drafted code here.
+    ``model`` is offered to tests that must call a model (as ORCHESTRATOR_TEST_MODEL)."""
     helpers, tests = output.get("helpers", "").strip(), output.get("tests", "").strip()
     if not helpers:
         return ["test_helpers.py was written but helpers.py is empty"] if tests else []
@@ -129,7 +130,7 @@ def helpers_pass_tests(output: dict[str, Any], run: bool = True) -> list[str]:
         _stage(output, Path(tmp))
         try:
             proc = subprocess.run([sys.executable, "-c", _RUN_TESTS], cwd=tmp, capture_output=True,
-                                  text=True, timeout=600, env=_test_env(tmp))
+                                  text=True, timeout=600, env=_test_env(model))
         except subprocess.TimeoutExpired:
             return ["the helper tests did not finish within 10 minutes"]
     if proc.returncode != 0:
@@ -158,15 +159,10 @@ sys.exit(1 if failed or not tests else 0)
 """
 
 
-_PASS_TO_TESTS = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
-                  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
-
-
-def _test_env(home: str) -> dict[str, str]:
-    """The environment for drafted tests: model-written code gets no API keys or other secrets from
-    this process, and a throwaway home folder."""
-    env = {k: v for k, v in os.environ.items() if k in _PASS_TO_TESTS}
-    return env | {"HOME": home, "PYTHONDONTWRITEBYTECODE": "1"}
+def _test_env(model: str) -> dict[str, str]:
+    """The environment for drafted tests: this process's (API keys included), plus the model a test
+    should use if it must call one (a local LM Studio model when one is available)."""
+    return os.environ | {"PYTHONDONTWRITEBYTECODE": "1", "ORCHESTRATOR_TEST_MODEL": model}
 
 
 def _stage(output: dict[str, Any], folder: Path) -> None:

@@ -75,8 +75,9 @@ into a pipeline. It runs a built-in pipeline:
    reviewer must all accept it.
 
 The helpers' tests make real calls (network requests, files) on your machine while drafting. They
-run in a temporary folder, without your API keys or other environment variables, but they are not
-sandboxed: they can reach the network and your files.
+run in a temporary folder with your environment (API keys included) and are not sandboxed: they can
+reach the network and your files. A test that must call a model finds its name in
+`ORCHESTRATOR_TEST_MODEL`: the new pipeline's model (see `--model`).
 `--no-test` skips running them; they are still checked for syntax and for a test per function.
 `helpers.py` and `test_helpers.py` are written beside the `-o` file (without `-o`, in the run folder),
 and the pipeline needs `helpers.py` beside it to run. Read the helpers as you would read the YAML.
@@ -91,7 +92,9 @@ orchestrator validate profiles.yaml && orchestrator run profiles.yaml -i 'compan
 ```
 
 - `--name`: name for the new pipeline.
-- `--model`: the default model for the new pipeline's agent steps.
+- `--model`: the default model for the new pipeline's agent steps. Without it, a model that a local
+  [LM Studio](models.md) server is serving is used when there is one (a loaded model first), and
+  otherwise `anthropic:claude-sonnet-5-5`.
 - `--notes`: anything else the author should know, such as tools, constraints or pipeline files to reuse.
 - `--no-test`: do not run the drafted helpers' tests.
 - `-m`: the model used for drafting itself, as with `run`.

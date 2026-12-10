@@ -1,4 +1,4 @@
-"""Provider configuration from the user's providers.yaml (real files, no network)."""
+"""Provider configuration from the user's providers.yaml (real files), and finding a local model."""
 
 import pytest
 
@@ -43,3 +43,28 @@ def test_bad_entries_are_reported(tmp_path, monkeypatch, text, message):
     write_config(tmp_path, monkeypatch, text)
     with pytest.raises(ProviderError, match=message):
         provider_configs()
+
+
+def test_local_model_is_none_when_lm_studio_is_not_serving(tmp_path, monkeypatch):
+    from orchestrator.providers import local_model
+    write_config(tmp_path, monkeypatch, "lmstudio: {base_url: 'http://127.0.0.1:9/v1'}\n")
+    assert local_model() is None
+
+
+def test_local_model_names_a_chat_model_from_lm_studio():
+    import httpx
+
+    from orchestrator.providers import local_model
+    base = BUILTIN_PROVIDERS["lmstudio"].base_url.removesuffix("/v1")
+    try:
+        served = httpx.get(base + "/api/v0/models", timeout=3).json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        pytest.skip("LM Studio is not running")
+    chat = [m["id"] for m in served if m.get("type") in ("llm", "vlm")]
+    found = local_model()
+    print(served, found)
+    if not chat:
+        assert found is None
+    else:
+        assert found in {f"lmstudio:{c}" for c in chat}
+        assert "embed" not in found

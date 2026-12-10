@@ -17,7 +17,7 @@ inputs:
   model:
     type: string
     default: anthropic:claude-sonnet-5-5
-    description: the default model the new pipeline's agent steps should use
+    description: the default model the new pipeline's agent steps should use (orchestrator draft passes a local LM Studio model when one is available)
   test_helpers:
     type: boolean
     default: true
@@ -168,6 +168,9 @@ steps:
       - test_helpers.py does `from helpers import ...` and has a test function (no arguments; use
         tempfile for files) for every helper. Tests make real calls (real network, real files),
         assert specific properties of the real results, and print what they got. No mocks.
+      - Helpers do not call models (that is what instruction steps are for). If a test must call a
+        model anyway, it reads the model name ("provider:model") from the ORCHESTRATOR_TEST_MODEL
+        environment variable.
 
       The syntax reference:
       {{reference}}
@@ -185,7 +188,7 @@ steps:
       - function: orchestrator.drafting:yaml_matches_plan
         inputs: {plan: $plan}
       - function: orchestrator.drafting:helpers_pass_tests
-        inputs: {run: $inputs.test_helpers}
+        inputs: {run: $inputs.test_helpers, model: $inputs.model}
       - review:
           instruction: |
             Review a drafted pipeline against the outline it was written from. Approve only if:
