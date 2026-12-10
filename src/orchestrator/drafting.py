@@ -8,6 +8,7 @@ sure the plan covers every item, and validate the YAML that the author writes.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def helpers_pass_tests(output: dict[str, Any], run: bool = True) -> list[str]:
         _stage(output, Path(tmp))
         try:
             proc = subprocess.run([sys.executable, "-c", _RUN_TESTS], cwd=tmp, capture_output=True,
-                                  text=True, timeout=600)
+                                  text=True, timeout=600, env=_test_env(tmp))
         except subprocess.TimeoutExpired:
             return ["the helper tests did not finish within 10 minutes"]
     if proc.returncode != 0:
@@ -136,6 +137,17 @@ if not tests:
     print('test_helpers.py defines no test_ functions')
 sys.exit(1 if failed or not tests else 0)
 """
+
+
+_PASS_TO_TESTS = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+
+
+def _test_env(home: str) -> dict[str, str]:
+    """The environment for drafted tests: model-written code gets no API keys or other secrets from
+    this process, and a throwaway home folder."""
+    env = {k: v for k, v in os.environ.items() if k in _PASS_TO_TESTS}
+    return env | {"HOME": home, "PYTHONDONTWRITEBYTECODE": "1"}
 
 
 def _stage(output: dict[str, Any], folder: Path) -> None:

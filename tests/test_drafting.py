@@ -142,3 +142,18 @@ def test_helpers_pass_tests_needs_a_test_for_every_public_helper():
     print(broken)
     assert broken and broken[0].startswith("helpers.py line 1")
     assert helpers_pass_tests({"yaml": HELPER_YAML, "helpers": "", "tests": ""}) == []
+
+
+def test_drafted_tests_do_not_see_api_keys(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    spy = PASSING_TESTS + '''
+
+def test_environment():
+    import os
+    print(sorted(os.environ))
+    assert "ANTHROPIC_API_KEY" not in os.environ
+    assert os.environ["HOME"] == os.getcwd() or os.path.samefile(os.environ["HOME"], os.getcwd())
+'''
+    found = helpers_pass_tests({"yaml": HELPER_YAML, "helpers": HELPERS, "tests": spy})
+    print(found)
+    assert found == []

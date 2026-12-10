@@ -74,7 +74,9 @@ into a pipeline. It runs a built-in pipeline:
    check that every planned step, input and output is present, the helpers' tests and an independent
    reviewer must all accept it.
 
-The helpers' tests make real calls (network requests, files) on your machine while drafting.
+The helpers' tests make real calls (network requests, files) on your machine while drafting. They
+run in a temporary folder, without your API keys or other environment variables, but they are not
+sandboxed: they can reach the network and your files.
 `--no-test` skips running them; they are still checked for syntax and for a test per function.
 `helpers.py` and `test_helpers.py` are written beside the `-o` file (without `-o`, in the run folder),
 and the pipeline needs `helpers.py` beside it to run. Read the helpers as you would read the YAML.
