@@ -126,6 +126,7 @@ class Validator:
     def _expr(self, expr: Expression, scope: Scope, where: str) -> Type:
         for ref in expr.references():
             self._ref_type(ref, scope, where)
+        self._argument_kinds(expr, scope, where)
         bare = expr.bare_reference()
         if bare is not None and bare.root in scope:
             try:
@@ -133,6 +134,30 @@ class Validator:
             except KeyError:
                 return ANY
         return ANY
+
+    def _argument_kinds(self, expr: Expression, scope: Scope, where: str) -> None:
+        """A function given a value whose type is known to be the wrong kind (e.g. text functions given
+        a tool's result object), caught before the run instead of failing or misbehaving during it."""
+        for fn, position, ref in expr.call_arguments():
+            allowed = _ARGUMENT_KINDS.get(fn)
+            if position != 0 or allowed is None or ref.root not in scope:
+                continue
+            try:
+                t = scope[ref.root].lookup(list(ref.path))
+            except KeyError:
+                continue  # reported by _ref_type
+            kind = "string" if t.kind == "enum" else t.kind
+            if kind == "any" or kind in allowed:
+                continue
+            hint = ""
+            if t.kind == "object" and "string" in allowed:
+                text_fields = [k for k, v in t.fields if v.kind == "string"]
+                if len(text_fields) == 1:
+                    hint = f"; did you mean {ref}.{text_fields[0]}?"
+                elif text_fields:
+                    hint = f"; its text fields are {', '.join(f'{ref}.{k}' for k in text_fields)}"
+            needs = " or ".join(_KIND_NAMES[k] for k in sorted(allowed, key=lambda k: k != "string"))
+            self.error(where, f"{fn}() needs {needs}, but {ref} is {t} in '{expr.source}'{hint}")
 
     def _binding(self, b: Binding, scope: Scope, where: str) -> Type:
         if b.expression is not None:
@@ -314,6 +339,18 @@ class Validator:
             if name not in step.inputs and not spec.has_default:
                 self.error(f"{where}.inputs", f"'{ref}' needs input '{name}'")
         return Type("object", fields=tuple((k, ANY) for k in child.outputs))
+
+
+_KIND_NAMES = {"string": "text", "list": "a list", "object": "an object"}
+
+# the kinds of value each function's first argument may be (any other kind is a validation error);
+# `x in $obj` tests an object's keys, so contains() does not take objects
+_ARGUMENT_KINDS: dict[str, set[str]] = {
+    **{fn: {"string"} for fn in ("lower", "upper", "strip", "startswith", "endswith", "split")},
+    **{fn: {"string", "list"} for fn in ("contains", "count", "len")},
+    **{fn: {"list"} for fn in ("unique", "flatten", "join", "sum", "any", "all")},
+    **{fn: {"object"} for fn in ("keys", "values", "get")},
+}
 
 
 def _flat(steps: list[StepBase]) -> list[StepBase]:

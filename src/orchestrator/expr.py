@@ -46,7 +46,9 @@ def _flatten(items: list[list[Any]]) -> list[Any]:
     return [x for sub in items for x in (sub or [])]
 
 
-def _count(items: list[Any], value: Any = True) -> int:
+def _count(items: list[Any] | str, value: Any = True) -> int:
+    if isinstance(items, str):  # occurrences of a substring
+        return items.count(value)
     return sum(1 for i in items if i == value)
 
 
@@ -270,28 +272,9 @@ class Expression:
     def references(self) -> list[Reference]:
         refs: list[Reference] = []
 
-        def chain(node: ast.AST) -> Reference | None:
-            path: list[str | int] = []
-            while True:
-                if isinstance(node, ast.Attribute):
-                    path.append(node.attr)
-                    node = node.value
-                elif isinstance(node, ast.Subscript):
-                    index = _constant_index(node.slice)
-                    if index is not None:
-                        path.append(index)
-                    else:
-                        path.clear()  # dynamic index: only the part before it is checkable
-                    node = node.value
-                else:
-                    break
-            if isinstance(node, ast.Name) and node.id.startswith(REF_PREFIX):
-                return Reference(node.id[len(REF_PREFIX):], tuple(reversed(path)))
-            return None
-
         def visit(node: ast.AST) -> None:
             if isinstance(node, ast.Attribute | ast.Subscript):
-                ref = chain(node)
+                ref = _reference_chain(node)
                 if ref is not None:
                     refs.append(ref)
                     # still visit dynamic subscripts for their own references
@@ -308,6 +291,19 @@ class Expression:
         visit(self.tree.body)
         return refs
 
+    def call_arguments(self) -> list[tuple[str, int, Reference]]:
+        """``(function, argument position, reference)`` for every call argument that is a reference."""
+        found = []
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                for i, arg in enumerate(node.args):
+                    ref = _reference_chain(arg)
+                    if ref is not None and not any(isinstance(n, ast.Subscript)
+                                                   and _constant_index(n.slice) is None
+                                                   for n in ast.walk(arg)):
+                        found.append((arg.col_offset, node.func.id, i, ref))
+        return [item[1:] for item in sorted(found, key=lambda item: item[0])]
+
     def bare_reference(self) -> Reference | None:
         """If the whole expression is a single reference, return it."""
         refs = self.references()
@@ -323,6 +319,27 @@ class Expression:
             raise
         except Exception as exc:  # arithmetic errors, bad function arguments, ...
             raise ExprError(f"error evaluating '{self.source}': {type(exc).__name__}: {exc}") from None
+
+
+def _reference_chain(node: ast.AST) -> Reference | None:
+    """The reference that ``node`` is, if it is a ``$name`` followed by constant fields/indexes."""
+    path: list[str | int] = []
+    while True:
+        if isinstance(node, ast.Attribute):
+            path.append(node.attr)
+            node = node.value
+        elif isinstance(node, ast.Subscript):
+            index = _constant_index(node.slice)
+            if index is not None:
+                path.append(index)
+            else:
+                path.clear()  # dynamic index: only the part before it is checkable
+            node = node.value
+        else:
+            break
+    if isinstance(node, ast.Name) and node.id.startswith(REF_PREFIX):
+        return Reference(node.id[len(REF_PREFIX):], tuple(reversed(path)))
+    return None
 
 
 def _constant_index(node: ast.AST) -> int | str | None:

@@ -194,6 +194,10 @@ async def _web_search(ctx: ToolContext, query: str, max_results: int) -> dict[st
 _USER_AGENT = "Mozilla/5.0 (compatible; orchestrator-pipeline/2.0)"
 
 
+# content types that are text even though they are not text/*: JSON and XML APIs (Atom, RSS), CSV, YAML
+_TEXT_LIKE = ("json", "xml", "csv", "yaml", "javascript")
+
+
 async def _web_fetch(ctx: ToolContext, url: str) -> dict[str, Any]:
     import httpx
     from bs4 import BeautifulSoup
@@ -213,7 +217,7 @@ async def _web_fetch(ctx: ToolContext, url: str) -> dict[str, Any]:
             tag.decompose()
         title = soup.title.get_text(strip=True) if soup.title else ""
         text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
-    elif content_type.startswith("text/") or "json" in content_type:
+    elif content_type.startswith("text/") or any(k in content_type for k in _TEXT_LIKE):
         title, text = "", resp.text
     else:
         title, text = "", f"[non-text content: {content_type}, {len(resp.content)} bytes]"

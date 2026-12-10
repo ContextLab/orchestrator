@@ -82,3 +82,12 @@ def test_runtime_errors_are_expr_errors_with_context():
         Expression("$missing").evaluate(SCOPE)
     with pytest.raises(ExprError, match="ZeroDivisionError"):
         Expression("$search.n / 0").evaluate(SCOPE)
+
+
+def test_count_counts_substrings_in_text_and_items_in_lists():
+    from orchestrator.expr import Expression
+
+    scope = {"doc": "a url, another url", "xs": [1, 2, 1]}
+    assert Expression("count($doc, 'url')").evaluate(scope) == 2
+    assert Expression("count($xs, 1)").evaluate(scope) == 2
+    assert Expression("count([True, False, True])").evaluate(scope) == 2

@@ -59,6 +59,17 @@ steps:
           same time", and so on. Steps inside one of these name it as their `parent`.
         * pipeline: run another pipeline file the notes mention
         Do not plan `function` steps; the user has not written Python helpers.
+      - Design rules:
+        * Structured data (XML, JSON, CSV, HTML tables) is parsed by code: an agent with run_python
+          that writes and runs the parser, never a model reading the raw text.
+        * Ask for each piece of information once. If one input can be derived from another (rubric
+          criteria from the rubric text), derive it in a step instead of asking for both.
+        * Decide whether each input is the text itself or a file path, and say which in its
+          description; never let a step guess. Give each agent only the tools it needs for its job.
+        * A review check that re-does research (web tools) is expensive: give a reviewer web tools only
+          if the outline asks for verification, and then tell it how many sources to check.
+        * Outputs written to files get a path input with a sensible default (for example
+          "draft-improved.md"), not a name built by string concatenation.
       - For each step, `produces` is the type of its result in the type syntax, and `checks` lists
         how its result can be verified (code-checkable properties first, a reviewer for the rest).
       - assumptions: everything you had to decide that the outline does not say (sources, formats,
@@ -102,6 +113,9 @@ steps:
       - Quote YAML values that contain ': ' or start with '{' or '[', and quote types such as
         'list[string]' inside flow mappings.
       - Start the file with a comment block listing the plan's assumptions, so a reader sees them.
+      - A tool step's result is the tool's result object, not text: read_file gives {path, content},
+        web_fetch gives {url, status, title, text}, shell and run_python give {exit_code, stdout,
+        stderr}. Refer to the field you need ($doc.content, $page.text).
 
       The syntax reference:
       {{reference}}

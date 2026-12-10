@@ -269,6 +269,9 @@ input values that start with `$` or `=`.
   (`[s.url for s in $sources if s.ok]`).
 - Functions: `len min max sum any all sorted round abs str int float bool list range lower upper strip
   contains startswith endswith split join unique flatten count keys values get json`.
+  `contains(x, part)` and `count(x, part)` work on text (substrings) and on lists (items); the text
+  functions need text, so use a field such as `$doc.content` rather than a tool's whole result. The
+  validator reports a function given the wrong kind of value.
 - Field access on `null` gives `null`, so `$previous.review.feedback` works on the first iteration. A
   field that does not exist is an error.
 - Nothing else is available: no imports, attributes or methods.

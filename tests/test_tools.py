@@ -95,6 +95,15 @@ def test_web_fetch_real_page(ctx):
 
 
 @pytest.mark.network
+def test_web_fetch_returns_xml_feeds_as_text(ctx):
+    """APIs such as arXiv's answer with application/atom+xml; the feed must come back as text."""
+    result = call(ctx, "web_fetch", url="https://export.arxiv.org/api/query?id_list=1706.03762")
+    print(result["text"][:500])
+    assert result["status"] == 200
+    assert "<feed" in result["text"] and "Attention Is All You Need" in result["text"]
+
+
+@pytest.mark.network
 def test_web_search_real_query(ctx):
     result = call(ctx, "web_search", query="Python programming language", max_results=3)
     print(result)

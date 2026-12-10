@@ -227,3 +227,46 @@ steps:
   - {id: a, value: "1 // 0", on_error: null}
 """))
     assert p.steps[0].on_error == "null"
+
+
+def test_text_functions_reject_objects_and_suggest_the_text_field():
+    """A tool step's result is an object; calling strip()/contains() on it is a validation error."""
+    from orchestrator import load_yaml_text, parse_pipeline, problems, validate
+    text = """
+name: t
+steps:
+  - {id: doc, tool: read_file, args: {path: a.txt}}
+  - id: short
+    value: "len(strip($doc)) < 300 or contains($doc, 'x')"
+  - id: ok
+    value: "contains($doc.content, 'x') and contains(['a'], 'a') and lower($doc.path) != ''"
+"""
+    found = problems(text)
+    print(found)
+    assert len(found) == 2
+    assert "strip() needs text, but $doc is {path: string, content: string}" in found[0]
+    assert "$doc.content" in found[0]
+    assert "contains() needs text or a list" in found[1]
+    fixed = text.replace("strip($doc)", "strip($doc.content)").replace("contains($doc, 'x')",
+                                                                    "contains($doc.content, 'x')")
+    validate(parse_pipeline(load_yaml_text(fixed)))
+
+
+def test_list_and_object_functions_check_their_argument_kind():
+    from orchestrator import problems
+
+    found = problems("""
+name: t
+inputs: {words: 'list[string]', record: '{a: integer}', text: string}
+steps:
+  - id: bad
+    value: "unique($inputs.text) + keys($inputs.words) + [len($inputs.record)]"
+  - id: good
+    value: "count($inputs.text, 'ab') + count($inputs.words, 'x') + len(keys($inputs.record))"
+""")
+    print(found)
+    assert [f.split(": ", 1)[1].split(" in ")[0] for f in found] == [
+        "unique() needs a list, but $inputs.text is string",
+        "keys() needs an object, but $inputs.words is list[string]",
+        "len() needs text or a list, but $inputs.record is {a: integer}",
+    ]
