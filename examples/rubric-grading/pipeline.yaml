@@ -1,0 +1,132 @@
+name: rubric-grading
+description: >
+  Grade programming submissions against a rubric with two independent graders, adjudicate when they
+  disagree, and measure how well the grades agree with hidden reference tests the graders never see.
+
+inputs:
+  threshold:
+    type: number
+    default: 1
+    description: adjudicate when the two graders' totals differ by more than this many points
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+tools:
+  run_hidden_tests: helpers.py:run_hidden_tests
+
+steps:
+  - id: course
+    description: copy the assignment, rubric and submissions (not the hidden tests) into the workspace
+    function: helpers.py:stage
+    output: {assignment: string, rubric: string, submissions: 'list[string]'}
+
+  - id: grades
+    for_each: $course.submissions
+    as: submission
+    max_parallel: 4
+    steps:
+      - id: code
+        tool: read_file
+        args: {path: $submission}
+
+      - id: tests
+        description: objective score; the graders never see it
+        tool: run_hidden_tests
+        args: {path: $submission}
+
+      - id: graders
+        parallel:
+          - id: grader_a
+            instruction: &grade_instruction |
+              Grade this student submission against the rubric. Read the code carefully and trace
+              it on example inputs from the exercise, including the invalid ones. You cannot run
+              it.
+
+              Exercise:
+              {{assignment}}
+
+              Rubric:
+              {{rubric}}
+
+              Submission:
+              ```python
+              {{code}}
+              ```
+
+              Give a score for each criterion, the total, and two to four sentences of feedback
+              for the student that name each problem you found.
+            inputs: &grade_inputs {assignment: $course.assignment, rubric: $course.rubric, code: $code.content}
+            output: &grade_type
+              correctness: {type: integer, description: "0 to 6"}
+              error_handling: {type: integer, description: "0 to 2"}
+              quality: {type: integer, description: "0 to 2"}
+              total: {type: integer, description: "the sum of the three scores"}
+              feedback: string
+            check: &grade_checks
+              - expr: >-
+                  0 <= $output.correctness and $output.correctness <= 6 and
+                  0 <= $output.error_handling and $output.error_handling <= 2 and
+                  0 <= $output.quality and $output.quality <= 2
+                message: each score must be within its rubric range (6, 2 and 2 points)
+              - expr: $output.total == $output.correctness + $output.error_handling + $output.quality
+                message: total must equal correctness + error_handling + quality
+          - id: grader_b
+            model: fast
+            instruction: *grade_instruction
+            inputs: *grade_inputs
+            output: *grade_type
+            check: *grade_checks
+
+      - id: adjudicate
+        when: abs($grader_a.total - $grader_b.total) > $inputs.threshold
+        instruction: |
+          Two graders disagree about this submission. Decide the grade yourself: check each claim
+          they make against the code, then score every criterion of the rubric.
+
+          Exercise:
+          {{assignment}}
+
+          Rubric:
+          {{rubric}}
+
+          Submission:
+          ```python
+          {{code}}
+          ```
+
+          Grader A: {{grader_a}}
+          Grader B: {{grader_b}}
+        inputs:
+          assignment: $course.assignment
+          rubric: $course.rubric
+          code: $code.content
+          grader_a: $grader_a
+          grader_b: $grader_b
+        output: *grade_type
+        check: *grade_checks
+
+      - id: final
+        description: the adjudicated grade, or else the mean of the two graders
+        value: >-
+          $adjudicate if $adjudicate is not None else {
+            'correctness': ($grader_a.correctness + $grader_b.correctness) / 2,
+            'error_handling': ($grader_a.error_handling + $grader_b.error_handling) / 2,
+            'quality': ($grader_a.quality + $grader_b.quality) / 2,
+            'total': ($grader_a.total + $grader_b.total) / 2,
+            'feedback': $grader_a.feedback}
+    collect: >-
+      {'submission': $submission, 'tests': $tests, 'grader_a': $grader_a, 'grader_b': $grader_b,
+       'adjudicated': $adjudicate is not None, 'final': $final}
+
+  - id: agreement
+    description: compare final grades with the hidden-test scores; writes grades.md
+    function: helpers.py:agreement
+    inputs: {rows: $grades}
+
+outputs:
+  agreement: $agreement
+  grades: >-
+    [{'submission': g.submission, 'tests_passed': g.tests.passed, 'final_total': g.final.total,
+      'adjudicated': g.adjudicated, 'feedback': g.final.feedback} for g in $grades]

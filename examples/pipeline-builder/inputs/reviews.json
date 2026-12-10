@@ -1,0 +1,19 @@
+{
+  "_note": "Synthetic product reviews written for this demo. Each label is the sentiment the review was written to express, so the labels are ground truth by construction, not model output.",
+  "reviews": [
+    "Arrived a day early and works perfectly. The battery easily lasts a full week.",
+    "Stopped charging after two weeks. Support never answered my emails. Avoid.",
+    "It is a kettle. It boils water in about four minutes. The lid is grey.",
+    "Best headphones I have owned: the noise cancelling is superb and they are comfortable all day.",
+    "The zipper broke the first time I used the bag, and the stitching is already coming apart.",
+    "Ordered the medium size; it came in a cardboard box with a printed manual in three languages.",
+    "Lovely soft fabric and the colour is exactly as pictured. Bought a second one for my sister.",
+    "Far too loud, and it rattles on every surface. I returned it the next day.",
+    "Setup took ten minutes and the app is genuinely pleasant to use. Very happy with it.",
+    "The blender has three speed settings and a pulse button. It weighs about two kilograms.",
+    "Cheap plastic that cracked within a week. Not worth even the sale price.",
+    "Great value: sharp knives that stayed sharp after months of daily cooking."
+  ],
+  "labels": ["positive", "negative", "neutral", "positive", "negative", "neutral",
+             "positive", "negative", "positive", "neutral", "negative", "positive"]
+}

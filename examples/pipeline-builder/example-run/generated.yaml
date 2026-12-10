@@ -1,0 +1,30 @@
+name: review-sentiment-share
+description: Classify each product review as positive, negative or neutral in parallel, then report the share of positive reviews.
+
+inputs:
+  reviews: list[string]
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  - id: classified
+    for_each: $inputs.reviews
+    as: review
+    max_parallel: 5
+    steps:
+      - id: label
+        model: fast
+        instruction: |
+          Classify the overall sentiment of this product review as exactly one of: positive, negative or neutral.
+          Use neutral for mixed, balanced or purely factual reviews.
+          Review: {{review}}
+        inputs: {review: $review}
+        output:
+          sentiment: enum[positive, negative, neutral]
+    collect: "$label.sentiment"
+
+outputs:
+  labels: $classified
+  share_positive: "len([l for l in $classified if l == 'positive']) / len($inputs.reviews) if len($inputs.reviews) > 0 else 0"

@@ -1,0 +1,91 @@
+{
+  "agreement": {
+    "submissions": 11,
+    "adjudicated": 2,
+    "pearson_r_functional": 0.787,
+    "pearson_r_correctness": 0.899,
+    "pearson_r_error_handling": 0.846,
+    "mean_abs_diff_functional_points": 0.71,
+    "grader_a_vs_b_mean_abs_diff": 0.91,
+    "table": "| submission | valid / invalid tests passed | test points (of 8) | grader A | grader B | adjudicated | final correctness + error handling (of 8) | final total (of 10) |\n|-|-|-|-|-|-|-|-|\n| s01.py | 13/13 / 12/12 | 8.0 | 10 | 9 | no | 8 | 9.5 |\n| s02.py | 13/13 / 12/12 | 8.0 | 10 | 10 | no | 8 | 10 |\n| s03.py | 13/13 / 12/12 | 8.0 | 9 | 8 | no | 8 | 8.5 |\n| s04.py | 11/13 / 12/12 | 7.1 | 8 | 8 | no | 6 | 8 |\n| s05.py | 13/13 / 9/12 | 7.5 | 9 | 7 | yes | 7 | 9 |\n| s06.py | 13/13 / 0/12 | 6.0 | 8 | 7 | no | 6 | 7.5 |\n| s07.py | 6/13 / 12/12 | 4.8 | 7 | 6 | no | 4.5 | 6.5 |\n| s08.py | 11/13 / 12/12 | 7.1 | 8 | 7 | no | 5.5 | 7.5 |\n| s09.py | 13/13 / 8/12 | 7.3 | 8 | 7 | no | 6.5 | 7.5 |\n| s10.py | 13/13 / 7/12 | 7.2 | 6 | 6 | no | 5 | 6 |\n| s11.py | 13/13 / 8/12 | 7.3 | 8 | 6 | yes | 6 | 7 |\n\n- submissions: 11\n- adjudicated: 2\n- pearson_r_functional: 0.787\n- pearson_r_correctness: 0.899\n- pearson_r_error_handling: 0.846\n- mean_abs_diff_functional_points: 0.71\n- grader_a_vs_b_mean_abs_diff: 0.91\n"
+  },
+  "grades": [
+    {
+      "submission": "submissions/s01.py",
+      "tests_passed": 25,
+      "final_total": 9.5,
+      "adjudicated": false,
+      "feedback": "Traced on valid inputs: '1h30m' gives 5400, '45s' gives 45, '2h' gives 7200, '1h 5m 10s' gives 3725, '90m' gives 5400, and uppercase letters work through IGNORECASE. Skipped middle units such as '1h 5s' also work. Invalid inputs ('', '   ', '5', '5x', '1m1h', '1h1h', '-5s', '1.5h', '1h30') all end in ValueError, either through the empty-text check or because fullmatch fails. The code is concise and the empty-text check is needed because the pattern can match an empty string. One small nit: `\\d` also matches non-ASCII Unicode digits, so use `[0-9]` if you want strictly ASCII digits."
+    },
+    {
+      "submission": "submissions/s02.py",
+      "tests_passed": 25,
+      "final_total": 10.0,
+      "adjudicated": false,
+      "feedback": "I traced valid inputs such as \"1h30m\" (5400), \"45s\", \"2h\", \"1h 5m 10s\", \"90m\", \"0s\" and uppercase \"1H30M\", and all give the right totals. Invalid inputs such as \"\", \"   \", \"5\", \"5x\", \"1.5h\", \"-5m\", \"h\", \"1m1h\", \"1h1h\" and \"1 h\" all raise ValueError. Two minor points: `str.isdigit()` also accepts non-ASCII digits (e.g. Arabic-Indic \"١h\" parses as 1 hour), so `ch in \"0123456789\"` would be stricter. `ORDER` also duplicates the keys of `UNITS`, so `list(UNITS)` would avoid keeping two sources of truth."
+    },
+    {
+      "submission": "submissions/s03.py",
+      "tests_passed": 25,
+      "final_total": 8.5,
+      "adjudicated": false,
+      "feedback": "I traced valid inputs ('1h30m', '45s', '2h', '1h 5m 10s', '90m', uppercase) and all give correct totals. Invalid inputs (empty or blank, '5x', '5', '1h30', '1h1h', '5s1m', '1m1h', '-5s', '1.5h') all raise ValueError. The weakness is quality. The ten-way `c == \"0\" or ...` chain should be `c.isdigit()` or `c in \"0123456789\"`. `== True` comparisons are unidiomatic. The three seen_* flags and three near-identical unit branches repeat the same logic, which a dict of units or a single regex like `^(?:(\\d+)h)?\\s*(?:(\\d+)m)?\\s*(?:(\\d+)s)?$` would handle. `total = 0` followed by three additions is needless, and every error says just \"bad\", so messages should say what went wrong."
+    },
+    {
+      "submission": "submissions/s04.py",
+      "tests_passed": 23,
+      "final_total": 8.0,
+      "adjudicated": false,
+      "feedback": "The regex has no re.IGNORECASE flag, so valid upper-case input such as \"1H30M\" or \"45S\" raises ValueError, even though the exercise says units may be upper or lower case. Add flags=re.IGNORECASE to fullmatch. Lower-case inputs trace correctly: \"1h30m\", \"45s\", \"2h\", \"1h 5m 10s\" and \"90m\" give the right totals. The invalid cases I traced (\"\", blank text, \"30\", \"5x\", \"5m 1h\", \"1h1h\", \"-5s\", \"1.5h\") all raise ValueError, and the explicit `not text` check correctly catches blank input that the regex would otherwise match as empty. The code is concise and readable."
+    },
+    {
+      "submission": "submissions/s05.py",
+      "tests_passed": 22,
+      "final_total": 9,
+      "adjudicated": true,
+      "feedback": "I ran the logic by hand. Every valid input converts correctly: any subset of h/m/s, mixed case, spaces between parts, and large values like 90m. Grader A is right that repeated units ('1h1h' gives 7200) and out-of-order units ('1m1h' gives 3660) are accepted, because the check only confirms the text is a sequence of number+unit pairs. Grader B's claim about '1 5m' is wrong. findall matches only '5m', the joined result '5m' differs from the whitespace-stripped '15m', and ValueError is raised. The other invalid kinds do raise ValueError: empty or blank text, unknown units, a bare number ('30'), negatives ('-5m') and decimals ('1.5h'). Error handling gets partial credit, since two of the listed invalid kinds slip through. The code is short and readable, so quality is full marks. One minor point is that \\d also matches non-ASCII digits."
+    },
+    {
+      "submission": "submissions/s06.py",
+      "tests_passed": 13,
+      "final_total": 7.5,
+      "adjudicated": false,
+      "feedback": "Valid input is handled correctly. I traced \"1h30m\" (5400), \"45s\", \"2h\", \"1h 5m 10s\" (3910), uppercase units, and \"90m\", and all convert as the rules require. The main problem is error handling: the function never raises ValueError. Empty or blank text, \"5\", \"1h30\", \"5x\", \"30m1h\", \"-5s\", \"1.5h\" and repeated units all return 0, so invalid input cannot be told apart from a valid \"0s\". Replace both `return 0` branches with `raise ValueError(...)` and fix the docstring to match. The code is otherwise concise and readable."
+    },
+    {
+      "submission": "submissions/s07.py",
+      "tests_passed": 18,
+      "final_total": 6.5,
+      "adjudicated": false,
+      "feedback": "Bug: SECONDS_PER maps \"h\" to 360 instead of 3600, so every input containing hours is wrong. For example \"1h30m\" returns 2160 instead of 5400, and \"2h\" returns 720 instead of 7200. Inputs with only minutes or seconds, such as \"90m\" or \"45s\", come out right. Error handling is solid: blank text, unknown units, bare numbers, repeated or out-of-order units, negatives and decimals all fail the fullmatch or the `not text` check and raise ValueError. The code is clean and idiomatic. One small nit is that the error message shows the lowercased text rather than the original input."
+    },
+    {
+      "submission": "submissions/s08.py",
+      "tests_passed": 23,
+      "final_total": 7.5,
+      "adjudicated": false,
+      "feedback": "The regex does not allow spaces between parts, so the exercise's own example \"1h 5m 10s\" (and \"1h 30m\") raises ValueError instead of returning 3910 seconds; allow optional whitespace between groups, for example with `\\s*` between them. Other valid inputs trace correctly: any subset of units, upper or lower case, large values such as \"90m\", and \"0h\". Invalid input handling is complete. Empty or blank text, a number without a unit, unknown units, repeated or out-of-order units, negative numbers and decimals all raise ValueError. The code is concise and readable, with an explicit empty check that is needed because the regex matches the empty string."
+    },
+    {
+      "submission": "submissions/s09.py",
+      "tests_passed": 21,
+      "final_total": 7.5,
+      "adjudicated": false,
+      "feedback": "Valid inputs all convert correctly: '1h30m', '45s', '2h', '1h 5m 10s', upper case, '0h', and '90m' give the right totals. The main bug is that `re.search` is not anchored, so the pattern matches only a prefix and ignores any trailing text. That means '1m1h' returns 60, '1h1h' returns 3600, '10s5m' returns 10, and '1h30' or '2h1.5m' silently return a value instead of raising ValueError. Repeated and out-of-order units are never rejected. Use `re.fullmatch` so the whole string must match, and make sure at least one group is present. Quality: the `not text` check is redundant because an empty string already yields no groups, and calling `match.groups()` twice is slightly wasteful."
+    },
+    {
+      "submission": "submissions/s10.py",
+      "tests_passed": 20,
+      "final_total": 6.0,
+      "adjudicated": false,
+      "feedback": "Valid inputs like \"1h30m\", \"45s\", \"2h\", \"1h 5m 10s\" and upper-case forms trace correctly, but `int(float(number))` loses precision for very large values (above 2**53), so \"9007199254740993s\" comes out wrong. Error handling fails for most invalid kinds: \"-5m\" returns -300, \"1.5h\" silently returns 3600, and repeated (\"1h1h\") or out-of-order (\"30m1h\") units are accepted. Only empty, unknown-unit and number-without-unit inputs raise ValueError, and \"1 2m\" is wrongly accepted as 12m. Quality: letting '.' and '-' into the number and then parsing with float is the root cause; use digits only with `int()`, track the last unit's order, or use a regex like `(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?`, and move the unit-multiplier dict out of the loop."
+    },
+    {
+      "submission": "submissions/s11.py",
+      "tests_passed": 21,
+      "final_total": 7,
+      "adjudicated": true,
+      "feedback": "I traced the code. Correctness: every valid input converts correctly. This covers any subset of h, m and s, mixed case (the text is lowercased), spaces between parts, and large values like 90m. '1h30m' gives (1,h) and (30,m), and the order check passes. Grader B's deduction to 5 has no concrete failing valid input, so 6 stands. Error handling: the code does not enforce the invalid-input rules. Empty or blank text, repeated units and out-of-order units do raise ValueError. However, re.findall silently skips anything it cannot match, so '-5m' returns 300, '1.5h' returns 18000 (it matches '5h'), '1h30' returns 3600 and 'abc 1h' returns 3600. Unknown units such as '5x' or '1hour' raise KeyError from UNIT_SECONDS[unit], not ValueError. Most categories of invalid input are therefore mishandled (negatives, decimals, a number without a unit when another valid part is present, and unknown units), so this scores 0, as Grader B gave. Grader A's 1 is too generous. Quality: the code is short and readable, but the key='hms'.index sorted(set(...)) check is cryptic, and it validates only part of the input. A single re.fullmatch would be cleaner and would fix the errors. Score 1."
+    }
+  ]
+}

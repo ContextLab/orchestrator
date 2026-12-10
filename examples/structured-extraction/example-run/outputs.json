@@ -1,0 +1,93 @@
+{
+  "accuracy": {
+    "title": 1.0,
+    "authors_exact": 1.0,
+    "authors_mean_f1": 1.0,
+    "year": 1.0,
+    "primary_category": 1.0
+  },
+  "papers": 20,
+  "mismatches": [],
+  "contributions": [
+    {
+      "file": "papers/2503.00252.txt",
+      "contribution": "Introduces the light-sheet confocal quantum diamond microscope (LC-QDM), which combines light-sheet illumination with laser scanning confocal readout for efficient 3D widefield NV-diamond sensing, and simulates its NV initialization and readout performance versus existing QDM designs."
+    },
+    {
+      "file": "papers/2503.00254.txt",
+      "contribution": "Proposes modeling the response variance as a shape-restricted function of the mean using shape-restricted splines, with an iteratively reweighted fitting algorithm built on linear mixed-effects software and a parametric bootstrap for inference."
+    },
+    {
+      "file": "papers/2503.00255.txt",
+      "contribution": "Introduces a partial quantum tomography method using generalized direct fidelity estimation to self-verifiably estimate the density operator within a neighborhood subspace of states near a target, and analyzes how available measurement sets affect its cost."
+    },
+    {
+      "file": "papers/2503.00258.txt",
+      "contribution": "The paper introduces HART, a hierarchical framework of AI risk levels, and a 2D detection method that decouples text into content and language expression, improving AI-generated text detection AUROC over existing detectors."
+    },
+    {
+      "file": "papers/2503.00260.txt",
+      "contribution": "The paper presents a single-shot catadioptric imaging system with eight pairs of planar mirrors on nested pyramids, combined with 3D Gaussian Splatting and a visual hull depth constraint, to reconstruct miniature scenes from sparse views."
+    },
+    {
+      "file": "papers/2503.00266.txt",
+      "contribution": "The paper applies optimal transport flow matching to medical image synthesis, using straighter source-to-target mappings to cut inference time while preserving or improving image quality across modalities, conditions, and 2D/3D settings."
+    },
+    {
+      "file": "papers/2503.00270.txt",
+      "contribution": "Shows that, unlike higher dimensions where only the ball works, there is a one-parameter family of planar surfaces whose boundary Laplacian commutes with the Dirichlet-to-Neumann map, and classifies such surfaces of genus 0 or with at least three boundary components."
+    },
+    {
+      "file": "papers/2503.00272.txt",
+      "contribution": "The paper analyses Calabi-Yau period geometry for type IIB flux and F-theory compactifications, relating moduli-space symmetries to flux vacua and splitting period matrices to factorise Feynman integral relations."
+    },
+    {
+      "file": "papers/2503.00280.txt",
+      "contribution": "The paper rigorously links haptotaxis-type nonlocal cell adhesion models to Keller-Segel chemotaxis systems, showing fast-diffusion-limit convergence to parabolic-elliptic systems, approximating interaction kernels by Green-function combinations, and arbitrarily small differences between the models."
+    },
+    {
+      "file": "papers/2503.00290.txt",
+      "contribution": "Develops a novel uniform law of large numbers for network-dependent data and uses it to establish consistency and asymptotic normality of GMM and M estimators, with complete estimation and inference procedures."
+    },
+    {
+      "file": "papers/2503.00312.txt",
+      "contribution": "The paper studies classical and quantum dynamics of f(R) rainbow gravity with a perfect fluid in Schutz's formalism, deriving solutions and a Wheeler-DeWitt wave function that shows how rainbow gravity affects the quantum-to-classical transition."
+    },
+    {
+      "file": "papers/2503.00314.txt",
+      "contribution": "Shows that reinterpreting a Bayesian prior as a weighting function makes Bayesian-style estimators meaningful in a frequentist setting, illustrated on time-of-arrival estimation, and derives a basic theory of region-based estimators distinct from confidence regions."
+    },
+    {
+      "file": "papers/2503.00319.txt",
+      "contribution": "The paper reports experimental and theoretical evidence that in-plane current generates spin-orbit torque that rotates the helical antiferromagnetic order in the van der Waals material Ni1/3NbS2, via a weak ferromagnetic component from Dzyaloshinskii-Moriya interaction."
+    },
+    {
+      "file": "papers/2503.00373.txt",
+      "contribution": "Using high-resolution magnetohydrodynamic simulations, the paper shows stellar action evolution is a logarithmic random walk, sets a fundamental ~100 Myr limit on action-conserving orbit reconstruction, and attributes radial and vertical action changes to spiral arms and gaseous scattering."
+    },
+    {
+      "file": "papers/2503.00395.txt",
+      "contribution": "The authors show via diamond-anvil-cell reflectance spectroscopy that pressure up to 6.6 GPa tunes interlayer coupling in trilayer WSe2, tripling intra-/interlayer exciton hybridization and revealing a linear pressure scaling."
+    },
+    {
+      "file": "papers/2503.00398.txt",
+      "contribution": "Using WIRO 2.3-meter reverberation-mapping data for eight AGNs, the paper measures long-term variations of broad H$β$ line asymmetry, width, and velocity shift, and finds flux-correlated asymmetry and width breathing behavior."
+    },
+    {
+      "file": "papers/2503.00549.txt",
+      "contribution": "The paper develops methods to construct forecast confidence intervals for neural network expected-return predictions, with a closed-form standard error and a feasible bootstrap, and applies them to uncertainty-averse portfolio selection."
+    },
+    {
+      "file": "papers/2503.00612.txt",
+      "contribution": "Models semantic compression as a spin glass Hamiltonian in Euclidean embedding space, solves it with replica theory to map a replica-symmetric phase diagram, and tests simulated annealing and greedy algorithms showing near-optimal typical-case performance."
+    },
+    {
+      "file": "papers/2503.00655.txt",
+      "contribution": "The paper proposes a kernel similarity matching framework for generative modeling, showing representation learning maximizes kernel similarity and yields an implicit generative model, solved via a novel ADMM algorithm."
+    },
+    {
+      "file": "papers/2503.05793.txt",
+      "contribution": "Introduces MedSimAI, an LLM-powered simulation platform offering interactive patient encounters with automated structured feedback, and evaluates its effect on history-taking skills across three medical schools."
+    }
+  ]
+}

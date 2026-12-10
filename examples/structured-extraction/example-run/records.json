@@ -1,0 +1,360 @@
+[
+  {
+    "file": "papers/2503.00252.txt",
+    "record": {
+      "title": "Design of a quantum diamond microscope with efficient scanning confocal readout",
+      "authors": [
+        "Daniel G. Ang",
+        "Jiashen Tang",
+        "Ronald L. Walsworth"
+      ],
+      "year": 2025,
+      "primary_category": "quant-ph",
+      "contribution": "Introduces the light-sheet confocal quantum diamond microscope (LC-QDM), which combines light-sheet illumination with laser scanning confocal readout for efficient 3D widefield NV-diamond sensing, and simulates its NV initialization and readout performance versus existing QDM designs."
+    }
+  },
+  {
+    "file": "papers/2503.00254.txt",
+    "record": {
+      "title": "Heteroscedastic Growth Curve Modeling with Shape-Restricted Splines",
+      "authors": [
+        "Jieying Jiao",
+        "Wenling Song",
+        "Yishu Xue",
+        "Jun Yan"
+      ],
+      "year": 2025,
+      "primary_category": "stat.ME",
+      "contribution": "Proposes modeling the response variance as a shape-restricted function of the mean using shape-restricted splines, with an iteratively reweighted fitting algorithm built on linear mixed-effects software and a parametric bootstrap for inference."
+    }
+  },
+  {
+    "file": "papers/2503.00255.txt",
+    "record": {
+      "title": "Efficient quantum tomography of a polynomial subspace",
+      "authors": [
+        "Yat Wong",
+        "Ming Yuan",
+        "Kevin He",
+        "Srivatsan Chakram",
+        "Alireza Seif",
+        "David I. Schuster",
+        "Liang Jiang"
+      ],
+      "year": 2025,
+      "primary_category": "quant-ph",
+      "contribution": "Introduces a partial quantum tomography method using generalized direct fidelity estimation to self-verifiably estimate the density operator within a neighborhood subspace of states near a target, and analyzes how available measurement sets affect its cost."
+    }
+  },
+  {
+    "file": "papers/2503.00258.txt",
+    "record": {
+      "title": "Decoupling Content and Expression: Two-Dimensional Detection of AI-Generated Text",
+      "authors": [
+        "Guangsheng Bao",
+        "Lihua Rong",
+        "Yanbin Zhao",
+        "Qiji Zhou",
+        "Yue Zhang"
+      ],
+      "year": 2025,
+      "primary_category": "cs.CL",
+      "contribution": "The paper introduces HART, a hierarchical framework of AI risk levels, and a 2D detection method that decouples text into content and language expression, improving AI-generated text detection AUROC over existing detectors."
+    }
+  },
+  {
+    "file": "papers/2503.00260.txt",
+    "record": {
+      "title": "Seeing A 3D World in A Grain of Sand",
+      "authors": [
+        "Yufan Zhang",
+        "Yu Ji",
+        "Yu Guo",
+        "Jinwei Ye"
+      ],
+      "year": 2025,
+      "primary_category": "cs.CV",
+      "contribution": "The paper presents a single-shot catadioptric imaging system with eight pairs of planar mirrors on nested pyramids, combined with 3D Gaussian Splatting and a visual hull depth constraint, to reconstruct miniature scenes from sparse views."
+    }
+  },
+  {
+    "file": "papers/2503.00266.txt",
+    "record": {
+      "title": "Flow Matching for Medical Image Synthesis: Bridging the Gap Between Speed and Quality",
+      "authors": [
+        "Milad Yazdani",
+        "Yasamin Medghalchi",
+        "Pooria Ashrafian",
+        "Ilker Hacihaliloglu",
+        "Dena Shahriari"
+      ],
+      "year": 2025,
+      "primary_category": "cs.CV",
+      "contribution": "The paper applies optimal transport flow matching to medical image synthesis, using straighter source-to-target mappings to cut inference time while preserving or improving image quality across modalities, conditions, and 2D/3D settings."
+    }
+  },
+  {
+    "file": "papers/2503.00270.txt",
+    "record": {
+      "title": "Surfaces with Commuting Boundary Laplacian and Dirichlet-to-Neumann Map",
+      "authors": [
+        "Romain Speciel"
+      ],
+      "year": 2025,
+      "primary_category": "math.DG",
+      "contribution": "Shows that, unlike higher dimensions where only the ball works, there is a one-parameter family of planar surfaces whose boundary Laplacian commutes with the Dirichlet-to-Neumann map, and classifies such surfaces of genus 0 or with at least three boundary components."
+    }
+  },
+  {
+    "file": "papers/2503.00272.txt",
+    "record": {
+      "title": "Calabi-Yau Period Geometry and Restricted Moduli in Type II Compactifications",
+      "authors": [
+        "Janis Dücker",
+        "Albrecht Klemm",
+        "Julian F. Piribauer"
+      ],
+      "year": 2025,
+      "primary_category": "hep-th",
+      "contribution": "The paper analyses Calabi-Yau period geometry for type IIB flux and F-theory compactifications, relating moduli-space symmetries to flux vacua and splitting period matrices to factorise Feynman integral relations."
+    }
+  },
+  {
+    "file": "papers/2503.00280.txt",
+    "record": {
+      "title": "Relationship between haptotaxis and chemotaxis in cell dynamics",
+      "authors": [
+        "Hiroshi Ishii",
+        "Hideki Murakawa",
+        "Yoshitaro Tanaka"
+      ],
+      "year": 2025,
+      "primary_category": "math.AP",
+      "contribution": "The paper rigorously links haptotaxis-type nonlocal cell adhesion models to Keller-Segel chemotaxis systems, showing fast-diffusion-limit convergence to parabolic-elliptic systems, approximating interaction kernels by Green-function combinations, and arbitrarily small differences between the models."
+    }
+  },
+  {
+    "file": "papers/2503.00290.txt",
+    "record": {
+      "title": "GMM and M Estimation under Network Dependence",
+      "authors": [
+        "Yuya Sasaki"
+      ],
+      "year": 2025,
+      "primary_category": "econ.EM",
+      "contribution": "Develops a novel uniform law of large numbers for network-dependent data and uses it to establish consistency and asymptotic normality of GMM and M estimators, with complete estimation and inference procedures."
+    }
+  },
+  {
+    "file": "papers/2503.00312.txt",
+    "record": {
+      "title": "Classical and quantum cosmology of $f(R)$ gravity's rainbow in Schutz's formalism",
+      "authors": [
+        "Andrés Burton-Villalobos",
+        "Giovanni Otalora",
+        "Manuel Gonzalez-Espinoza",
+        "Yoelsy Leyva"
+      ],
+      "year": 2025,
+      "primary_category": "gr-qc",
+      "contribution": "The paper studies classical and quantum dynamics of f(R) rainbow gravity with a perfect fluid in Schutz's formalism, deriving solutions and a Wheeler-DeWitt wave function that shows how rainbow gravity affects the quantum-to-classical transition."
+    }
+  },
+  {
+    "file": "papers/2503.00314.txt",
+    "record": {
+      "title": "Error Bounds Revisited, and How to Use Bayesian Statistics While Remaining a Frequentist",
+      "authors": [
+        "Ning Xu",
+        "Christopher M. Foster",
+        "Jonathan H. Manton"
+      ],
+      "year": 2025,
+      "primary_category": "stat.ME",
+      "contribution": "Shows that reinterpreting a Bayesian prior as a weighting function makes Bayesian-style estimators meaningful in a frequentist setting, illustrated on time-of-arrival estimation, and derives a basic theory of region-based estimators distinct from confidence regions."
+    }
+  },
+  {
+    "file": "papers/2503.00319.txt",
+    "record": {
+      "title": "Current-driven collective control of helical spin texture in van der Waals antiferromagnet",
+      "authors": [
+        "Kai-Xuan Zhang",
+        "Suik Cheon",
+        "Hyuncheol Kim",
+        "Pyeongjae Park",
+        "Yeochan An",
+        "Suhan Son",
+        "Jingyuan Cui",
+        "Jihoon Keum",
+        "Joonyoung Choi",
+        "Younjung Jo",
+        "Hwiin Ju",
+        "Jong-Seok Lee",
+        "Youjin Lee",
+        "Maxim Avdeev",
+        "Armin Kleibert",
+        "Hyun-Woo Lee",
+        "Je-Geun Park"
+      ],
+      "year": 2025,
+      "primary_category": "cond-mat.mtrl-sci",
+      "contribution": "The paper reports experimental and theoretical evidence that in-plane current generates spin-orbit torque that rotates the helical antiferromagnetic order in the van der Waals material Ni1/3NbS2, via a weak ferromagnetic component from Dzyaloshinskii-Moriya interaction."
+    }
+  },
+  {
+    "file": "papers/2503.00373.txt",
+    "record": {
+      "title": "Fundamental limits to orbit reconstruction due to non-conservation of stellar actions in a Milky Way-like simulation",
+      "authors": [
+        "Arunima Arunima",
+        "Mark Krumholz",
+        "Michael Ireland",
+        "Chuhan Zhang",
+        "Zipeng Hu"
+      ],
+      "year": 2025,
+      "primary_category": "astro-ph.GA",
+      "contribution": "Using high-resolution magnetohydrodynamic simulations, the paper shows stellar action evolution is a logarithmic random walk, sets a fundamental ~100 Myr limit on action-conserving orbit reconstruction, and attributes radial and vertical action changes to spiral arms and gaseous scattering."
+    }
+  },
+  {
+    "file": "papers/2503.00395.txt",
+    "record": {
+      "title": "Pressure Tuning of Layer-hybridized Excitons in Trilayer WSe2",
+      "authors": [
+        "Xuan Zhao",
+        "Jing Song",
+        "Wenqi Xiong",
+        "Qianying Hu",
+        "Yuxuan Song",
+        "Xin He",
+        "Tianzhong Yang",
+        "Song Liu",
+        "Shengjun Yuan",
+        "Hongyi Yu",
+        "Yang Xu"
+      ],
+      "year": 2025,
+      "primary_category": "cond-mat.mtrl-sci",
+      "contribution": "The authors show via diamond-anvil-cell reflectance spectroscopy that pressure up to 6.6 GPa tunes interlayer coupling in trilayer WSe2, tripling intra-/interlayer exciton hybridization and revealing a linear pressure scaling."
+    }
+  },
+  {
+    "file": "papers/2503.00398.txt",
+    "record": {
+      "title": "Monitoring AGNs with H$β$ Asymmetry. V. Long-term Variation and Evolution of the Broad H$β$ Emission-Line Profiles",
+      "authors": [
+        "Feng-Na Fang",
+        "Pu Du",
+        "Michael S. Brotherton",
+        "Jacob N. McLane",
+        "T. E. Zastrocky",
+        "Kianna A. Olson",
+        "Dong-Wei Bao",
+        "Shuo Zhai",
+        "Hua-Rui Bai",
+        "Yi-Xin Fu",
+        "Bi-Xuan Zhao",
+        "Yong-Jie Chen",
+        "Yue-Chang Peng",
+        "Yu-Yang Songsheng",
+        "Yan-Rong Li",
+        "Chen Hu",
+        "Ming Xiao",
+        "Bo-Wei Jiang",
+        "Yi-Lin Wang",
+        "Hao Zhang",
+        "Yu Zhao",
+        "Jia-Qi Feng",
+        "Yi-Peng Zhao",
+        "David H. Kasper",
+        "William T. Chick",
+        "My L. Nguyen",
+        "Jaya Maithil",
+        "H. A. Kobulnicky",
+        "D. A. Dale",
+        "Derek Hand",
+        "C. Adelman",
+        "Z. Carter",
+        "A. M. Murphree",
+        "M. Oeur",
+        "S. Schonsberg",
+        "T. Roth",
+        "Hartmut Winkler",
+        "Paola Marziani",
+        "Mauro D'Onofrio",
+        "Keith Horne",
+        "Luis C. Ho",
+        "Jin-Ming Bai",
+        "Jian-Min Wang"
+      ],
+      "year": 2025,
+      "primary_category": "astro-ph.GA",
+      "contribution": "Using WIRO 2.3-meter reverberation-mapping data for eight AGNs, the paper measures long-term variations of broad H$β$ line asymmetry, width, and velocity shift, and finds flux-correlated asymmetry and width breathing behavior."
+    }
+  },
+  {
+    "file": "papers/2503.00549.txt",
+    "record": {
+      "title": "The Uncertainty of Machine Learning Predictions in Asset Pricing",
+      "authors": [
+        "Yuan Liao",
+        "Xinjie Ma",
+        "Andreas Neuhierl",
+        "Linda Schilling"
+      ],
+      "year": 2025,
+      "primary_category": "econ.EM",
+      "contribution": "The paper develops methods to construct forecast confidence intervals for neural network expected-return predictions, with a closed-form standard error and a feasible bootstrap, and applies them to uncertainty-averse portfolio selection."
+    }
+  },
+  {
+    "file": "papers/2503.00612.txt",
+    "record": {
+      "title": "Statistical Mechanics of Semantic Compression",
+      "authors": [
+        "Tankut Can"
+      ],
+      "year": 2025,
+      "primary_category": "cond-mat.dis-nn",
+      "contribution": "Models semantic compression as a spin glass Hamiltonian in Euclidean embedding space, solves it with replica theory to map a replica-symmetric phase diagram, and tests simulated annealing and greedy algorithms showing near-optimal typical-case performance."
+    }
+  },
+  {
+    "file": "papers/2503.00655.txt",
+    "record": {
+      "title": "Implicit Generative Modeling by Kernel Similarity Matching",
+      "authors": [
+        "Shubham Choudhary",
+        "Paul Masset",
+        "Demba Ba"
+      ],
+      "year": 2025,
+      "primary_category": "q-bio.NC",
+      "contribution": "The paper proposes a kernel similarity matching framework for generative modeling, showing representation learning maximizes kernel similarity and yields an implicit generative model, solved via a novel ADMM algorithm."
+    }
+  },
+  {
+    "file": "papers/2503.05793.txt",
+    "record": {
+      "title": "MedSimAI: Simulation and Formative Feedback Generation to Enhance Deliberate Practice in Medical Education",
+      "authors": [
+        "Yann Hicke",
+        "Jadon Geathers",
+        "Kellen Vu",
+        "Justin Sewell",
+        "Claire Cardie",
+        "Jaideep Talwalkar",
+        "Dennis Shung",
+        "Anyanate Gwendolyne Jack",
+        "Susannah Cornes",
+        "Mackenzi Preston",
+        "Rene Kizilcec"
+      ],
+      "year": 2025,
+      "primary_category": "cs.CY",
+      "contribution": "Introduces MedSimAI, an LLM-powered simulation platform offering interactive patient encounters with automated structured feedback, and evaluates its effect on history-taking skills across three medical schools."
+    }
+  }
+]

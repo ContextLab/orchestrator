@@ -1,0 +1,320 @@
+{
+  "2503.00258": {
+    "id": "2503.00258",
+    "title": "Decoupling Content and Expression: Two-Dimensional Detection of AI-Generated Text",
+    "authors": [
+      "Guangsheng Bao",
+      "Lihua Rong",
+      "Yanbin Zhao",
+      "Qiji Zhou",
+      "Yue Zhang"
+    ],
+    "year": 2025,
+    "primary_category": "cs.CL",
+    "queried_category": "cs.CL"
+  },
+  "2503.05793": {
+    "id": "2503.05793",
+    "title": "MedSimAI: Simulation and Formative Feedback Generation to Enhance Deliberate Practice in Medical Education",
+    "authors": [
+      "Yann Hicke",
+      "Jadon Geathers",
+      "Kellen Vu",
+      "Justin Sewell",
+      "Claire Cardie",
+      "Jaideep Talwalkar",
+      "Dennis Shung",
+      "Anyanate Gwendolyne Jack",
+      "Susannah Cornes",
+      "Mackenzi Preston",
+      "Rene Kizilcec"
+    ],
+    "year": 2025,
+    "primary_category": "cs.CY",
+    "queried_category": "cs.CL"
+  },
+  "2503.00260": {
+    "id": "2503.00260",
+    "title": "Seeing A 3D World in A Grain of Sand",
+    "authors": [
+      "Yufan Zhang",
+      "Yu Ji",
+      "Yu Guo",
+      "Jinwei Ye"
+    ],
+    "year": 2025,
+    "primary_category": "cs.CV",
+    "queried_category": "cs.CV"
+  },
+  "2503.00266": {
+    "id": "2503.00266",
+    "title": "Flow Matching for Medical Image Synthesis: Bridging the Gap Between Speed and Quality",
+    "authors": [
+      "Milad Yazdani",
+      "Yasamin Medghalchi",
+      "Pooria Ashrafian",
+      "Ilker Hacihaliloglu",
+      "Dena Shahriari"
+    ],
+    "year": 2025,
+    "primary_category": "cs.CV",
+    "queried_category": "cs.CV"
+  },
+  "2503.00373": {
+    "id": "2503.00373",
+    "title": "Fundamental limits to orbit reconstruction due to non-conservation of stellar actions in a Milky Way-like simulation",
+    "authors": [
+      "Arunima Arunima",
+      "Mark Krumholz",
+      "Michael Ireland",
+      "Chuhan Zhang",
+      "Zipeng Hu"
+    ],
+    "year": 2025,
+    "primary_category": "astro-ph.GA",
+    "queried_category": "astro-ph.GA"
+  },
+  "2503.00398": {
+    "id": "2503.00398",
+    "title": "Monitoring AGNs with H$\u03b2$ Asymmetry. V. Long-term Variation and Evolution of the Broad H$\u03b2$ Emission-Line Profiles",
+    "authors": [
+      "Feng-Na Fang",
+      "Pu Du",
+      "Michael S. Brotherton",
+      "Jacob N. McLane",
+      "T. E. Zastrocky",
+      "Kianna A. Olson",
+      "Dong-Wei Bao",
+      "Shuo Zhai",
+      "Hua-Rui Bai",
+      "Yi-Xin Fu",
+      "Bi-Xuan Zhao",
+      "Yong-Jie Chen",
+      "Yue-Chang Peng",
+      "Yu-Yang Songsheng",
+      "Yan-Rong Li",
+      "Chen Hu",
+      "Ming Xiao",
+      "Bo-Wei Jiang",
+      "Yi-Lin Wang",
+      "Hao Zhang",
+      "Yu Zhao",
+      "Jia-Qi Feng",
+      "Yi-Peng Zhao",
+      "David H. Kasper",
+      "William T. Chick",
+      "My L. Nguyen",
+      "Jaya Maithil",
+      "H. A. Kobulnicky",
+      "D. A. Dale",
+      "Derek Hand",
+      "C. Adelman",
+      "Z. Carter",
+      "A. M. Murphree",
+      "M. Oeur",
+      "S. Schonsberg",
+      "T. Roth",
+      "Hartmut Winkler",
+      "Paola Marziani",
+      "Mauro D'Onofrio",
+      "Keith Horne",
+      "Luis C. Ho",
+      "Jin-Ming Bai",
+      "Jian-Min Wang"
+    ],
+    "year": 2025,
+    "primary_category": "astro-ph.GA",
+    "queried_category": "astro-ph.GA"
+  },
+  "2503.00319": {
+    "id": "2503.00319",
+    "title": "Current-driven collective control of helical spin texture in van der Waals antiferromagnet",
+    "authors": [
+      "Kai-Xuan Zhang",
+      "Suik Cheon",
+      "Hyuncheol Kim",
+      "Pyeongjae Park",
+      "Yeochan An",
+      "Suhan Son",
+      "Jingyuan Cui",
+      "Jihoon Keum",
+      "Joonyoung Choi",
+      "Younjung Jo",
+      "Hwiin Ju",
+      "Jong-Seok Lee",
+      "Youjin Lee",
+      "Maxim Avdeev",
+      "Armin Kleibert",
+      "Hyun-Woo Lee",
+      "Je-Geun Park"
+    ],
+    "year": 2025,
+    "primary_category": "cond-mat.mtrl-sci",
+    "queried_category": "cond-mat.mtrl-sci"
+  },
+  "2503.00395": {
+    "id": "2503.00395",
+    "title": "Pressure Tuning of Layer-hybridized Excitons in Trilayer WSe2",
+    "authors": [
+      "Xuan Zhao",
+      "Jing Song",
+      "Wenqi Xiong",
+      "Qianying Hu",
+      "Yuxuan Song",
+      "Xin He",
+      "Tianzhong Yang",
+      "Song Liu",
+      "Shengjun Yuan",
+      "Hongyi Yu",
+      "Yang Xu"
+    ],
+    "year": 2025,
+    "primary_category": "cond-mat.mtrl-sci",
+    "queried_category": "cond-mat.mtrl-sci"
+  },
+  "2503.00270": {
+    "id": "2503.00270",
+    "title": "Surfaces with Commuting Boundary Laplacian and Dirichlet-to-Neumann Map",
+    "authors": [
+      "Romain Speciel"
+    ],
+    "year": 2025,
+    "primary_category": "math.DG",
+    "queried_category": "math.AP"
+  },
+  "2503.00280": {
+    "id": "2503.00280",
+    "title": "Relationship between haptotaxis and chemotaxis in cell dynamics",
+    "authors": [
+      "Hiroshi Ishii",
+      "Hideki Murakawa",
+      "Yoshitaro Tanaka"
+    ],
+    "year": 2025,
+    "primary_category": "math.AP",
+    "queried_category": "math.AP"
+  },
+  "2503.00612": {
+    "id": "2503.00612",
+    "title": "Statistical Mechanics of Semantic Compression",
+    "authors": [
+      "Tankut Can"
+    ],
+    "year": 2025,
+    "primary_category": "cond-mat.dis-nn",
+    "queried_category": "q-bio.NC"
+  },
+  "2503.00655": {
+    "id": "2503.00655",
+    "title": "Implicit Generative Modeling by Kernel Similarity Matching",
+    "authors": [
+      "Shubham Choudhary",
+      "Paul Masset",
+      "Demba Ba"
+    ],
+    "year": 2025,
+    "primary_category": "q-bio.NC",
+    "queried_category": "q-bio.NC"
+  },
+  "2503.00290": {
+    "id": "2503.00290",
+    "title": "GMM and M Estimation under Network Dependence",
+    "authors": [
+      "Yuya Sasaki"
+    ],
+    "year": 2025,
+    "primary_category": "econ.EM",
+    "queried_category": "econ.EM"
+  },
+  "2503.00549": {
+    "id": "2503.00549",
+    "title": "The Uncertainty of Machine Learning Predictions in Asset Pricing",
+    "authors": [
+      "Yuan Liao",
+      "Xinjie Ma",
+      "Andreas Neuhierl",
+      "Linda Schilling"
+    ],
+    "year": 2025,
+    "primary_category": "econ.EM",
+    "queried_category": "econ.EM"
+  },
+  "2503.00254": {
+    "id": "2503.00254",
+    "title": "Heteroscedastic Growth Curve Modeling with Shape-Restricted Splines",
+    "authors": [
+      "Jieying Jiao",
+      "Wenling Song",
+      "Yishu Xue",
+      "Jun Yan"
+    ],
+    "year": 2025,
+    "primary_category": "stat.ME",
+    "queried_category": "stat.ME"
+  },
+  "2503.00314": {
+    "id": "2503.00314",
+    "title": "Error Bounds Revisited, and How to Use Bayesian Statistics While Remaining a Frequentist",
+    "authors": [
+      "Ning Xu",
+      "Christopher M. Foster",
+      "Jonathan H. Manton"
+    ],
+    "year": 2025,
+    "primary_category": "stat.ME",
+    "queried_category": "stat.ME"
+  },
+  "2503.00252": {
+    "id": "2503.00252",
+    "title": "Design of a quantum diamond microscope with efficient scanning confocal readout",
+    "authors": [
+      "Daniel G. Ang",
+      "Jiashen Tang",
+      "Ronald L. Walsworth"
+    ],
+    "year": 2025,
+    "primary_category": "quant-ph",
+    "queried_category": "quant-ph"
+  },
+  "2503.00255": {
+    "id": "2503.00255",
+    "title": "Efficient quantum tomography of a polynomial subspace",
+    "authors": [
+      "Yat Wong",
+      "Ming Yuan",
+      "Kevin He",
+      "Srivatsan Chakram",
+      "Alireza Seif",
+      "David I. Schuster",
+      "Liang Jiang"
+    ],
+    "year": 2025,
+    "primary_category": "quant-ph",
+    "queried_category": "quant-ph"
+  },
+  "2503.00272": {
+    "id": "2503.00272",
+    "title": "Calabi-Yau Period Geometry and Restricted Moduli in Type II Compactifications",
+    "authors": [
+      "Janis D\u00fccker",
+      "Albrecht Klemm",
+      "Julian F. Piribauer"
+    ],
+    "year": 2025,
+    "primary_category": "hep-th",
+    "queried_category": "hep-th"
+  },
+  "2503.00312": {
+    "id": "2503.00312",
+    "title": "Classical and quantum cosmology of $f(R)$ gravity's rainbow in Schutz's formalism",
+    "authors": [
+      "Andr\u00e9s Burton-Villalobos",
+      "Giovanni Otalora",
+      "Manuel Gonzalez-Espinoza",
+      "Yoelsy Leyva"
+    ],
+    "year": 2025,
+    "primary_category": "gr-qc",
+    "queried_category": "hep-th"
+  }
+}

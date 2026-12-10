@@ -1,0 +1,61 @@
+name: structured-extraction
+description: >
+  Extract typed bibliographic records from raw arXiv abstract pages in parallel, check that every
+  extracted value is grounded in the page, and score the records against the arXiv API's metadata.
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  - id: documents
+    description: copy the raw page texts (not the ground truth) into the workspace
+    function: helpers.py:stage
+    output: list[string]
+
+  - id: records
+    for_each: $documents
+    as: doc
+    max_parallel: 8
+    steps:
+      - id: page
+        tool: read_file
+        args: {path: $doc}
+
+      - id: record
+        model: fast
+        instruction: |
+          Below is the text of an arXiv abstract page, scraped from the web with the site's
+          navigation left in. Extract the paper's bibliographic record:
+          - title and authors exactly as written on the page, authors in page order;
+          - year: the year the first version was submitted;
+          - primary_category: the arXiv code of the primary subject (the first one listed under
+            "Subjects"), e.g. cs.LG;
+          - contribution: one sentence, in your own words, saying what the paper contributes.
+
+          Page text:
+          {{page}}
+        inputs: {page: $page.content}
+        output:
+          title: string
+          authors: list[string]
+          year: integer
+          primary_category: {type: string, description: "arXiv category code, e.g. cs.LG"}
+          contribution: {type: string, description: one sentence of at most 40 words}
+        check:
+          - function: helpers.py:grounded_in_page
+            inputs: {page: $page.content}
+          - expr: len(split($output.contribution)) <= 40
+            message: the contribution must be one sentence of at most 40 words
+    collect: "{'file': $doc, 'record': $record}"
+
+  - id: scores
+    description: compare with the arXiv API metadata; writes accuracy.md and records.json
+    function: helpers.py:score
+    inputs: {records: $records}
+
+outputs:
+  accuracy: $scores.accuracy
+  papers: $scores.papers
+  mismatches: "[r for r in $scores.per_paper if not (r.title and r.authors_exact and r.year and r.primary_category)]"
+  contributions: "[{'file': r.file, 'contribution': r.record.contribution} for r in $records]"

@@ -1,0 +1,206 @@
+[2503.00549] The Uncertainty of Machine Learning Predictions in Asset Pricing
+Skip to main content
+Search
+Submit
+Donate
+Log in
+Search arXiv
+Press Enter to search ·
+Advanced search
+Economics > Econometrics
+arXiv:2503.00549
+(econ)
+[Submitted on 1 Mar 2025]
+Title:
+The Uncertainty of Machine Learning Predictions in Asset Pricing
+Authors:
+Yuan Liao
+,
+Xinjie Ma
+,
+Andreas Neuhierl
+,
+Linda Schilling
+View a PDF of the paper titled The Uncertainty of Machine Learning Predictions in Asset Pricing, by Yuan Liao and 3 other authors
+View PDF
+HTML (experimental)
+Abstract:
+Machine learning in asset pricing typically predicts expected returns as point estimates, ignoring uncertainty. We develop new methods to construct forecast confidence intervals for expected returns obtained from neural networks. We show that neural network forecasts of expected returns share the same asymptotic distribution as classic nonparametric methods, enabling a closed-form expression for their standard errors. We also propose a computationally feasible bootstrap to obtain the asymptotic distribution. We incorporate these forecast confidence intervals into an uncertainty-averse investment framework. This provides an economic rationale for shrinkage implementations of portfolio selection. Empirically, our methods improve out-of-sample performance.
+Subjects:
+Econometrics (econ.EM)
+; Machine Learning (stat.ML)
+Cite as:
+arXiv:2503.00549
+[econ.EM]
+(or
+arXiv:2503.00549v1
+[econ.EM]
+for this version)
+https://doi.org/10.48550/arXiv.2503.00549
+Focus to learn more
+arXiv-issued DOI via DataCite
+Submission history
+From: Yuan Liao [
+view email
+]
+[v1]
+Sat, 1 Mar 2025 16:32:00 UTC (1,657 KB)
+Full-text links:
+Access Paper:
+View a PDF of the paper titled The Uncertainty of Machine Learning Predictions in Asset Pricing, by Yuan Liao and 3 other authors
+View PDF
+HTML (experimental)
+TeX Source
+view license
+Current browse context:
+econ.EM
+< prev
+|
+next >
+new
+|
+recent
+|
+2025-03
+Change to browse by:
+econ
+stat
+stat.ML
+References & Citations
+SciX
+Google Scholar
+Semantic Scholar
+export BibTeX citation
+Loading...
+BibTeX formatted citation
+×
+loading...
+Data provided by:
+Bookmark
+Bibliographic Tools
+Bibliographic and Citation Tools
+Bibliographic Explorer Toggle
+Bibliographic Explorer
+(
+What is the Explorer?
+)
+Connected Papers Toggle
+Connected Papers
+(
+What is Connected Papers?
+)
+Litmaps Toggle
+Litmaps
+(
+What is Litmaps?
+)
+scite.ai Toggle
+scite Smart Citations
+(
+What are Smart Citations?
+)
+Code, Data, Media
+Code, Data and Media Associated with this Article
+alphaXiv Toggle
+alphaXiv
+(
+What is alphaXiv?
+)
+Links to Code Toggle
+CatalyzeX Code Finder for Papers
+(
+What is CatalyzeX?
+)
+DagsHub Toggle
+DagsHub
+(
+What is DagsHub?
+)
+GotitPub Toggle
+Gotit.pub
+(
+What is GotitPub?
+)
+Huggingface Toggle
+Hugging Face
+(
+What is Huggingface?
+)
+ScienceCast Toggle
+ScienceCast
+(
+What is ScienceCast?
+)
+Demos
+Demos
+Replicate Toggle
+Replicate
+(
+What is Replicate?
+)
+Spaces Toggle
+Hugging Face Spaces
+(
+What is Spaces?
+)
+Spaces Toggle
+TXYZ.AI
+(
+What is TXYZ.AI?
+)
+Related Papers
+Recommenders and Search Tools
+Link to Influence Flower
+Influence Flower
+(
+What are Influence Flowers?
+)
+Core recommender toggle
+CORE Recommender
+(
+What is CORE?
+)
+Author
+Venue
+Institution
+Topic
+About arXivLabs
+arXivLabs: experimental projects with community collaborators
+arXivLabs is a framework that allows collaborators to develop and share new arXiv features directly on our website.
+Both individuals and organizations that work with arXivLabs have embraced and accepted our values of openness, community, excellence, and user data privacy. arXiv is committed to these values and only works with partners that adhere to them.
+Have an idea for a project that will add value for arXiv's community?
+Learn more about arXivLabs
+.
+Which authors of this paper are endorsers?
+|
+Disable MathJax
+(
+What is MathJax?
+)
+We gratefully acknowledge support from our
+major funders
+,
+member institutions
+,
+,
+and all contributors.
+About
+·
+Help
+·
+Contact
+·
+Subscribe
+·
+Copyright
+·
+Privacy
+·
+Accessibility
+·
+Operational Status
+(opens in new tab)
+Major funding support from
+(opens in new tab)
+(opens in new tab)
+(opens in new tab)

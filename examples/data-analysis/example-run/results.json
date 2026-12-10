@@ -1,0 +1,26 @@
+{
+ "n_rows": 344,
+ "n_complete": 333,
+ "body_mass_mean_by_species": {
+  "Adelie": 3700.662251655629,
+  "Chinstrap": 3733.0882352941176,
+  "Gentoo": 5076.016260162602
+ },
+ "flipper_mass_r_all": 0.8712017673060116,
+ "flipper_mass_r_by_species": {
+  "Adelie": 0.46820169421793933,
+  "Chinstrap": 0.6415594129316967,
+  "Gentoo": 0.7026665243575186
+ },
+ "male_minus_female_mass_by_species": {
+  "Adelie": 674.6575342465753,
+  "Chinstrap": 411.76470588235316,
+  "Gentoo": 805.0946862634255
+ },
+ "bill_r_all": -0.23505287035553268,
+ "bill_r_by_species": {
+  "Adelie": 0.3914916918358763,
+  "Chinstrap": 0.6535362081800428,
+  "Gentoo": 0.6433839465253383
+ }
+}

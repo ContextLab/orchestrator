@@ -1,0 +1,94 @@
+name: data-analysis
+description: >
+  An analyst agent answers stated questions about a real CSV by writing and running Python; its
+  numbers are recomputed independently. A writer turns them into a report in which every number
+  must come from the results, and an independent reviewer checks the conclusions.
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: data
+    description: copy penguins.csv into the workspace; load the questions
+    function: helpers.py:stage
+    output: {csv: string, questions: string, preview: string, rows: integer}
+
+  - id: analysis
+    instruction: |
+      Answer the questions below about the data in {{csv}} ({{rows}} rows; first lines below) by
+      writing and running Python with run_python (pandas and matplotlib are installed). Write the
+      answers to results.json and the figure to figure.png, both in the working directory, exactly
+      as the questions specify. Look at your printed results before you answer.
+
+      First lines of {{csv}}:
+      {{preview}}
+
+      {{questions}}
+    inputs: {csv: $data.csv, rows: $data.rows, preview: $data.preview, questions: $data.questions}
+    tools: [run_python, read_file, list_files]
+    max_turns: 20
+    output:
+      method: {type: string, description: how missing values were handled and how each answer was computed}
+      figure_caption: string
+    check:
+      - function: helpers.py:results_are_correct
+
+  - id: results
+    tool: read_file
+    args: {path: results.json}
+
+  - id: report
+    instruction: |
+      Write a short markdown report (about 300-450 words) that answers each question for a general
+      scientific reader, using the computed results. Include the figure as
+      ![{{caption}}](figure.png).
+
+      Rules for numbers: every number you write must be a value from results.json, rounded as you
+      like (correlations to two decimals, grams to whole numbers). Do not compute new numbers such
+      as differences or ratios; describe such comparisons in words. Do not number headings or use
+      numbered lists, and write years and counts of species in words. Return only the report.
+
+      Questions:
+      {{questions}}
+
+      results.json:
+      {{results}}
+
+      How the analysis was done: {{method}}
+    inputs:
+      questions: $data.questions
+      results: $results.content
+      method: $analysis.method
+      caption: $analysis.figure_caption
+    output: string
+    check:
+      - function: helpers.py:numbers_match_results
+      - review:
+          instruction: |
+            You are reviewing a short data-analysis report. Approve it only if:
+            - every question is answered;
+            - every conclusion follows from the numbers in results.json, with nothing overstated
+              (for example, no causal claims, and correlations described with the right sign and
+              strength);
+            - comparisons between groups or between pooled and within-group results are correct.
+
+            Questions:
+            {{questions}}
+
+            results.json:
+            {{results}}
+
+            Report:
+            {{output}}
+          inputs: {questions: $data.questions, results: $results.content}
+    max_attempts: 4
+
+  - id: save
+    tool: write_file
+    args: {path: report.md, content: $report}
+
+outputs:
+  report: $report
+  method: $analysis.method
+  results: $results.content

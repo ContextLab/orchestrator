@@ -1,0 +1,203 @@
+[2503.00280] Relationship between haptotaxis and chemotaxis in cell dynamics
+Skip to main content
+Search
+Submit
+Donate
+Log in
+Search arXiv
+Press Enter to search ·
+Advanced search
+Mathematics > Analysis of PDEs
+arXiv:2503.00280
+(math)
+[Submitted on 1 Mar 2025 (
+v1
+), last revised 27 Aug 2026 (this version, v3)]
+Title:
+Relationship between haptotaxis and chemotaxis in cell dynamics
+Authors:
+Hiroshi Ishii
+,
+Hideki Murakawa
+,
+Yoshitaro Tanaka
+View a PDF of the paper titled Relationship between haptotaxis and chemotaxis in cell dynamics, by Hiroshi Ishii and 2 other authors
+View PDF
+HTML (experimental)
+Abstract:
+Cell sorting mediated by direct cell--cell contact or cellular protrusions can be described by nonlocal cell--cell adhesion models of haptotaxis type, whereas communication through diffusible chemical signals is described by Keller--Segel type chemotaxis systems. We investigate the mathematical relationship between these two descriptions. We first prove that, in the fast signal diffusion limit, subsequences of weak solutions of a Keller--Segel type parabolic--parabolic chemotaxis system with possibly degenerate nonlinear diffusion and density saturation converge to weak solutions of the corresponding parabolic--elliptic system. Eliminating the elliptic chemical fields rewrites the population equation as a nonlocal adhesion model whose interaction kernel is a finite linear combination of Green functions. We then prove, in arbitrary spatial dimensions, that the periodization of the gradient of a prescribed radially symmetric interaction potential can be approximated by finite linear combinations of gradients of Green functions. Combining these results, we prove that suitable weak solutions of the nonlocal adhesion model and a parabolic--parabolic chemotaxis system can be chosen with an arbitrarily small difference over any fixed finite time interval. Numerical simulations compare the nonlocal, parabolic--elliptic, and parabolic--parabolic models and examine how the number of kernel terms and the relaxation time affect their differences.
+Subjects:
+Analysis of PDEs (math.AP)
+Cite as:
+arXiv:2503.00280
+[math.AP]
+(or
+arXiv:2503.00280v3
+[math.AP]
+for this version)
+https://doi.org/10.48550/arXiv.2503.00280
+Focus to learn more
+arXiv-issued DOI via DataCite
+Submission history
+From: Hideki Murakawa [
+view email
+]
+[v1]
+Sat, 1 Mar 2025 01:15:36 UTC (85 KB)
+[v2]
+Tue, 30 Dec 2025 17:00:11 UTC (35 KB)
+[v3]
+Thu, 27 Aug 2026 02:19:18 UTC (184 KB)
+Full-text links:
+Access Paper:
+View a PDF of the paper titled Relationship between haptotaxis and chemotaxis in cell dynamics, by Hiroshi Ishii and 2 other authors
+View PDF
+HTML (experimental)
+TeX Source
+view license
+Current browse context:
+math.AP
+< prev
+|
+next >
+new
+|
+recent
+|
+2025-03
+Change to browse by:
+math
+References & Citations
+SciX
+Google Scholar
+Semantic Scholar
+export BibTeX citation
+Loading...
+BibTeX formatted citation
+×
+loading...
+Data provided by:
+Bookmark
+Bibliographic Tools
+Bibliographic and Citation Tools
+Bibliographic Explorer Toggle
+Bibliographic Explorer
+(
+What is the Explorer?
+)
+Connected Papers Toggle
+Connected Papers
+(
+What is Connected Papers?
+)
+Litmaps Toggle
+Litmaps
+(
+What is Litmaps?
+)
+scite.ai Toggle
+scite Smart Citations
+(
+What are Smart Citations?
+)
+Code, Data, Media
+Code, Data and Media Associated with this Article
+alphaXiv Toggle
+alphaXiv
+(
+What is alphaXiv?
+)
+Links to Code Toggle
+CatalyzeX Code Finder for Papers
+(
+What is CatalyzeX?
+)
+DagsHub Toggle
+DagsHub
+(
+What is DagsHub?
+)
+GotitPub Toggle
+Gotit.pub
+(
+What is GotitPub?
+)
+Huggingface Toggle
+Hugging Face
+(
+What is Huggingface?
+)
+ScienceCast Toggle
+ScienceCast
+(
+What is ScienceCast?
+)
+Demos
+Demos
+Replicate Toggle
+Replicate
+(
+What is Replicate?
+)
+Spaces Toggle
+Hugging Face Spaces
+(
+What is Spaces?
+)
+Spaces Toggle
+TXYZ.AI
+(
+What is TXYZ.AI?
+)
+Related Papers
+Recommenders and Search Tools
+Link to Influence Flower
+Influence Flower
+(
+What are Influence Flowers?
+)
+Core recommender toggle
+CORE Recommender
+(
+What is CORE?
+)
+Author
+Venue
+Institution
+Topic
+About arXivLabs
+arXivLabs: experimental projects with community collaborators
+arXivLabs is a framework that allows collaborators to develop and share new arXiv features directly on our website.
+Both individuals and organizations that work with arXivLabs have embraced and accepted our values of openness, community, excellence, and user data privacy. arXiv is committed to these values and only works with partners that adhere to them.
+Have an idea for a project that will add value for arXiv's community?
+Learn more about arXivLabs
+.
+Which authors of this paper are endorsers?
+|
+Disable MathJax
+(
+What is MathJax?
+)
+We gratefully acknowledge support from our
+major funders
+,
+member institutions
+,
+,
+and all contributors.
+About
+·
+Help
+·
+Contact
+·
+Subscribe
+·
+Copyright
+·
+Privacy
+·
+Accessibility
+·
+Operational Status
+(opens in new tab)

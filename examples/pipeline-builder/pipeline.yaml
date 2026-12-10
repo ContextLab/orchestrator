@@ -1,0 +1,101 @@
+name: pipeline-builder
+description: >
+  Turn a plain-language description into an orchestrator pipeline: an agent writes the YAML from
+  the syntax reference, the validator and an independent reviewer check it, and the pipeline is
+  then run on sample inputs, with problems fed back until it works.
+
+inputs:
+  description:
+    type: string
+    default: >
+      Given a list of product reviews, classify each review's sentiment as positive, negative or
+      neutral, working on several reviews in parallel, and report the share of positive reviews.
+  contract:
+    type: string
+    default: >
+      Input: `reviews`, of type list[string]. Outputs: `labels`, a list with one label (positive,
+      negative or neutral) per review, in input order; and `share_positive`, the number of
+      'positive' labels divided by the number of reviews (a number between 0 and 1, not rounded).
+      Declare `models:` with `default: anthropic:claude-sonnet-5-5` and
+      `fast: anthropic:claude-haiku-5-5`, and use `model: fast` for per-review steps. A pipeline
+      written during a run may not run code, so use only agent, value, for_each, parallel and
+      until steps (no function or tool steps, custom tools, shell or run_python).
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: reference
+    description: the syntax reference, docs/pipelines.md
+    function: helpers.py:read_reference
+    output: string
+
+  - id: samples
+    description: sample reviews with labels known by construction
+    function: helpers.py:load_samples
+    output: {reviews: 'list[string]', labels: 'list[string]'}
+
+  - id: build
+    until: len($assess) == 0
+    max_iterations: 3
+    steps:
+      - id: draft
+        instruction: |
+          Write an orchestrator pipeline (YAML) that does this:
+          {{description}}
+
+          Interface it must have:
+          {{contract}}
+
+          The complete syntax reference follows. Use only what it documents.
+          {{reference}}
+
+          Your previous attempt (null on the first attempt): {{previous_yaml}}
+          Problems found when that attempt was run on sample inputs: {{previous_problems}}
+        inputs:
+          description: $inputs.description
+          contract: $inputs.contract
+          reference: $reference
+          previous_yaml: $previous.draft.yaml
+          previous_problems: $previous.assess
+        output: {yaml: {type: string, description: the complete pipeline YAML}}
+        check:
+          - function: helpers.py:pipeline_problems
+          - review:
+              instruction: |
+                Approve this pipeline only if it does what the description asks, in the way it
+                asks (for example, work on items in parallel if the description says so), and has
+                exactly the interface in the contract. Ignore style.
+
+                Description: {{description}}
+                Contract: {{contract}}
+
+                Pipeline:
+                {{output.yaml}}
+              inputs: {description: $inputs.description, contract: $inputs.contract}
+        max_attempts: 4
+
+      - id: trial
+        description: actually run the generated pipeline on the sample reviews
+        pipeline: $draft.yaml
+        inputs: {reviews: $samples.reviews}
+        on_error: "null"
+
+      - id: assess
+        description: does the trial run's output honour the contract?
+        function: helpers.py:assess_trial
+        inputs: {trial: $trial, reviews: $samples.reviews, error: $errors.trial}
+        output: list[string]
+    collect: "{'yaml': $draft.yaml, 'trial': $trial}"
+
+  - id: score
+    description: compare the trial labels with the constructed labels; saves generated.yaml
+    function: helpers.py:score_trial
+    inputs: {trial: $build.trial, truth: $samples.labels, pipeline_yaml: $build.yaml}
+
+outputs:
+  pipeline: $build.yaml
+  trial_outputs: $build.trial
+  score: $score
