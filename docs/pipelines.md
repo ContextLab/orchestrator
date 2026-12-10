@@ -316,7 +316,9 @@ Models are written `provider:model`.
 | `vllm` | `http://localhost:8000/v1` (`VLLM_BASE_URL`) | `VLLM_API_KEY` (optional) |
 | `hf` | Hugging Face inference router | `HF_TOKEN` |
 
-You can add other OpenAI-compatible servers in `~/.config/orchestrator/providers.yaml`:
+You can add other OpenAI-compatible servers in `~/.config/orchestrator/providers.yaml` (or the file
+named by `ORCHESTRATOR_PROVIDERS`). This file belongs to you, not to a pipeline, so servers that only
+you or your lab can reach go here rather than in a repository:
 
 ```yaml
 gpu-server:

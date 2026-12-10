@@ -87,7 +87,8 @@ orchestrator run fact-check.yaml -i claim="Honey never spoils"
 ## Install
 
 ```bash
-pip install -e .            # Python 3.11+
+pip install -e .              # Python 3.11+
+pip install -e '.[examples]'  # also the data libraries some examples' agents use (pandas, matplotlib)
 export ANTHROPIC_API_KEY=...  # and/or OPENAI_API_KEY, or run a local model in LM Studio
 ```
 
@@ -121,6 +122,7 @@ Each folder under [`examples/`](examples/) contains:
 
 | example | what it shows |
 |-|-|
+| [fact-check](examples/fact-check/) | the example above: every quoted piece of evidence is checked against the fetched page |
 | [verified-report](examples/verified-report/) | research report in which every quote is checked against the fetched source |
 | [review-panel](examples/review-panel/) | parallel reviewers critique a document; the editor's report is reviewed |
 | [quiz-maker](examples/quiz-maker/) | quiz questions kept only if an independent solver gets them right |
@@ -140,8 +142,9 @@ pytest -m "not live and not network"   # fast, deterministic tests
 pytest                                 # also runs live tests against available models
 ```
 
-Live tests skip when their model is unavailable. For example, they use `lmstudio:qwen/qwen4-35b-a3b`
-when LM Studio is serving it, and Anthropic when `ANTHROPIC_API_KEY` is set.
+Live tests skip when their model is unavailable. They use `lmstudio:qwen/qwen4-35b-a3b` when LM Studio
+is serving it, and Anthropic or OpenAI when a key is available, either in `ANTHROPIC_API_KEY` /
+`OPENAI_API_KEY` or, on macOS, in the keychain items `anthropic-api-key` / `openai-api-key`.
 
 The previous implementation is preserved at the git tag `legacy-final`.
 
