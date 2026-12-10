@@ -1,0 +1,122 @@
+name: bug-fixer
+description: >
+  Copy a buggy repository into the workspace, then diagnose and patch it until its test suite
+  passes, without touching the tests. Report the diff, a per-bug explanation and a score against
+  the list of deliberately seeded bugs.
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+tools:
+  run_tests: helpers.py:run_tests
+
+steps:
+  - id: setup
+    description: copy inputs/repo to <workspace>/repo and hash every test file
+    function: helpers.py:setup
+    output: {files: 'list[string]', test_hashes: any}
+
+  - id: baseline
+    tool: run_tests
+    args: {path: repo}
+
+  - id: repair
+    when: $baseline.exit_code != 0          # nothing to do if the suite already passes
+    until: $retest.exit_code == 0
+    max_iterations: 4
+    steps:
+      - id: diagnose
+        instruction: |
+          The Python library in repo/ has failing tests. Find the root cause of every failure.
+          Read the failing tests and the library code; you may run the tests. Do not propose
+          changes to tests: the tests define the intended behaviour.
+          Latest test results: {{report}}
+          What the previous patch attempt changed (null on the first round): {{last_patch}}
+        inputs:
+          report: "=$previous.retest if $previous else $baseline"
+          last_patch: $previous.patch
+        tools: [read_file, list_files, run_tests]
+        output:
+          causes:
+            - file: string
+              function: string
+              failing_tests: list[string]
+              root_cause: {type: string, description: what is wrong in the code and why}
+              fix: {type: string, description: the minimal code change that corrects it}
+        check:
+          - expr: len($output.causes) >= 1
+            message: name at least one root cause
+          - expr: all([not startswith(c.file, 'tests/') and not startswith(c.file, 'repo/tests/') for c in $output.causes])
+            message: the tests are the specification; every cause must be in the library code
+
+      - id: patch
+        instruction: |
+          Fix the library in repo/ according to this diagnosis, with minimal edits made with
+          edit_file. You may NOT modify, add or delete anything under repo/tests/. Run the tests
+          when you are done and report what you changed.
+          Diagnosis: {{diagnosis}}
+        inputs: {diagnosis: $diagnose.causes}
+        tools: [read_file, edit_file, run_tests]
+        output:
+          changes:
+            - file: string
+              function: string
+              summary: string
+        check:
+          - function: helpers.py:tests_untouched
+            inputs: {workspace: $workspace, hashes: $setup.test_hashes}
+
+      - id: retest
+        tool: run_tests
+        args: {path: repo}
+    collect: $diagnose                      # the loop's value: the last round's diagnosis
+
+  - id: verify
+    description: independent, deterministic checks of the result
+    parallel:
+      - id: final
+        tool: run_tests
+        args: {path: repo}
+      - id: untouched
+        function: helpers.py:verify_tests_untouched
+        inputs: {hashes: $setup.test_hashes}
+      - id: hidden
+        function: helpers.py:run_hidden_tests
+      - id: patch_diff
+        function: helpers.py:diff
+        output: string
+
+  - id: explain
+    model: fast
+    instruction: |
+      Write a short explanation of each bug that this diff fixes: one entry per changed function,
+      giving the symptom (which tests failed and how), the root cause and the fix.
+      Diff: {{diff}}
+      Diagnoses made during the repair: {{diagnoses}}
+    inputs:
+      diff: $patch_diff
+      diagnoses: "=[] if $repair is None else $repair.causes"
+    output:
+      - function: string
+        symptom: string
+        root_cause: string
+        fix: string
+    check:
+      - function: helpers.py:explanations_cover_diff
+        inputs: {workspace: $workspace}
+
+  - id: score
+    function: helpers.py:score
+    inputs: {final: $final, hidden: $hidden}
+
+outputs:
+  tests_before: $baseline.summary
+  tests_after: $final.summary
+  all_tests_pass: $final.exit_code == 0
+  tests_unchanged: $untouched.unchanged
+  hidden_tests: $hidden.summary
+  diff: $patch_diff
+  explanations: $explain
+  score: $score

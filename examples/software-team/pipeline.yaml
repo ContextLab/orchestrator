@@ -1,0 +1,155 @@
+name: software-team
+description: >
+  A team of agents writes a Python package from a spec: an architect designs the modules, engineers
+  write them in parallel while a separate agent writes acceptance tests from the spec alone, a fixer
+  repairs failures until pytest passes, and an independent reviewer critiques the result.
+
+inputs:
+  spec_file: {type: string, default: inputs/spec.md, description: path relative to this folder}
+  package: {type: string, default: durationkit}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+tools:
+  run_pytest: helpers.py:run_pytest
+
+steps:
+  - id: spec
+    function: helpers.py:load_spec
+    inputs: {spec_file: $inputs.spec_file}
+    output: string
+
+  - id: design
+    instruction: |
+      You are the architect. Design the Python package `{{package}}` that implements this spec.
+      Split it into a few cohesive modules (including {{package}}/__init__.py, which re-exports
+      the public API, and {{package}}/__main__.py if there is a command line). For each module
+      give its path, its responsibility, its exact public interface (signatures and behaviour,
+      precise enough that an engineer can implement it without seeing the other modules), the
+      modules it imports from, and the path of its unit-test file (tests/test_<name>.py).
+      Also write an acceptance test plan: the behaviours from the spec that must be tested.
+      Spec:
+      {{spec}}
+    inputs: {spec: $spec, package: $inputs.package}
+    output:
+      modules:
+        - path: string
+          responsibility: string
+          public_interface: string
+          depends_on: {type: 'list[string]', description: "file paths (as in 'path') of the design's modules that this one imports"}
+          test_path: string
+      acceptance_plan: list[string]
+    check:
+      - function: helpers.py:design_problems
+        inputs: {package: $inputs.package}
+      - review:
+          instruction: |
+            Approve this package design only if every function, class, method, error case and
+            command-line behaviour in the spec is assigned to exactly one module, and the module
+            interfaces are consistent with each other. Spec: {{spec}}
+            Design: {{output}}
+          inputs: {spec: $spec}
+
+  - id: build
+    parallel:
+      - id: modules
+        for_each: $design.modules
+        as: module
+        max_parallel: 3
+        steps:
+          - id: engineer
+            instruction: |
+              You are an engineer on a team building the package `{{package}}`. Write ONLY your
+              module, {{module.path}}, and its unit tests, {{module.test_path}} (pytest, no mocks,
+              importing from `{{package}}` modules). Other engineers are writing the other modules
+              at the same time, so code against their interfaces as designed, not against files
+              you see. Your module: {{module}}
+              Whole design: {{design}}
+              Spec: {{spec}}
+            inputs: {module: $module, design: $design.modules, spec: $spec, package: $inputs.package}
+            tools: [write_file, read_file]
+            output: {notes: string}
+            check:
+              - function: helpers.py:module_written
+                inputs: {workspace: $workspace, module: $module}
+      - id: acceptance
+        instruction: |
+          You are a QA engineer. Without seeing any implementation, write pytest acceptance tests
+          for the package `{{package}}` from the spec alone, in tests/acceptance/test_acceptance.py.
+          The architect's test plan (derived from the spec only) lists behaviours to cover: {{plan}}
+          Cover every public behaviour and error case in the spec, including the command line (run
+          it with subprocess and sys.executable, from the current directory). No mocks. At least
+          20 test functions; prefer many small tests over a few large ones.
+          Spec:
+          {{spec}}
+        inputs: {spec: $spec, package: $inputs.package, plan: $design.acceptance_plan}
+        tools: [write_file]
+        output: {test_count: integer}
+        check:
+          - function: helpers.py:acceptance_written
+            inputs: {workspace: $workspace, package: $inputs.package}
+
+  - id: frozen
+    description: hash the acceptance tests; nobody may change them from here on
+    function: helpers.py:freeze_acceptance
+    output: any
+
+  - id: integrate
+    until: $tests.exit_code == 0
+    max_iterations: 5
+    steps:
+      - id: fix
+        when: $previous is not None           # the first round only runs the tests
+        instruction: |
+          You are the integration engineer for the package `{{package}}`. The test suite fails.
+          Find and fix the causes: mismatched interfaces between modules, bugs, missing exports.
+          The spec is the authority. Fix package code; edit a unit test only if it contradicts
+          the spec. The acceptance tests in tests/acceptance/ are frozen: never edit them.
+          Run the tests with run_pytest before you answer.
+          Test results: {{results}}
+          Spec: {{spec}}
+        inputs: {results: $previous.tests.output, spec: $spec, package: $inputs.package}
+        tools: [list_files, read_file, edit_file, write_file, run_pytest]
+        max_turns: 40
+        output: {changes: 'list[string]'}
+        check:
+          - function: helpers.py:acceptance_unchanged
+            inputs: {workspace: $workspace, hashes: $frozen}
+      - id: tests
+        tool: run_pytest
+        args: {path: tests}
+    collect: "{'summary': $tests.summary, 'rounds': $iteration + 1}"
+
+  - id: review
+    model: reviewer
+    instruction: |
+      You are an independent senior reviewer who did not write this code. Read the package
+      `{{package}}` in the workspace (start with list_files) and critique it against the spec:
+      correctness against each spec rule, edge cases the tests miss, API design, and code
+      quality. Be concrete: name files and functions. Every test currently passes: {{summary}}
+      Spec:
+      {{spec}}
+    inputs: {spec: $spec, package: $inputs.package, summary: $integrate.summary}
+    tools: [list_files, read_file]
+    output:
+      verdict: enum[meets_spec, minor_issues, major_issues]
+      strengths: list[string]
+      issues:
+        - severity: enum[minor, major]
+          file: string
+          description: string
+
+  - id: final
+    description: re-run all tests and the acceptance tests alone; fail unless all pass, unedited
+    function: helpers.py:final_check
+    inputs: {hashes: $frozen}
+
+outputs:
+  files: $final.files
+  all_tests: $final.all_tests
+  acceptance_tests: $final.acceptance_tests
+  integration_rounds: $integrate.rounds
+  review: $review

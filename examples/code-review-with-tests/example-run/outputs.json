@@ -1,0 +1,59 @@
+{
+  "report": {
+    "path": "report.md",
+    "confirmed": 4,
+    "rejected": 0
+  },
+  "confirmed": [
+    {
+      "function": "parse_duration",
+      "title": "Hours are converted at 360 seconds instead of 3600",
+      "test": "findings/test_finding_0.py"
+    },
+    {
+      "function": "chunk",
+      "title": "Trailing shorter chunk is dropped",
+      "test": "findings/test_finding_1.py"
+    },
+    {
+      "function": "is_leap_year",
+      "title": "Century years divisible by 400 are reported as non-leap",
+      "test": "findings/test_finding_2.py"
+    },
+    {
+      "function": "merge_intervals",
+      "title": "Unsorted input is not sorted before merging",
+      "test": "findings/test_finding_3.py"
+    }
+  ],
+  "rejected": [],
+  "score": {
+    "seeded_bugs_found": "4/4",
+    "per_bug": [
+      {
+        "id": "S1",
+        "function": "parse_duration",
+        "found": true
+      },
+      {
+        "id": "S2",
+        "function": "chunk",
+        "found": true
+      },
+      {
+        "id": "S3",
+        "function": "is_leap_year",
+        "found": true
+      },
+      {
+        "id": "S4",
+        "function": "merge_intervals",
+        "found": true
+      }
+    ],
+    "confirmed_findings": 4,
+    "confirmed_explained_by_seeded_bugs": 4,
+    "confirmed_not_explained": [],
+    "rejected_on_seeded_functions": []
+  }
+}

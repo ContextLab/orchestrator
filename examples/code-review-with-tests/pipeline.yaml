@@ -1,0 +1,72 @@
+name: code-review-with-tests
+description: >
+  Review a Python module in parallel, one reviewer per function, then keep only the findings that a
+  freshly written, failing pytest test proves. Score the confirmed findings against seeded bugs.
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: regions
+    description: copy target.py into the workspace and split it into one region per function
+    function: helpers.py:setup
+    output:
+      - function: string
+        start_line: integer
+        end_line: integer
+        source: string
+
+  - id: reviews
+    for_each: $regions
+    as: region
+    max_parallel: 4
+    steps:
+      - id: review
+        model: fast
+        instruction: |
+          Review this function from target.py for bugs: behaviour that contradicts its docstring or
+          that any careful user would consider wrong. Report only concrete bugs you can trigger
+          with a specific input; style, performance and missing type checks are not bugs. An empty
+          list is a good answer when the function is correct.
+          {{region.source}}
+        inputs: {region: $region}
+        output:
+          - function: {type: string, description: the function's name}
+            title: string
+            description: string
+            trigger: {type: string, description: a concrete call that shows the bug}
+            expected: {type: string, description: what the docstring says that call should return or raise}
+        check:
+          - expr: all([f.function == $region.function for f in $output])
+            message: report findings only for the function under review, using its exact name
+
+  - id: findings
+    value: flatten($reviews)
+
+  - id: verified
+    for_each: $findings
+    as: finding
+    max_parallel: 3
+    steps:
+      - id: check_finding
+        pipeline: verify_finding.yaml
+        inputs:
+          finding: $finding
+          index: $index
+          functions: "=[r.function for r in $regions]"
+
+  - id: report
+    function: helpers.py:write_report
+    inputs: {verified: $verified}
+
+  - id: score
+    function: helpers.py:score
+    inputs: {verified: $verified}
+
+outputs:
+  report: $report
+  confirmed: "[{'function': v.finding.function, 'title': v.finding.title, 'test': v.test_path} for v in $verified if v.verdict.status == 'confirmed']"
+  rejected: "[{'function': v.finding.function, 'title': v.finding.title, 'reason': v.verdict.reason} for v in $verified if v.verdict.status == 'rejected']"
+  score: $score

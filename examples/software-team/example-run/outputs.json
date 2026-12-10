@@ -1,0 +1,67 @@
+{
+  "files": [
+    "durationkit/__init__.py",
+    "durationkit/__main__.py",
+    "durationkit/cli.py",
+    "durationkit/duration.py",
+    "durationkit/errors.py",
+    "durationkit/formatting.py",
+    "durationkit/normalize.py",
+    "durationkit/parser.py",
+    "tests/acceptance/test_acceptance.py",
+    "tests/test_cli.py",
+    "tests/test_duration.py",
+    "tests/test_errors.py",
+    "tests/test_formatting.py",
+    "tests/test_init.py",
+    "tests/test_main.py",
+    "tests/test_normalize.py",
+    "tests/test_parser.py"
+  ],
+  "all_tests": "396 passed in 0.95s",
+  "acceptance_tests": "184 passed in 0.58s",
+  "integration_rounds": 2,
+  "review": {
+    "verdict": "major_issues",
+    "strengths": [
+      "The parser is a single anchored regex used with fullmatch, which is strict about the spec grammar. It is case-sensitive, uses ASCII-only [0-9], and allows no signs or whitespace, so the trailing-newline case is rejected. Extra checks reject bare `P` and `P1DT`.",
+      "`parse_duration` converts ValueError and OverflowError from oversized digit strings into DurationError, and it includes the offending text in the message.",
+      "`Duration` is a frozen dataclass. It rejects negative and non-finite values, and `__add__` returns NotImplemented for non-Duration operands. `total_seconds` correctly rejects years and months.",
+      "`format_number` avoids exponent notation by going through Decimal(repr(x)). It strips trailing zeros and always uses '.', so `parse_duration(format_duration(d)) == d` holds for float seconds.",
+      "The code is split cleanly into modules. `formatting` is duck-typed to avoid an import cycle. `cli.main` returns exit codes instead of calling sys.exit, which makes it easy to test. Errors are reported as `error: ...` with exit code 2.",
+      "The CLI validates the argument count and the command name before parsing, and it prints the `seconds` output as `5400` or `1.5` as specified."
+    ],
+    "issues": [
+      {
+        "severity": "major",
+        "file": "durationkit/normalize.py",
+        "description": "`normalize` carries minutes with float arithmetic (`seconds -= 60 * carry_minutes`). This introduces binary rounding noise into the fractional seconds that the spec says to keep. For example, `PT125.3S` gives 125.3-120 = 5.299999999999997, so the CLI prints `PT2M5.299999999999997S`. `PT90.1S` similarly gives `PT1M30.099999999999994S`. The spec examples only pass because 5.5 is exactly representable. A fix would use `math.fmod`/`divmod` with Decimal, or carry on the decimal text. Tests with non-dyadic fractions are missing."
+      },
+      {
+        "severity": "minor",
+        "file": "durationkit/duration.py",
+        "description": "`total_seconds` computes `weeks*604800 + ... + self.seconds`. With a huge integer field (for example a 400-digit `W` value, which the parser accepts), the int-plus-float addition raises OverflowError, not DurationError. The CLI `seconds` command only catches DurationError, so it crashes with a traceback instead of printing `error:` and exiting 2. `parse_duration` guards against OverflowError and `total_seconds` does not."
+      },
+      {
+        "severity": "minor",
+        "file": "durationkit/duration.py",
+        "description": "`__post_init__` does not validate field types. `Duration(years=1.5)` is accepted, and `format_duration` then emits `P1.5Y`, which the parser rejects and so breaks the round-trip guarantee. `Duration(years='a')` raises a bare TypeError, not DurationError. bool values are also accepted. The spec says the integer fields are integers and that invalid values raise DurationError."
+      },
+      {
+        "severity": "minor",
+        "file": "durationkit/parser.py",
+        "description": "The error message embeds the raw input as `'{text}'`, and `cli._error` writes it unchanged. Input containing a newline, such as `'P1D\\n'`, produces a multi-line stderr message, which violates the 'one-line message' requirement. Using `{text!r}` or escaping would fix this. Non-str input is also reported as DurationError, not TypeError, which is debatable."
+      },
+      {
+        "severity": "minor",
+        "file": "durationkit/normalize.py",
+        "description": "For very large seconds values (beyond about 2^53), `int(seconds // 60)` and the subtraction lose precision. The `if seconds < 0: seconds = 0.0` guard silently drops the remainder, so the result can differ from the input by a large amount without any error. The behavior is undocumented and untested."
+      },
+      {
+        "severity": "minor",
+        "file": "durationkit/cli.py",
+        "description": "Output is written with sys.stdout/stderr.write. Arguments with undecodable or non-encodable characters, such as surrogate escapes, can raise UnicodeEncodeError when the error message is echoed, which gives a traceback instead of exit code 2. `main` also has no catch-all for unexpected exceptions, as the OverflowError case above shows. The `seconds` branch duplicates number-formatting logic that `format_number` already handles."
+      }
+    ]
+  }
+}

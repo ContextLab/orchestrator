@@ -1,0 +1,62 @@
+{
+  "tests_before": "8 failed, 9 passed in 0.03s",
+  "tests_after": "17 passed in 0.01s",
+  "all_tests_pass": true,
+  "tests_unchanged": true,
+  "hidden_tests": "10 passed in 0.01s",
+  "diff": "--- a/statkit/core.py\n+++ b/statkit/core.py\n@@ -33,7 +33,7 @@\n     mid = n // 2\n     if n % 2 == 1:\n         return values[mid]\n-    return values[mid]\n+    return (values[mid - 1] + values[mid]) / 2\n \n \n def variance(xs: Sequence[float], sample: bool = True) -> float:\n@@ -41,7 +41,7 @@\n     values = _require_data(xs, minimum=2 if sample else 1)\n     m = mean(values)\n     squares = sum((v - m) ** 2 for v in values)\n-    denom = len(values) if sample else len(values) - 1\n+    denom = len(values) - 1 if sample else len(values)\n     return squares / denom\n \n \n@@ -60,7 +60,7 @@\n         raise ValueError(f\"p must be between 0 and 100, got {p}\")\n     values = sorted(_require_data(xs))\n     n = len(values)\n-    rank = p / 100 * n\n+    rank = p / 100 * (n - 1)\n     lower = min(int(math.floor(rank)), n - 1)\n     upper = min(lower + 1, n - 1)\n     fraction = rank - lower\n@@ -79,7 +79,7 @@\n     values = _require_data(xs, minimum=window)\n     total = sum(values[:window])\n     out = [total / window]\n-    for i in range(window, len(values) - 1):\n+    for i in range(window, len(values)):\n         total += values[i] - values[i - window]\n         out.append(total / window)\n     return out\n",
+  "explanations": [
+    {
+      "function": "median",
+      "symptom": "tests/test_core.py::test_median_even and tests/test_core.py::test_describe fail. For an even-length input such as [4,1,3,2], median returns 3.0 instead of 2.5. describe() calls median(), so it fails too.",
+      "root_cause": "For an even number of values the even branch returns values[mid], the upper middle element, instead of the mean of the two middle values.",
+      "fix": "In the even branch, return (values[mid - 1] + values[mid]) / 2."
+    },
+    {
+      "function": "variance",
+      "symptom": "tests/test_core.py::test_variance_sample, tests/test_core.py::test_variance_population and tests/test_core.py::test_stdev_population fail. Sample variance divides by n and population variance divides by n-1, the reverse of the documented behaviour. stdev, which is the square root of variance, is wrong as well.",
+      "root_cause": "The denominator conditional is inverted: denom = len(values) if sample else len(values) - 1.",
+      "fix": "Change the denominator to denom = len(values) - 1 if sample else len(values)."
+    },
+    {
+      "function": "percentile",
+      "symptom": "tests/test_core.py::test_percentile_interpolates, tests/test_core.py::test_iqr and tests/test_core.py::test_describe fail. The 25th percentile of [10,20,30,40] comes out as 20 instead of 17.5, and the IQR of [1..5] is 2.5 instead of 2.0. The q1 and q3 values reported by describe() are also wrong (test_describe first fails on its median assertion).",
+      "root_cause": "The rank is computed as p / 100 * n, but the linear interpolation method (as in the docstring and numpy) requires p / 100 * (n - 1).",
+      "fix": "Change the rank computation to rank = p / 100 * (n - 1)."
+    },
+    {
+      "function": "moving_average",
+      "symptom": "tests/test_core.py::test_moving_average fails. The function returns one result fewer than expected, 3 instead of len(xs) - window + 1 = 4 in the test case.",
+      "root_cause": "The loop runs over range(window, len(values) - 1), which stops one element early and drops the final window.",
+      "fix": "Change the loop to for i in range(window, len(values)):."
+    }
+  ],
+  "score": {
+    "seeded_functions_changed": "4/4",
+    "bugs": [
+      {
+        "id": "B1",
+        "function": "median",
+        "changed": true
+      },
+      {
+        "id": "B2",
+        "function": "variance",
+        "changed": true
+      },
+      {
+        "id": "B3",
+        "function": "percentile",
+        "changed": true
+      },
+      {
+        "id": "B4",
+        "function": "moving_average",
+        "changed": true
+      }
+    ],
+    "other_functions_changed": [],
+    "visible_tests": "17 passed in 0.01s",
+    "hidden_tests": "10 passed in 0.01s"
+  }
+}

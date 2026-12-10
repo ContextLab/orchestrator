@@ -1,0 +1,64 @@
+name: verify-finding
+description: >
+  Turn one suspected bug into a pytest test that should fail if the bug is real, run it against the
+  unmodified code, and let code (not a model) decide whether the finding is confirmed.
+
+inputs:
+  finding: {function: string, title: string, description: string, trigger: string, expected: string}
+  index: integer
+  functions: list[string]
+
+tools:
+  run_single_test: helpers.py:run_single_test
+
+steps:
+  - id: test
+    instruction: |
+      A reviewer suspects this bug in target.py (in the workspace): {{finding}}
+      Write ONE pytest test that calls the real function on the triggering input and asserts the
+      CORRECT behaviour promised by its docstring, so that the test FAILS if and only if the bug is
+      real. Import with `from target import ...`. No mocks, monkeypatching, skips or forced
+      failures. Read target.py first. Do not run the test.
+      Then predict the exception type that pytest will record if the bug is real: usually
+      AssertionError (a wrong value), or e.g. IndexError if the bug makes the code crash.
+    inputs: {finding: $inputs.finding}
+    tools: [read_file]
+    output:
+      test_name: {type: string, description: "name of the test function (it must start with test_)"}
+      code: {type: string, description: the complete contents of a pytest file}
+      expected_exception: {type: string, description: "exception class name, e.g. AssertionError"}
+    check:
+      - function: helpers.py:test_code_problems
+        inputs: {finding: $inputs.finding, functions: $inputs.functions}
+      - review:
+          instruction: |
+            Check this pytest test against the docstring of the function it tests (read
+            target.py). Work out by hand what the docstring promises for each call in the test.
+            Approve only if every expected value in every assertion is exactly what the docstring
+            promises. Do not judge whether the code has the bug; only whether the expectations
+            are right. Test: {{output}}
+          tools: [read_file]
+
+  - id: save
+    tool: write_file
+    args:
+      path: "='findings/test_finding_' + str($inputs.index) + '.py'"
+      content: $test.code
+
+  - id: result
+    tool: run_single_test
+    args:
+      path: $save.path
+      test_name: $test.test_name
+
+  - id: verdict
+    function: helpers.py:judge
+    inputs: {finding: $inputs.finding, test: $test, result: $result}
+    output: {status: 'enum[confirmed, rejected]', reason: string}
+
+outputs:
+  finding: $inputs.finding
+  test: $test
+  test_path: $save.path
+  result: $result
+  verdict: $verdict
