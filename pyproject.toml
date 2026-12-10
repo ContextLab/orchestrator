@@ -34,6 +34,9 @@ orchestrator = "orchestrator.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/orchestrator"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"docs/pipelines.md" = "orchestrator/reference.md"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

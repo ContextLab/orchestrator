@@ -1,0 +1,135 @@
+name: draft
+description: >
+  Turn an outline (numbered steps or bullet points) into a valid orchestrator pipeline. Code splits
+  the outline into items; an agent plans a step for every item; another writes the YAML from the
+  plan and the syntax reference; the validator and an independent reviewer check it against the
+  outline. Gaps in the outline come back as stated assumptions, not silent guesses.
+
+inputs:
+  outline:
+    type: string
+    description: what the pipeline should do, as numbered steps or bullet points
+  name:
+    type: string
+    default: ""
+    description: name for the pipeline (empty = choose one)
+  model:
+    type: string
+    default: anthropic:claude-sonnet-5-5
+    description: the default model the new pipeline's agent steps should use
+  notes:
+    type: string
+    default: ""
+    description: anything else the author should know (available tools, constraints, examples)
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: items
+    description: the outline's items, numbered by code so every one can be accounted for
+    function: orchestrator.drafting:outline_items
+    inputs: {outline: $inputs.outline}
+    output: [{id: string, text: string}]
+
+  - id: reference
+    function: orchestrator.drafting:syntax_reference
+    output: string
+
+  - id: plan
+    system: You design orchestrator pipelines. You are precise about data flow and types.
+    instruction: |
+      Plan an orchestrator pipeline that carries out this outline. Its items, numbered:
+      {{items}}
+
+      Extra notes from the user (may be empty): {{notes}}
+
+      Plan:
+      - inputs: what the person running the pipeline must supply. Each has a name, a type in the
+        pipeline type syntax (for example string, integer, list[string]) and a description.
+      - outputs: what the pipeline returns, each with a name and what it is.
+      - steps, in order. Every outline item must be covered by at least one step (list the item ids
+        in `covers`). Choose each step's kind:
+        * instruction: an agent does it (reading, writing, judging, deciding)
+        * tool: one built-in tool call with fixed arguments and no judgement (fetch a URL, run a
+          command, read or write a file)
+        * value: a computation on earlier results (counting, filtering, arithmetic)
+        * for_each / until / parallel: when the outline says "for each", "repeat until", "at the
+          same time", and so on. Steps inside one of these name it as their `parent`.
+        * pipeline: run another pipeline file the notes mention
+        Do not plan `function` steps; the user has not written Python helpers.
+      - For each step, `produces` is the type of its result in the type syntax, and `checks` lists
+        how its result can be verified (code-checkable properties first, a reviewer for the rest).
+      - assumptions: everything you had to decide that the outline does not say (sources, formats,
+        limits, how many, which tools, what counts as done). Be specific; the user will read these.
+
+      Use the syntax reference below for what is possible.
+      {{reference}}
+    inputs: {items: $items, notes: $inputs.notes, reference: $reference}
+    output:
+      name: {type: string, description: short kebab-case pipeline name}
+      inputs: [{name: string, type: string, description: string}]
+      outputs: [{name: string, description: string}]
+      steps:
+        - id: {type: string, description: a short snake_case step id}
+          parent: {type: 'string?', description: id of the for_each/until/parallel step it is inside}
+          kind: enum[instruction, tool, value, for_each, until, parallel, pipeline]
+          does: string
+          produces: string
+          covers: list[string]
+          checks: list[string]
+      assumptions: list[string]
+    check:
+      - function: orchestrator.drafting:plan_covers_outline
+        inputs: {items: $items}
+
+  - id: write
+    system: You write orchestrator pipelines in YAML. You follow the syntax reference exactly.
+    instruction: |
+      Write the orchestrator pipeline for this plan, in YAML.
+      Plan: {{plan}}
+      Pipeline name: {{name}} (if empty, use the plan's name)
+      Default model for its agent steps: {{model}} (declare it under models: as default)
+
+      Rules:
+      - Use exactly the plan's step ids, inputs and outputs, in the plan's order and nesting.
+      - Give every agent step an `output` type that later steps and outputs actually need; prefer
+        objects with named fields over free text when later steps use parts of the result.
+      - Turn the plan's code-checkable checks into `check: - expr:` entries, and its judgement
+        checks into `review` checks.
+      - Only the step's own `inputs` may appear in double-brace placeholders.
+      - Quote YAML values that contain ': ' or start with '{' or '[', and quote types such as
+        'list[string]' inside flow mappings.
+      - Start the file with a comment block listing the plan's assumptions, so a reader sees them.
+
+      The syntax reference:
+      {{reference}}
+    inputs:
+      plan: $plan
+      name: $inputs.name
+      model: $inputs.model
+      reference: $reference
+    output:
+      yaml: {type: string, description: the complete pipeline file}
+    check:
+      - function: orchestrator.drafting:yaml_problems
+      - function: orchestrator.drafting:yaml_matches_plan
+        inputs: {plan: $plan}
+      - review:
+          instruction: |
+            Review a drafted pipeline against the outline it was written from. Approve only if:
+            - every outline item is carried out by the pipeline, in a sensible order;
+            - data flows correctly: each step receives what it needs from earlier steps;
+            - loops have a sensible stopping condition and parallel work is really independent;
+            - nothing is invented beyond the outline except what the header lists as assumptions.
+            Ignore style. Outline items: {{items}}
+            Pipeline:
+            {{output.yaml}}
+          inputs: {items: $items}
+    max_attempts: 4
+
+outputs:
+  yaml: $write.yaml
+  plan: $plan
+  assumptions: $plan.assumptions

@@ -168,6 +168,12 @@ class StepBase(_Base):
             raise ValueError(f"step id '{v}' is reserved")
         return v
 
+    @field_validator("on_error", mode="before")
+    @classmethod
+    def _on_error(cls, v: Any) -> Any:
+        # `on_error: null` unquoted is YAML's null; it can only mean the "null" policy
+        return "null" if v is None else v
+
     @field_validator("when", mode="before")
     @classmethod
     def _when(cls, v: Any) -> Expression | None:

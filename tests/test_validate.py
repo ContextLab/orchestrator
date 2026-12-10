@@ -216,3 +216,14 @@ steps:
     inputs: {x: 1}
 """)
     assert any("is not an input name or field path" in p for p in found)
+
+
+def test_on_error_null_may_be_written_unquoted():
+    from orchestrator import load_yaml_text, parse_pipeline
+
+    p = parse_pipeline(load_yaml_text("""
+name: t
+steps:
+  - {id: a, value: "1 // 0", on_error: null}
+"""))
+    assert p.steps[0].on_error == "null"

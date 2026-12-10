@@ -4,6 +4,7 @@
 orchestrator run PIPELINE [options]     run a pipeline and print its outputs as JSON
 orchestrator validate PIPELINE...       check pipelines without running them
 orchestrator show PIPELINE              print a pipeline's steps and their types
+orchestrator draft OUTLINE [options]    turn numbered steps or bullets into a pipeline
 ```
 
 ## run
@@ -45,3 +46,27 @@ steps:
     theme: agent → string
     best: agent → integer
 ```
+
+## draft
+
+`orchestrator draft outline.md -o pipeline.yaml` turns an outline (numbered steps or bullet points)
+into a pipeline. It runs a built-in pipeline:
+
+1. Code splits the outline into numbered items (`2.1` for a sub-bullet of item 2).
+2. An agent plans a step for every item. A code check rejects any plan that leaves an item uncovered.
+3. Another agent writes the YAML from the plan and the syntax reference. The validator, a check that
+   every planned step, input and output is present, and an independent reviewer must all accept it.
+
+Anything the outline leaves open (sources, limits, formats) is decided by the planner and listed as
+an assumption, both on stderr and as a comment block at the top of the file. Read them before running
+the new pipeline.
+
+```bash
+orchestrator draft outline.md -o profiles.yaml --notes "use web_search; at most 10 companies"
+orchestrator validate profiles.yaml && orchestrator run profiles.yaml -i 'companies=[Stripe, Patagonia]'
+```
+
+- `--name`: name for the new pipeline.
+- `--model`: the default model for the new pipeline's agent steps.
+- `--notes`: anything else the author should know, such as tools, constraints or pipeline files to reuse.
+- `-m`: the model used for drafting itself, as with `run`.

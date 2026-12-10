@@ -95,7 +95,7 @@ def hf_model() -> str:
         if not key:
             pytest.skip("no Hugging Face token")
         os.environ["HF_TOKEN"] = key
-    model = os.environ.get("ORCHESTRATOR_TEST_HF_MODEL", "Qwen/Qwen3-Coder-30B-A3B-Instruct")
+    model = os.environ.get("ORCHESTRATOR_TEST_HF_MODEL", "Qwen/Qwen3-235B-A22B-Instruct-2507")
     headers = {"Authorization": f"Bearer {os.environ['HF_TOKEN']}", **provider_configs()["hf"].headers}
     try:
         resp = httpx.post("https://router.huggingface.co/v1/chat/completions", timeout=60, headers=headers,

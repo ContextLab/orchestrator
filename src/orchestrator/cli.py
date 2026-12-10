@@ -1,4 +1,4 @@
-"""Command line: ``orchestrator run``, ``orchestrator validate``, ``orchestrator show``."""
+"""Command line: ``orchestrator run``, ``validate``, ``show`` and ``draft``."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from .drafting import DRAFT_PIPELINE
 from .runtime import RunFailed, run
 from .spec import (
     AgentStep,
@@ -118,6 +119,18 @@ def main(argv: list[str] | None = None) -> int:
     p_show = sub.add_parser("show", help="print a pipeline's structure and step types")
     p_show.add_argument("pipeline")
 
+    p_draft = sub.add_parser("draft", help="turn an outline (numbered steps or bullets) into a pipeline")
+    p_draft.add_argument("outline", help="file with the outline, or - to read it from stdin")
+    p_draft.add_argument("-o", "--output", help="where to write the pipeline (default: print it)")
+    p_draft.add_argument("--name", default="", help="name for the new pipeline")
+    p_draft.add_argument("--model", default=None,
+                         help="default model for the new pipeline's agent steps")
+    p_draft.add_argument("--notes", default="", help="extra guidance: tools, constraints, examples")
+    p_draft.add_argument("-m", "--use-model", action="append", default=[], dest="draft_models",
+                         help="model for drafting itself: provider:model, or alias=provider:model")
+    p_draft.add_argument("--runs-dir", default="runs", help="where run records go (default: runs/)")
+    p_draft.add_argument("--quiet", action="store_true", help="no progress output")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
@@ -147,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
                 for name, expr in pipeline.outputs.items():
                     print(f"  {name} = {expr.source}")
             return 0
+        if args.command == "draft":
+            return _draft(args)
         result = run(
             args.pipeline, _inputs(args), models=_models(args.model), runs_dir=args.runs_dir,
             workspace=args.workspace, resume=args.resume, echo=None if args.quiet else sys.stderr,
@@ -159,6 +174,27 @@ def main(argv: list[str] | None = None) -> int:
     except RunFailed as exc:
         print(f"run failed: {exc}", file=sys.stderr)
         return 1
+
+
+def _draft(args: argparse.Namespace) -> int:
+    outline = sys.stdin.read() if args.outline == "-" else Path(args.outline).read_text()
+    inputs = {"outline": outline, "name": args.name, "notes": args.notes}
+    if args.model:
+        inputs["model"] = args.model
+    result = run(DRAFT_PIPELINE, inputs, models=_models(args.draft_models), runs_dir=args.runs_dir,
+                 echo=None if args.quiet else sys.stderr)
+    text = result.outputs["yaml"]
+    if args.output:
+        Path(args.output).write_text(text if text.endswith("\n") else text + "\n")
+        print(f"wrote {args.output}", file=sys.stderr)
+    else:
+        print(text)
+    assumptions = result.outputs["assumptions"]
+    if assumptions:
+        print("\nassumptions (things the outline did not say):", file=sys.stderr)
+        for item in assumptions:
+            print(f"  - {item}", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

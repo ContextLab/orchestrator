@@ -61,7 +61,7 @@ def test_agent_must_use_a_tool_to_answer(provider, request, write_pipeline):
         steps:
           - id: plant
             tool: write_file
-            args: {path: "vault/code.txt", content: "The access code is 48213-K."}
+            args: {path: "vault/code.txt", content: "The access code is on the next line.\\n48213-K\\n"}
           - id: find
             instruction: >
               A file somewhere in the workspace contains an access code. Find it and report it

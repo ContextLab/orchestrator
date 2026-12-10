@@ -129,23 +129,24 @@ def parse_answer(text: str, output: Type) -> tuple[Any, list[str]]:
 
 
 # ------------------------------------------------------------------- tool calling
-async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any) -> ToolResult:
-    if call.error:
-        return ToolResult(call, call.error, True)
-    spec = specs.get(call.name)
-    if spec is None:
-        return ToolResult(call, f"unknown tool '{call.name}'", True)
+async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any, path: str) -> ToolResult:
     started = time.time()
-    try:
-        result = await spec.fn(env.tool_context, **call.arguments)
-        content, is_error = json.dumps(result, ensure_ascii=False, default=str), False
-    except ToolError as exc:
-        content, is_error = str(exc), True
-    except TypeError as exc:
-        content, is_error = f"bad arguments: {exc}", True
-    except Exception as exc:  # a failing tool is reported to the model, not raised
-        content, is_error = f"{type(exc).__name__}: {exc}", True
-    env.log.event("tool_call", tool=call.name, arguments=call.arguments, is_error=is_error,
+    spec = specs.get(call.name)
+    if call.error:
+        content, is_error = call.error, True
+    elif spec is None:
+        content, is_error = f"unknown tool '{call.name}' (available: {', '.join(specs) or 'none'})", True
+    else:
+        try:
+            result = await spec.fn(env.tool_context, **call.arguments)
+            content, is_error = json.dumps(result, ensure_ascii=False, default=str), False
+        except ToolError as exc:
+            content, is_error = str(exc), True
+        except TypeError as exc:
+            content, is_error = f"bad arguments: {exc}", True
+        except Exception as exc:  # a failing tool is reported to the model, not raised
+            content, is_error = f"{type(exc).__name__}: {exc}", True
+    env.log.event("tool_call", path=path, tool=call.name, arguments=call.arguments, is_error=is_error,
                   seconds=round(time.time() - started, 2), result=content[:4000])
     return ToolResult(call, content, is_error)
 
@@ -195,7 +196,7 @@ class Conversation:
             if not resp.tool_calls:
                 break
             self.tool_calls += len(resp.tool_calls)
-            results = await asyncio.gather(*[_call_tool(self.env, self.specs, c)
+            results = await asyncio.gather(*[_call_tool(self.env, self.specs, c, self.path)
                                              for c in resp.tool_calls])
             self.session.add_tool_results(list(results))
         assert resp is not None

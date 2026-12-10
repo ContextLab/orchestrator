@@ -117,3 +117,34 @@ def test_shell_and_run_python_use_the_same_python(ctx):
     assert shell["stdout"].strip() == code["stdout"].strip() == sys.prefix
     pytest_version = asyncio.run(BUILTIN_TOOLS["shell"].fn(ctx, command="python -m pytest --version"))
     assert pytest_version["exit_code"] == 0, pytest_version
+
+
+def test_agent_tool_calls_are_logged_with_the_step_path_even_when_refused(tmp_path):
+    """Every tool call an agent makes, including one to a tool the step does not have, is in the
+    run record with the step's path, so parallel steps' calls can be told apart."""
+    import asyncio
+    import json
+
+    from orchestrator.agent import AgentEnv, _call_tool
+    from orchestrator.providers import ToolCall
+    from orchestrator.runlog import RunLog
+    from orchestrator.tools import BUILTIN_TOOLS, ToolContext
+
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "a.txt").write_text("hello")
+    log = RunLog(tmp_path / "run", echo=None)
+    env = AgentEnv(resolve_model=None, tools=BUILTIN_TOOLS, tool_context=ToolContext(tmp_path / "ws"),
+                   log=log, usage=None, base_dir=tmp_path)
+    specs = {"read_file": BUILTIN_TOOLS["read_file"]}
+    calls = [ToolCall("1", "read_file", {"path": "a.txt"}),
+             ToolCall("2", "write_file", {"path": "b.txt", "content": "x"}),
+             ToolCall("3", "read_file", None, error="arguments were not valid JSON")]
+    results = [asyncio.run(_call_tool(env, specs, c, "items[2]/find")) for c in calls]
+    events = [json.loads(line) for line in (tmp_path / "run" / "events.jsonl").open()]
+    print(events)
+    assert [r.is_error for r in results] == [False, True, True]
+    assert "unknown tool 'write_file' (available: read_file)" in results[1].content
+    assert not (tmp_path / "ws" / "b.txt").exists()
+    assert [(e["tool"], e["path"], e["is_error"]) for e in events if e["event"] == "tool_call"] == [
+        ("read_file", "items[2]/find", False), ("write_file", "items[2]/find", True),
+        ("read_file", "items[2]/find", True)]
