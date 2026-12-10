@@ -153,6 +153,7 @@ def test_environment():
     print(os.environ["ORCHESTRATOR_TEST_MODEL"])
     assert os.environ["ORCHESTRATOR_PROBE"] == "visible"
     assert os.environ["ORCHESTRATOR_TEST_MODEL"] == "lmstudio:some/model"
+    assert os.path.samefile(os.environ["HOME"], os.getcwd())  # a throwaway home, not the user's
 '''
     found = helpers_pass_tests({"yaml": HELPER_YAML, "helpers": HELPERS, "tests": probe},
                                model="lmstudio:some/model")

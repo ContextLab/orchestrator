@@ -130,7 +130,7 @@ def helpers_pass_tests(output: dict[str, Any], run: bool = True, model: str = ""
         _stage(output, Path(tmp))
         try:
             proc = subprocess.run([sys.executable, "-c", _RUN_TESTS], cwd=tmp, capture_output=True,
-                                  text=True, timeout=600, env=_test_env(model))
+                                  text=True, timeout=600, env=_test_env(tmp, model))
         except subprocess.TimeoutExpired:
             return ["the helper tests did not finish within 10 minutes"]
     if proc.returncode != 0:
@@ -159,10 +159,11 @@ sys.exit(1 if failed or not tests else 0)
 """
 
 
-def _test_env(model: str) -> dict[str, str]:
-    """The environment for drafted tests: this process's (API keys included), plus the model a test
-    should use if it must call one (a local LM Studio model when one is available)."""
-    return os.environ | {"PYTHONDONTWRITEBYTECODE": "1", "ORCHESTRATOR_TEST_MODEL": model}
+def _test_env(home: str, model: str) -> dict[str, str]:
+    """The environment for drafted tests: this process's (API keys included, so a test can call a
+    model), with a throwaway home folder, plus the model a test should use if it must call one."""
+    xdg = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+    return xdg | {"HOME": home, "PYTHONDONTWRITEBYTECODE": "1", "ORCHESTRATOR_TEST_MODEL": model}
 
 
 def _stage(output: dict[str, Any], folder: Path) -> None:

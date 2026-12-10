@@ -75,7 +75,7 @@ into a pipeline. It runs a built-in pipeline:
    reviewer must all accept it.
 
 The helpers' tests make real calls (network requests, files) on your machine while drafting. They
-run in a temporary folder with your environment (API keys included) and are not sandboxed: they can
+run in a temporary folder, which is also their home folder, with your environment (API keys included) and are not sandboxed: they can
 reach the network and your files. A test that must call a model finds its name in
 `ORCHESTRATOR_TEST_MODEL`: the new pipeline's model (see `--model`).
 `--no-test` skips running them; they are still checked for syntax and for a test per function.
