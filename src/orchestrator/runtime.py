@@ -37,7 +37,7 @@ from .spec import (
     parse_pipeline,
 )
 from .tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
-from .validate import code_execution, validate
+from .validate import code_execution, step_runs_code, validate
 
 
 class RunFailed(Exception):
@@ -82,8 +82,11 @@ def resolve_inputs(pipeline: Pipeline, given: dict[str, Any]) -> dict[str, Any]:
 class Runner:
     def __init__(self, pipeline: Pipeline, *, log: RunLog, workspace: Path,
                  models: dict[str, str], completed: dict[str, tuple[str, Any]],
-                 usage: UsageTotals, warnings: list[str], depth: int = 0):
+                 usage: UsageTotals, warnings: list[str], depth: int = 0, untrusted: bool = False):
         self.p = pipeline
+        # untrusted: this pipeline (or one that started it) was written during the run, so no step in
+        # it may run code on this machine; enforced as each step is reached
+        self.untrusted = untrusted
         self.log = log
         self.workspace = workspace
         self.models = models
@@ -135,6 +138,9 @@ class Runner:
             return None
         started = time.time()
         try:
+            if self.untrusted and (refused := step_runs_code(step)):
+                raise StepFailed("a pipeline written during the run may not run code; it uses "
+                                 + ", ".join(refused))
             return await self._dispatch(step, scope, path, started)
         except Exception as exc:  # any failure inside a step is that step's failure
             message = f"{type(exc).__name__}: {exc}"
@@ -277,7 +283,8 @@ class Runner:
         else:
             data = load_yaml_text(ref, f"{path}.pipeline") if isinstance(ref, str) else ref
             child = parse_pipeline(data, base_dir=self.p.base_dir, source=f"{path} (generated)")
-        if step.pipeline.expression is not None:
+        untrusted = self.untrusted or step.pipeline.expression is not None
+        if untrusted:
             refused = code_execution(child)
             if refused:
                 raise StepFailed("a pipeline written during the run may not run code; it uses "
@@ -288,7 +295,8 @@ class Runner:
         self.log.say(f"{'  ' * self._indent(path)}* {step.id}: running pipeline '{child.name}'")
         runner = Runner(child, log=self.log, workspace=self.workspace,
                         models=self.models, completed=self.completed,
-                        usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1)
+                        usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,
+                        untrusted=untrusted)
         inner = await runner.run_steps(child.steps, _root_scope(inputs, self.workspace), f"{path}/")
         return {k: e.evaluate(inner) for k, e in child.outputs.items()}
 

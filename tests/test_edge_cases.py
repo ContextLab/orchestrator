@@ -159,6 +159,7 @@ GENERATED = {
     "shell tool step": "  - {id: x, tool: shell, args: {command: echo hi}}",
     "agent with run_python": "  - {id: x, instruction: hi, tools: [run_python]}",
     "file sub-pipeline that runs code": "  - {id: x, pipeline: runs_code.yaml}",
+    "file sub-pipeline that does not exist yet": "  - {id: x, pipeline: written_later.yaml}",
 }
 
 

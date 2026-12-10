@@ -328,38 +328,44 @@ def validate(pipeline: Pipeline) -> dict[str, Type]:
     return types
 
 
+def step_runs_code(step: StepBase) -> list[str]:
+    """How this one step (not its children) would run code on this machine, if at all."""
+    where = f"step '{step.id}'"
+    found = []
+    if isinstance(step, FunctionStep):
+        found.append(f"{where} (function {step.function})")
+    if isinstance(step, ToolStep) and step.tool in CODE_TOOLS:
+        found.append(f"{where} (tool {step.tool})")
+    if isinstance(step, AgentStep):
+        found.extend(f"{where} (tool {t})" for t in step.tools if t in CODE_TOOLS)
+        for check in step.check:
+            if isinstance(check, FunctionCheck):
+                found.append(f"a check on {where} (function {check.function})")
+            if isinstance(check, ReviewCheck):
+                found.extend(f"the reviewer of {where} (tool {t})" for t in check.tools if t in CODE_TOOLS)
+    return found
+
+
 def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> list[str]:
     """Every way a pipeline could run code on this machine: custom tools, function steps and checks,
     the shell/run_python tools (as tool steps or given to agents and reviewers), and sub-pipeline files
-    that do any of these. Pipelines written by a model must have none."""
+    that do any of these or cannot be read yet. Pipelines written by a model must have none. (This is
+    the early, whole-pipeline check; the runtime also refuses each such step as it is reached.)"""
     found = [f"custom tool '{name}' ({ref})" for name, ref in pipeline.tools.items()]
 
     def walk(steps: list[StepBase]) -> None:
         for step in steps:
-            where = f"step '{step.id}'"
-            if isinstance(step, FunctionStep):
-                found.append(f"{where} (function {step.function})")
-            if isinstance(step, ToolStep) and step.tool in CODE_TOOLS:
-                found.append(f"{where} (tool {step.tool})")
-            if isinstance(step, AgentStep):
-                found.extend(f"{where} (tool {t})" for t in step.tools if t in CODE_TOOLS)
-                for check in step.check:
-                    if isinstance(check, FunctionCheck):
-                        found.append(f"a check on {where} (function {check.function})")
-                    if isinstance(check, ReviewCheck):
-                        found.extend(f"the reviewer of {where} (tool {t})"
-                                     for t in check.tools if t in CODE_TOOLS)
-            if isinstance(step, PipelineStep):
-                if step.pipeline.expression is not None:
-                    continue  # itself checked when it is produced
+            found.extend(step_runs_code(step))
+            if isinstance(step, PipelineStep) and step.pipeline.expression is None:
                 path = (pipeline.base_dir / str(step.pipeline.literal)).resolve()
                 if path in seen:
                     continue
                 try:
                     child = load_pipeline_file(path)
                 except PipelineError:
-                    continue  # reported by validation
-                found.extend(f"{where} → {item}" for item in code_execution(child, seen | {path}))
+                    found.append(f"step '{step.id}' (pipeline file {step.pipeline.literal} cannot be read)")
+                    continue
+                found.extend(f"step '{step.id}' → {item}" for item in code_execution(child, seen | {path}))
             if isinstance(step, ForEachStep | LoopStep):
                 walk(step.steps)
             if isinstance(step, ParallelStep):
