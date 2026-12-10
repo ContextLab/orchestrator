@@ -39,6 +39,10 @@ structure your answer must have.
 done, say so plainly in the answer.
 - Finish with the final answer in the required structure."""
 
+TRUNCATED_PROMPT = (
+    "Your last reply was cut off at the output length limit and was discarded. Reply again, more "
+    "concisely: no repetition, no commentary, nothing the required structure does not ask for.")
+
 FINALIZE_PROMPT = "Now give your final answer, in exactly the required structure."
 
 REVIEW_SYSTEM = """\
@@ -178,9 +182,11 @@ class Conversation:
             except TruncatedOutput as exc:
                 self.env.usage.add(self.task.model, exc.usage)
                 self.env.log.event("truncated_output", path=self.path, attempt=attempt, error=str(exc),
-                                   output_tokens=exc.usage.output_tokens)
+                                   output_tokens=exc.usage.output_tokens, text_start=exc.text[:1000],
+                                   text_end=exc.text[-1000:])
                 if attempt == 2:
                     raise
+                self.session.add_user(TRUNCATED_PROMPT)
         self.env.usage.add(self.task.model, resp.usage)
         self.env.log.event("model_call", path=self.path, model=self.task.model,
                            seconds=round(time.time() - started, 2), stop=resp.stop_reason,

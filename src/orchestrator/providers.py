@@ -38,11 +38,12 @@ class ProviderError(RuntimeError):
 
 class TruncatedOutput(ProviderError):
     """The model stopped at its output token limit. Nothing was added to the conversation, so the
-    same request can be retried (local models under constrained decoding occasionally run away)."""
+    request can be retried (models occasionally run away). ``text`` is what came back before the cut."""
 
-    def __init__(self, message: str, usage: Usage):
+    def __init__(self, message: str, usage: Usage, text: str = ""):
         super().__init__(message)
         self.usage = usage
+        self.text = text
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,8 @@ class AnthropicSession(Session):
         if message.stop_reason == "refusal":
             raise ProviderError(f"{self.model} declined the request (refusal)")
         if message.stop_reason == "max_tokens":
-            raise TruncatedOutput(f"{self.model} hit the output token limit ({self.MAX_TOKENS})", usage)
+            raise TruncatedOutput(f"{self.model} hit the output token limit ({self.MAX_TOKENS})", usage,
+                                  "".join(getattr(b, "text", "") for b in message.content))
         self.messages.append({"role": "assistant", "content": message.content})
         text = "".join(b.text for b in message.content if b.type == "text")
         calls = [ToolCall(b.id, b.name, dict(b.input)) for b in message.content if b.type == "tool_use"]
@@ -364,7 +366,8 @@ class OpenAISession(Session):
         usage = Usage(u.prompt_tokens if u else 0, u.completion_tokens if u else 0, 1)
         self.usage.add(usage)
         if choice.finish_reason == "length":
-            raise TruncatedOutput(f"{self.model} hit its output token limit", usage)
+            raise TruncatedOutput(f"{self.model} hit its output token limit", usage,
+                                  choice.message.content or "")
         message = choice.message
         calls = []
         for tc in message.tool_calls or []:

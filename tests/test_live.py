@@ -155,3 +155,30 @@ def test_model_writes_a_pipeline_that_is_validated_and_run(lmstudio_model, write
     result = run_with(p, lmstudio_model, {"numbers": [1, 2, 3, 4]})
     print(result.outputs)
     assert result.outputs["answer"] == 30
+
+
+def test_truncated_reply_is_logged_and_the_retry_asks_for_brevity(anthropic_model, write_pipeline,
+                                                                  monkeypatch):
+    from orchestrator import RunFailed
+    from orchestrator.agent import TRUNCATED_PROMPT
+    from orchestrator.providers import AnthropicSession
+
+    monkeypatch.setattr(AnthropicSession, "MAX_TOKENS", 30)  # far too few for the answer
+    p = write_pipeline("""
+        name: long
+        steps:
+          - id: essay
+            instruction: Write a 300-word essay about lighthouses.
+            output: {essay: string}
+    """)
+    with pytest.raises(RunFailed) as failed:
+        run_with(p, anthropic_model)
+    found = events(failed.value.run_dir)
+    cut = [e for e in found if e["event"] == "truncated_output"]
+    for e in cut:
+        print(e["attempt"], e["output_tokens"], repr(e["text_start"][:80]))
+    assert [e["attempt"] for e in cut] == [0, 1, 2]
+    assert all(e["output_tokens"] == 30 and e["text_start"] for e in cut)
+    transcript = next(e for e in found if e["event"] == "transcript")["messages"]
+    notes = [m for m in transcript if m["role"] == "user" and m["content"] == TRUNCATED_PROMPT]
+    assert len(notes) == 2  # one before each retry
