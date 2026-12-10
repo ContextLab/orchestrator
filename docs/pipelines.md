@@ -1,0 +1,344 @@
+# Writing pipelines
+
+A pipeline is a YAML file that fixes **what happens, in what order, and what each step must return**.
+LLM agents do the work inside individual steps; the pipeline decides when each step runs, what it
+sees, what it may use, and what counts as an acceptable result.
+
+```yaml
+name: summarize-papers
+description: Summarize each paper, then write a short overview.
+
+inputs:
+  papers: list[string]                 # paths of text files in the workspace
+  audience: {type: string, default: "a general reader"}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  - id: summaries
+    for_each: $inputs.papers           # one item at a time ...
+    as: paper
+    max_parallel: 4                    # ... up to four at once
+    steps:
+      - id: summary
+        model: fast
+        instruction: Read {{paper}} and summarize its main claim and evidence.
+        inputs: {paper: $paper}
+        tools: [read_file]
+        output:
+          title: string
+          claim: string
+          evidence: [string]
+
+  - id: overview
+    instruction: Write a one-paragraph overview of these papers for {{audience}}.
+    inputs: {papers: $summaries, audience: $inputs.audience}
+    output: string
+    check:
+      - expr: len($output) < 1500
+        message: keep the overview under 1500 characters
+
+outputs:
+  overview: $overview
+  titles: "[s.title for s in $summaries]"
+```
+
+Run it:
+
+```bash
+orchestrator validate summarize-papers.yaml
+orchestrator run summarize-papers.yaml -i 'papers=[a.txt, b.txt]' --workspace ./papers
+orchestrator run summarize-papers.yaml -i 'papers=[a.txt]' -m lmstudio:qwen/qwen4-35b-a3b   # one model for every step
+```
+
+## Top-level keys
+
+| key | meaning |
+|-|-|
+| `name` | required; a short name |
+| `description` | optional text |
+| `inputs` | named inputs and their [types](#types); `{type: T, default: v, description: ...}` for defaults |
+| `models` | aliases → `provider:model`. `default` is used by agent steps that name no model; `reviewer` is the default for review checks |
+| `tools` | custom tools: `name: file.py:function` (see [Tools](#tools)) |
+| `steps` | the steps, run in order |
+| `outputs` | named [expressions](#expressions) evaluated after the last step |
+
+## Steps
+
+Every step has an `id` (unique in the pipeline) and exactly one key that says what it does.
+
+| kind key | the step... |
+|-|-|
+| `instruction` | **agent step**: an LLM carries out the instruction and returns a value of type `output` |
+| `value` | evaluates an [expression](#expressions); no LLM |
+| `function` | calls a Python function: `helpers.py:name` (relative to the pipeline file) or `package.module:name` |
+| `tool` | calls one [tool](#tools) directly with `args`; no LLM |
+| `for_each` | runs `steps` once per item of a list |
+| `until` | repeats `steps` until a condition holds |
+| `parallel` | runs the listed steps at the same time |
+| `pipeline` | runs another pipeline (a file path, or YAML text produced by an earlier step) |
+
+Any step may also have:
+
+- `when: <expression>` — the step runs only if the expression is true; otherwise its value is `null`.
+- `on_error: null` — if the step fails, its value becomes `null` and the run continues (the failure is
+  recorded as a warning). The default, `on_error: fail`, stops the run.
+- `description: ...` — free text.
+
+A step's **value** is available to later steps as `$<id>`.
+
+### Agent steps
+
+```yaml
+- id: verify
+  instruction: |
+    Open {{source.url}} and decide whether it supports the claim "{{claim}}".
+    Quote the supporting sentence exactly.
+  inputs: {source: $source, claim: $claim}
+  model: fast                    # alias from models:, or provider:model; default: models.default
+  tools: [web_fetch]             # tools this agent may use (none by default)
+  system: You are a careful fact-checker.   # added to the built-in system prompt
+  output:
+    supports: boolean
+    quote: string?
+  max_turns: 30                  # model turns with tool calls before an answer is forced
+  retries: 2                     # re-asks when the answer does not match the output type
+  check:                         # optional; see Checks
+    - expr: not $output.supports or $output.quote
+      message: a supporting quote is required when supports is true
+  max_attempts: 3                # rounds of checks before the step fails
+```
+
+- **`inputs`** binds names to values: expressions (strings starting with `$`, or `=` followed by an
+  expression, such as `=len($search.results)`) or literals (anything else, including numbers, lists
+  and plain strings).
+- **`{{name}}`** in the instruction inserts an input (`{{source.url}}`, `{{items[0]}}`). Only input
+  names and field paths are allowed inside `{{ }}`, and the validator checks each one. Strings are
+  inserted as-is and other values as JSON. Inputs that the instruction does not mention are appended
+  to the prompt, each in its own `<input>` block. Single braces are ordinary text.
+- **`output`** is the [type](#types) of the answer; the default is `string`. The answer is produced
+  under this JSON schema (constrained decoding where the provider supports it), then validated. A
+  mismatch is sent back to the model with the problems listed.
+- How an agent step runs:
+  1. The model works with its tools.
+  2. It gives a final answer.
+  3. The answer is validated.
+  4. The checks run.
+  5. If a check fails, its failures go back to the same agent, which revises its answer.
+  6. If the step still fails after `max_attempts` rounds, the step fails. It never "succeeds" with
+     an answer that failed.
+
+### Checks
+
+Checks run on an agent step's answer (`$output`) before the pipeline continues.
+
+```yaml
+check:
+  - expr: len($output.sources) >= 3            # an expression; true passes
+    message: find at least three sources       # what the agent is told when it fails
+  - function: helpers.py:quotes_are_verbatim   # fn(output, **inputs) -> list of problems
+    inputs: {pages: $fetched}
+  - review:                                    # an independent reviewer agent
+      instruction: |
+        Approve only if every claim in the summary is supported by the paper. Summary: {{output}}
+      inputs: {paper: $paper}
+      model: reviewer                          # default: the 'reviewer' alias, else the step's model
+      tools: [read_file]
+```
+
+- A **function check** receives the answer as its first argument, plus its `inputs` as keyword
+  arguments. It returns a list of problems: empty (or `None`) means pass, a string is one problem,
+  and `False` fails without detail.
+- A **review check** is a separate agent with its own conversation; it never sees the author's
+  reasoning. It answers `{approved, feedback}`. When it does not approve, its feedback goes back to
+  the author.
+
+### for_each
+
+```yaml
+- id: checked
+  for_each: $search.sources       # any expression that gives a list
+  as: source                      # name for the item (default: item); $index is its position
+  max_parallel: 4                 # default 1 (sequential)
+  steps: [...]
+  collect: $verify                # what each iteration contributes (default: the last step's value)
+```
+
+The value of a `for_each` step is the list of collected values, in input order (even when items run
+in parallel). Steps inside the body can see everything outside; steps outside see only the result.
+
+### until (loops)
+
+```yaml
+- id: revise
+  until: $review.approved          # checked after each iteration
+  max_iterations: 4                # required
+  on_exhausted: fail               # or `continue`: keep the last iteration's value, record a warning
+  steps:
+    - id: draft
+      instruction: Improve the draft. Reviewer feedback so far: {{feedback}}
+      inputs: {feedback: $previous.review.feedback}   # null on the first iteration
+      output: string
+    - id: review
+      instruction: ...
+      output: {approved: boolean, feedback: string}
+  collect: $draft                  # the loop's value (default: the last step's value)
+```
+
+Inside the body, `$iteration` is the iteration number (0, 1, ...) and `$previous` holds the previous
+iteration's step values by id (`null` on the first iteration).
+
+### parallel
+
+```yaml
+- id: research
+  parallel:
+    - id: background
+      instruction: ...
+    - id: counterarguments
+      instruction: ...
+```
+
+The listed steps run at the same time, so none of them can refer to another. Afterwards each one is
+available by its own id (`$background`). The block's own value is an object holding every child's
+value (`$research.background`).
+
+### pipeline (sub-pipelines)
+
+```yaml
+- id: summarize
+  pipeline: summarize.yaml        # relative to this file
+  inputs: {text: $doc}
+- id: run_generated
+  pipeline: $design.yaml          # YAML text (or a mapping) produced by an earlier step
+  inputs: {numbers: [1, 2, 3]}
+```
+
+The value is the sub-pipeline's `outputs`. A sub-pipeline written by a model is validated before it
+runs, and a pipeline with problems fails the step. A pipeline file is validated together with its
+parent.
+
+## Types
+
+| written | meaning |
+|-|-|
+| `string`, `integer`, `number`, `boolean` | JSON scalars |
+| `T?` | `T` or `null` |
+| `list[T]` | a list |
+| `enum[a, b, c]` | one of these strings |
+| a mapping `{name: T, ...}` | an object with exactly these fields, all required |
+| a one-element sequence `[T]` | a list of `T`, handy for lists of objects |
+| `{type: T, description: "..."}` | `T` with a description that the model sees |
+| `any` | anything (not allowed in agent outputs) |
+
+```yaml
+output:
+  verdict: enum[supported, refuted, unclear]
+  confidence: {type: number, description: between 0 and 1}
+  sources:
+    - url: string
+      quote: string?
+```
+
+YAML quoting: quote a type that contains `{`, such as `"list[{url: string}]"`. Inside a flow mapping
+`{...}`, also quote a type that ends in `?`, such as `{a: 'string?'}`.
+
+## Expressions
+
+Expressions appear in `value`, `when`, `until`, `for_each`, `collect`, `outputs`, check `expr`, and in
+input values that start with `$` or `=`.
+
+- `$name` refers to a step's value or a name in scope: `$inputs`, a `for_each` item, `$index`,
+  `$iteration`, `$previous`, `$output` (in checks) and `$workspace` (the workspace path).
+- Follow a reference with `.field` and `[index]`: `$search.sources[0].url`.
+- The syntax is Python's: literals, `and`/`or`/`not`, comparisons including `in`, `+ - * / // %`,
+  `a if c else b`, list and dict literals, and list comprehensions
+  (`[s.url for s in $sources if s.ok]`).
+- Functions: `len min max sum any all sorted round abs str int float bool list range lower upper strip
+  contains startswith endswith split join unique flatten count keys values get json`.
+- Field access on `null` gives `null`, so `$previous.review.feedback` works on the first iteration. A
+  field that does not exist is an error.
+- Nothing else is available: no imports, attributes or methods.
+
+## Tools
+
+| tool | does |
+|-|-|
+| `read_file`, `write_file`, `edit_file`, `list_files` | files in the run's workspace (paths cannot leave it) |
+| `shell` | runs a command with `/bin/sh` in the workspace and returns `{exit_code, stdout, stderr, timed_out}` |
+| `run_python` | runs Python source in the workspace (same result shape as `shell`) |
+| `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |
+| `web_fetch` | fetches a URL and returns `{url, status, title, text}` (readable text) |
+
+Agents get only the tools their step lists. `shell` and `run_python` are not a security sandbox. They
+run as you, in the workspace directory, so give them only to steps that need them, and run untrusted
+pipelines in a container.
+
+Custom tools are typed Python functions, and their docstring is the description the model sees:
+
+```yaml
+tools:
+  lookup_gene: helpers.py:lookup_gene
+```
+
+```python
+def lookup_gene(symbol: str, species: str | None) -> dict:
+    """Look up a gene by symbol and return its description."""
+    ...
+```
+
+A parameter named `workspace` receives the workspace path and is not shown to the model. Function
+steps can ask for `workspace` the same way.
+
+## Models
+
+Models are written `provider:model`.
+
+| provider | endpoint | key |
+|-|-|-|
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI API | `OPENAI_API_KEY` |
+| `lmstudio` | `http://localhost:1234/v1` (`LMSTUDIO_BASE_URL`) | none |
+| `ollama` | `http://localhost:11434/v1` (`OLLAMA_BASE_URL`) | none |
+| `vllm` | `http://localhost:8000/v1` (`VLLM_BASE_URL`) | `VLLM_API_KEY` (optional) |
+| `hf` | Hugging Face inference router | `HF_TOKEN` |
+
+You can add other OpenAI-compatible servers in `~/.config/orchestrator/providers.yaml`:
+
+```yaml
+gpu-server:
+  base_url: http://gpu-server.example.edu:8000/v1
+  api_key_env: GPU_SERVER_KEY     # optional
+```
+
+To override models on the command line, use `-m alias=provider:model` for one alias, or
+`-m provider:model` for every step.
+
+## Runs, records and resuming
+
+Each run writes `runs/<timestamp>-<name>-<id>/` containing:
+
+| file | contents |
+|-|-|
+| `events.jsonl` | every step start and finish (with inputs and outputs), model call (tokens, timing), tool call, check result, review and full agent transcript |
+| `outputs.json` | the pipeline's outputs |
+| `workspace/` | the files the steps worked on (unless you passed `--workspace`) |
+
+`orchestrator run ... --resume runs/<id>` reruns a pipeline in the same run directory. A step whose
+definition and resolved inputs match a step that already finished there is not run again: its
+recorded value is reused. Everything else runs.
+
+## Python API
+
+```python
+from orchestrator import load_pipeline, run, validate
+
+pipeline = load_pipeline("pipeline.yaml")
+validate(pipeline)                      # raises PipelineError listing every problem
+result = run(pipeline, {"topic": "bees"}, models={"default": "lmstudio:qwen/qwen4-35b-a3b"})
+result.outputs, result.run_dir, result.usage, result.warnings
+```
+
+`arun(...)` is the async version.
