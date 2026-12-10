@@ -182,7 +182,7 @@ in parallel). Steps inside the body can see everything outside; steps outside se
   on_exhausted: fail               # or `continue`: keep the last iteration's value, record a warning
   steps:
     - id: draft
-      instruction: Improve the draft. Reviewer feedback so far: {{feedback}}
+      instruction: "Improve the draft. Reviewer feedback so far: {{feedback}}"
       inputs: {feedback: $previous.review.feedback}   # null on the first iteration
       output: string
     - id: review
@@ -305,35 +305,10 @@ steps can ask for `workspace` the same way.
 
 ## Models
 
-Models are written `provider:model`.
-
-| provider | endpoint | key |
-|-|-|-|
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` |
-| `openai` | OpenAI API | `OPENAI_API_KEY` |
-| `lmstudio` | `http://localhost:1234/v1` (`LMSTUDIO_BASE_URL`) | none |
-| `ollama` | `http://localhost:11434/v1` (`OLLAMA_BASE_URL`) | none |
-| `vllm` | `http://localhost:8000/v1` (`VLLM_BASE_URL`) | `VLLM_API_KEY` (optional) |
-| `hf` | Hugging Face inference router | `HF_TOKEN` |
-
-You can add other OpenAI-compatible servers in `~/.config/orchestrator/providers.yaml` (or the file
-named by `ORCHESTRATOR_PROVIDERS`). This file belongs to you, not to a pipeline, so servers that only
-you or your lab can reach go here rather than in a repository:
-
-```yaml
-gpu-server:
-  base_url: http://gpu-server.example.edu:8000/v1
-  api_key_env: GPU_SERVER_KEY     # optional
-  tools_with_schema: false        # default for new servers: tool turns and the final answer are separate requests
-  headers: {X-Team: my-lab}       # optional, sent with every request
-
-hf:                               # an entry named like a built-in provider changes only what it gives
-  headers:
-    X-HF-Bill-To: my-org          # bill Hugging Face inference to an organization you belong to
-```
-
-To override models on the command line, use `-m alias=provider:model` for one alias, or
-`-m provider:model` for every step.
+Models are written `provider:model`, for example `anthropic:claude-sonnet-5-5` or
+`lmstudio:qwen/qwen4-35b-a3b`. To override them on the command line, use `-m alias=provider:model`
+for one alias, or `-m provider:model` for every step. [Models and providers](models.md) lists the
+built-in providers and explains how to add your own servers.
 
 ## Runs, records and resuming
 

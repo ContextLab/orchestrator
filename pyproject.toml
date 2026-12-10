@@ -25,6 +25,8 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6"]
 # libraries the example agents use from run_python (data-analysis)
 examples = ["pandas>=2", "matplotlib>=3.8"]
+# building the documentation (docs/, published at https://orc.readthedocs.io)
+docs = ["sphinx>=8", "myst-parser>=4", "furo>=2024.8", "sphinx-copybutton>=0.5"]
 
 [project.scripts]
 orchestrator = "orchestrator.cli:main"

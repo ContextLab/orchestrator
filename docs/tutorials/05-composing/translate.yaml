@@ -1,0 +1,28 @@
+name: translate
+description: Translate a text, then check the translation by translating it back.
+
+inputs:
+  text: string
+  language: string
+
+models:
+  default: anthropic:claude-haiku-5-5
+
+steps:
+  - id: forward
+    instruction: Translate into {{language}}. Reply with the translation only. {{text}}
+    inputs: {text: $inputs.text, language: $inputs.language}
+  - id: back
+    instruction: Translate into English. Reply with the translation only. {{text}}
+    inputs: {text: $forward}
+  - id: compare
+    instruction: |
+      Does the back-translation keep the meaning of the original? Original: {{original}}
+      Back-translation: {{back}}
+    inputs: {original: $inputs.text, back: $back}
+    output: {faithful: boolean, note: string}
+
+outputs:
+  translation: $forward
+  faithful: $compare.faithful
+  note: $compare.note

@@ -109,7 +109,8 @@ result = run(load_pipeline("pipeline.yaml"), {"topic": "..."})
 print(result.outputs, result.usage)
 ```
 
-The full syntax is in **[docs/pipelines.md](docs/pipelines.md)**.
+Documentation, with tutorials, is at **<https://orc.readthedocs.io>**. The full syntax is in
+[docs/pipelines.md](docs/pipelines.md).
 
 ## Examples
 

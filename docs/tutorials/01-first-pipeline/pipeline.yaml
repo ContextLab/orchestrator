@@ -1,0 +1,36 @@
+name: triage-feedback
+description: Read one piece of customer feedback and file it.
+
+inputs:
+  feedback: string
+
+models:
+  default: anthropic:claude-haiku-5-5
+
+steps:
+  - id: triage
+    instruction: |
+      Read this customer feedback and file it.
+
+      {{feedback}}
+    inputs:
+      feedback: $inputs.feedback
+    output:
+      category: enum[bug, feature_request, praise, question, other]
+      urgency: {type: integer, description: 1 (can wait) to 5 (fix today)}
+      summary: {type: string, description: one sentence}
+
+  - id: reply
+    instruction: |
+      Write a short, friendly reply to the customer. Their feedback was filed as
+      {{triage.category}} with urgency {{triage.urgency}}/5. Their words: {{feedback}}
+    inputs:
+      feedback: $inputs.feedback
+      triage: $triage
+    output: string
+
+outputs:
+  category: $triage.category
+  urgent: $triage.urgency >= 4
+  summary: $triage.summary
+  reply: $reply

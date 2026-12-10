@@ -1,0 +1,51 @@
+name: write-and-test
+description: An agent writes a function and its tests; code runs the tests; a loop fixes failures.
+
+inputs:
+  task: {type: string, default: "a function slugify(title) that turns a title into a URL slug"}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+
+tools:
+  count_lines: helpers.py:count_lines
+
+steps:
+  - id: write
+    instruction: |
+      Write {{task}} in solution.py, and pytest tests for it in test_solution.py.
+      Use only the standard library.
+    inputs: {task: $inputs.task}
+    tools: [write_file, read_file]
+    output: {functions: 'list[string]'}
+
+  - id: fix
+    until: $tests.exit_code == 0
+    max_iterations: 3
+    steps:
+      - id: tests
+        tool: shell
+        args: {command: python -m pytest -q test_solution.py}
+      - id: repair
+        when: $tests.exit_code != 0
+        instruction: |
+          The tests failed. Fix solution.py (do not weaken the tests). Output:
+          {{output}}
+        inputs: {output: "=$tests.stdout + $tests.stderr"}
+        tools: [read_file, edit_file]
+        output: {change: string}
+    collect: $tests
+
+  - id: size
+    function: helpers.py:summarize
+    inputs: {tests: $fix}
+
+  - id: describe
+    instruction: Use count_lines on solution.py and test_solution.py, then describe the code in two sentences.
+    tools: [count_lines, read_file]
+    output: {description: string, solution_lines: integer}
+
+outputs:
+  passed: $fix.exit_code == 0
+  test_summary: $size
+  description: $describe.description

@@ -1,0 +1,53 @@
+name: headline-workshop
+description: Draft headlines for several articles in parallel, refining each until an editor approves.
+
+inputs:
+  articles: list[string]
+
+models:
+  default: anthropic:claude-haiku-5-5
+
+steps:
+  - id: headlines
+    for_each: $inputs.articles
+    as: article
+    max_parallel: 4
+    steps:
+      - id: refine
+        until: $edit.approved
+        max_iterations: 3
+        on_exhausted: continue
+        steps:
+          - id: draft
+            instruction: |
+              Write one headline (at most 12 words) for this article.
+              {{article}}
+              Editor's notes on your previous headline, if any: {{notes}}
+            inputs:
+              article: $article
+              notes: $previous.edit.notes
+            output: string
+          - id: edit
+            instruction: |
+              You are a strict editor. Approve the headline only if it is accurate, specific and at
+              most 12 words. Headline: {{headline}}
+              Article: {{article}}
+            inputs: {headline: $draft, article: $article}
+            output: {approved: boolean, notes: string}
+        collect: "{'headline': $draft, 'rounds': $iteration + 1, 'approved': $edit.approved}"
+
+  - id: extras
+    when: len($inputs.articles) > 1
+    parallel:
+      - id: theme
+        instruction: In one sentence, what do these headlines have in common? {{headlines}}
+        inputs: {headlines: "=[h.headline for h in $headlines]"}
+      - id: best
+        instruction: Which of these headlines is strongest? Answer with its number (0-based).
+        inputs: {headlines: "=[h.headline for h in $headlines]"}
+        output: integer
+
+outputs:
+  headlines: $headlines
+  theme: $theme
+  best: "$headlines[$best].headline if $best is not None else None"

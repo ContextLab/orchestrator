@@ -245,7 +245,7 @@ class Runner:
             items = []
         if not isinstance(items, list):
             raise StepFailed(f"for_each expects a list, got {type(items).__name__}")
-        self.log.say(f"{'  ' * self._indent(path)}* {step.id}: {len(items)} item(s), "
+        self.log.say(f"{'  ' * self._indent(path)}* {path}: {len(items)} item(s), "
                      f"up to {step.max_parallel} at a time")
         semaphore = asyncio.Semaphore(step.max_parallel)
 
@@ -266,7 +266,7 @@ class Runner:
             done = step.until.evaluate(inner)
             self.log.event("loop_iteration", path=path, iteration=iteration, done=bool(done))
             if done:
-                self.log.say(f"{'  ' * self._indent(path)}* {step.id}: condition met after "
+                self.log.say(f"{'  ' * self._indent(path)}* {path}: condition met after "
                              f"{iteration + 1} iteration(s)")
                 return step.collect.evaluate(inner) if step.collect else inner[step.steps[-1].id]
         message = (f"loop '{step.id}' reached max_iterations={step.max_iterations} without "
@@ -299,7 +299,7 @@ class Runner:
         validate(child)
         child = child.model_copy(update={"models": {**self.p.models, **child.models}})
         inputs = resolve_inputs(child, {k: b.resolve(scope) for k, b in step.inputs.items()})
-        self.log.say(f"{'  ' * self._indent(path)}* {step.id}: running pipeline '{child.name}'")
+        self.log.say(f"{'  ' * self._indent(path)}* {path}: running pipeline '{child.name}'")
         runner = Runner(child, log=self.log, workspace=self.workspace,
                         models=self.models, completed=self.completed,
                         usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,

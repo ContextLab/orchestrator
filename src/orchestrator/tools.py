@@ -125,12 +125,21 @@ async def _kill_group(proc: asyncio.subprocess.Process) -> None:
     await proc.wait()
 
 
+def _process_env() -> dict[str, str]:
+    """The environment for shell and run_python: this Python's environment comes first on PATH, so
+    ``python``, ``pip`` and installed tools such as ``pytest`` are the ones run_python sees."""
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    return env
+
+
 async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | None = None
                       ) -> dict[str, Any]:
     """Run a process; kill its whole process group on timeout."""
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
+        env=_process_env(),
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

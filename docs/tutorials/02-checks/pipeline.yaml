@@ -1,0 +1,39 @@
+name: grounded-summary
+description: Summarize a text with quotes that are checked against it, and an independent reviewer.
+
+inputs:
+  text: string
+  points: {type: integer, default: 3}
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  reviewer: anthropic:claude-haiku-5-5
+
+steps:
+  - id: summary
+    instruction: |
+      Summarize the text in exactly {{points}} key points. Support each point with a sentence
+      quoted word for word from the text.
+
+      {{text}}
+    inputs:
+      text: $inputs.text
+      points: $inputs.points
+    output:
+      points:
+        - point: string
+          quote: string
+    check:
+      - expr: len($output.points) == $inputs.points
+        message: give exactly the number of points asked for
+      - function: helpers.py:quotes_are_verbatim
+        inputs: {text: $inputs.text}
+      - review:
+          instruction: |
+            Approve only if each point is a fair reading of its quote and the points together cover
+            the text's main ideas. Points: {{output}}
+          inputs: {text: $inputs.text}
+    max_attempts: 3
+
+outputs:
+  points: $summary.points

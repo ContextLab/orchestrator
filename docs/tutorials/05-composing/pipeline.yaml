@@ -1,0 +1,52 @@
+name: compose
+description: Reuse a pipeline file for several languages, then run a pipeline that an agent writes.
+
+inputs:
+  text: string
+  languages: {type: 'list[string]', default: [French, Japanese]}
+
+models:
+  default: anthropic:claude-haiku-5-5
+  author: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: translations
+    for_each: $inputs.languages
+    as: language
+    max_parallel: 2
+    steps:
+      - id: one
+        pipeline: translate.yaml
+        inputs: {text: $inputs.text, language: $language}
+
+  - id: reference
+    function: helpers.py:syntax_reference
+    output: string
+
+  - id: build
+    until: $errors.trial is None
+    max_iterations: 3
+    steps:
+      - id: design
+        model: author
+        instruction: |
+          Write an orchestrator pipeline (YAML) with one input `text` (string) and one output
+          `words` (integer): the number of words in the text, counted by an agent step.
+          Declare models: {default: "anthropic:claude-haiku-5-5"}. Reply with the YAML only.
+          Error from your previous attempt, if any: {{error}}
+
+          The syntax reference:
+          {{reference}}
+        inputs: {error: $errors.trial, reference: $reference}
+        output: {yaml: string}
+        check:
+          - function: helpers.py:pipeline_problems
+      - id: trial
+        pipeline: $design.yaml
+        inputs: {text: $inputs.text}
+        on_error: "null"
+    collect: "{'yaml': $design.yaml, 'outputs': $trial}"
+
+outputs:
+  translations: $translations
+  generated: $build

@@ -106,3 +106,14 @@ def test_web_search_real_query(ctx):
 def test_web_fetch_rejects_non_http(ctx):
     with pytest.raises(ToolError, match="http"):
         call(ctx, "web_fetch", url="file:///etc/passwd")
+
+
+def test_shell_and_run_python_use_the_same_python(ctx):
+    import sys
+
+    shell = asyncio.run(BUILTIN_TOOLS["shell"].fn(ctx, command="python -c 'import sys; print(sys.prefix)'"))
+    code = asyncio.run(BUILTIN_TOOLS["run_python"].fn(ctx, code="import sys; print(sys.prefix)"))
+    print(shell, code)
+    assert shell["stdout"].strip() == code["stdout"].strip() == sys.prefix
+    pytest_version = asyncio.run(BUILTIN_TOOLS["shell"].fn(ctx, command="python -m pytest --version"))
+    assert pytest_version["exit_code"] == 0, pytest_version

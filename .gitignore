@@ -28,3 +28,4 @@ runs/
 
 # Session notes are kept locally
 notes/
+docs/_build/
