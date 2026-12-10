@@ -143,8 +143,9 @@ pytest                                 # also runs live tests against available 
 ```
 
 Live tests skip when their model is unavailable. They use `lmstudio:qwen/qwen4-35b-a3b` when LM Studio
-is serving it, and Anthropic or OpenAI when a key is available, either in `ANTHROPIC_API_KEY` /
-`OPENAI_API_KEY` or, on macOS, in the keychain items `anthropic-api-key` / `openai-api-key`.
+is serving it, and Anthropic, OpenAI or the Hugging Face router when a key is available, either in
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `HF_TOKEN` or, on macOS, in the keychain items
+`anthropic-api-key` / `openai-api-key` / `huggingface-token`.
 
 The previous implementation is preserved at the git tag `legacy-final`.
 

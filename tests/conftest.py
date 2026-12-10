@@ -81,3 +81,28 @@ def openai_model() -> str:
     if resp.status_code == 401:
         pytest.skip("the OpenAI API key was rejected (401)")
     return "openai:" + os.environ.get("ORCHESTRATOR_TEST_OPENAI_MODEL", "gpt-5-mini")
+
+
+@pytest.fixture(scope="session")
+def hf_model() -> str:
+    """Live Hugging Face router tests use HF_TOKEN (or the keychain item 'huggingface-token'). Billing
+    to an organization comes from the user's own providers.yaml (hf: {headers: {X-HF-Bill-To: org}});
+    the test skips when the account has no inference credit."""
+    from orchestrator.providers import provider_configs
+
+    if not os.environ.get("HF_TOKEN"):
+        key = _keychain("huggingface-token")
+        if not key:
+            pytest.skip("no Hugging Face token")
+        os.environ["HF_TOKEN"] = key
+    model = os.environ.get("ORCHESTRATOR_TEST_HF_MODEL", "Qwen/Qwen3-Coder-30B-A3B-Instruct")
+    headers = {"Authorization": f"Bearer {os.environ['HF_TOKEN']}", **provider_configs()["hf"].headers}
+    try:
+        resp = httpx.post("https://router.huggingface.co/v1/chat/completions", timeout=60, headers=headers,
+                          json={"model": model, "max_tokens": 1,
+                                "messages": [{"role": "user", "content": "Say OK"}]})
+    except httpx.HTTPError as exc:
+        pytest.skip(f"Hugging Face router unreachable: {exc}")
+    if resp.status_code in (401, 402, 403):
+        pytest.skip(f"Hugging Face router refused the request ({resp.status_code}): {resp.text[:200]}")
+    return f"hf:{model}"

@@ -12,7 +12,7 @@ from orchestrator import run
 
 pytestmark = pytest.mark.live
 
-PROVIDERS = ["lmstudio_model", "anthropic_model", "openai_model"]
+PROVIDERS = ["lmstudio_model", "anthropic_model", "openai_model", "hf_model"]
 
 
 def run_with(pipeline, model, inputs=None):

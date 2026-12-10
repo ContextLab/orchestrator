@@ -324,6 +324,12 @@ you or your lab can reach go here rather than in a repository:
 gpu-server:
   base_url: http://gpu-server.example.edu:8000/v1
   api_key_env: GPU_SERVER_KEY     # optional
+  tools_with_schema: false        # default for new servers: tool turns and the final answer are separate requests
+  headers: {X-Team: my-lab}       # optional, sent with every request
+
+hf:                               # an entry named like a built-in provider changes only what it gives
+  headers:
+    X-HF-Bill-To: my-org          # bill Hugging Face inference to an organization you belong to
 ```
 
 To override models on the command line, use `-m alias=provider:model` for one alias, or

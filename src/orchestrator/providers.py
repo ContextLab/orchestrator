@@ -18,6 +18,7 @@ added in ``~/.config/orchestrator/providers.yaml`` (or the file named by ``ORCHE
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from abc import ABC, abstractmethod
@@ -51,6 +52,7 @@ class ProviderConfig:
     api_key_env: str | None = None
     default_api_key: str | None = None  # for local servers that ignore the key
     tools_with_schema: bool = True  # can one request carry both tools and an output schema?
+    headers: dict[str, str] = field(default_factory=dict)  # sent with every request
 
 
 BUILTIN_PROVIDERS: dict[str, ProviderConfig] = {
@@ -93,14 +95,41 @@ def provider_configs() -> dict[str, ProviderConfig]:
         if not isinstance(data, dict):
             raise ProviderError(f"{path} must map provider names to settings")
         for name, raw in data.items():
-            if not isinstance(raw, dict) or "base_url" not in raw:
-                raise ProviderError(f"{path}: provider '{name}' needs a base_url")
-            configs[name] = ProviderConfig(
-                name, raw.get("kind", "openai"), base_url=raw["base_url"],
-                api_key_env=raw.get("api_key_env"), default_api_key=raw.get("api_key", "none"),
-                tools_with_schema=bool(raw.get("tools_with_schema", False)),
-            )
+            configs[name] = _configured_provider(path, name, raw, configs.get(name))
     return configs
+
+
+_PROVIDER_KEYS = {"kind", "base_url", "api_key_env", "api_key", "tools_with_schema", "headers"}
+
+
+def _configured_provider(path: Path, name: str, raw: Any, builtin: ProviderConfig | None) -> ProviderConfig:
+    """A provider from the config file. An entry named like a built-in provider changes only the
+    settings it gives (for example ``hf: {headers: {X-HF-Bill-To: my-org}}``); any other entry
+    defines a new OpenAI-compatible server and needs a base_url."""
+    if not isinstance(raw, dict):
+        raise ProviderError(f"{path}: provider '{name}' must be a mapping of settings")
+    unknown = set(raw) - _PROVIDER_KEYS
+    if unknown:
+        raise ProviderError(f"{path}: provider '{name}' has unknown settings {sorted(unknown)}")
+    headers = raw.get("headers", {})
+    if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
+        raise ProviderError(f"{path}: provider '{name}': headers must map names to strings")
+    if builtin is not None:
+        changes: dict[str, Any] = {k: raw[k] for k in ("kind", "base_url", "api_key_env") if k in raw}
+        if "api_key" in raw:
+            changes["default_api_key"] = raw["api_key"]
+        if "tools_with_schema" in raw:
+            changes["tools_with_schema"] = bool(raw["tools_with_schema"])
+        if headers:
+            changes["headers"] = {**builtin.headers, **headers}
+        return dataclasses.replace(builtin, **changes)
+    if "base_url" not in raw:
+        raise ProviderError(f"{path}: provider '{name}' needs a base_url")
+    return ProviderConfig(
+        name, raw.get("kind", "openai"), base_url=raw["base_url"],
+        api_key_env=raw.get("api_key_env"), default_api_key=raw.get("api_key", "none"),
+        tools_with_schema=bool(raw.get("tools_with_schema", False)), headers=dict(headers),
+    )
 
 
 def split_model(model: str) -> tuple[str, str]:
@@ -205,7 +234,8 @@ def _client(config: ProviderConfig) -> Any:
 
             key_value = _api_key(config)
             _clients[key] = anthropic.AsyncAnthropic(
-                **({"api_key": key_value} if key_value else {}), max_retries=4, timeout=900
+                **({"api_key": key_value} if key_value else {}), max_retries=4, timeout=900,
+                default_headers=config.headers or None,
             )
         else:
             import openai
@@ -216,7 +246,8 @@ def _client(config: ProviderConfig) -> Any:
                     f"provider '{config.name}' needs an API key in ${config.api_key_env}"
                 )
             _clients[key] = openai.AsyncOpenAI(
-                api_key=key_value, base_url=config.base_url, max_retries=4, timeout=900
+                api_key=key_value, base_url=config.base_url, max_retries=4, timeout=900,
+                default_headers=config.headers or None,
             )
     return _clients[key]
 
