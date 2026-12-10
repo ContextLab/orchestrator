@@ -138,7 +138,7 @@ class Validator:
     def _argument_kinds(self, expr: Expression, scope: Scope, where: str) -> None:
         """A function given a value whose type is known to be the wrong kind (e.g. text functions given
         a tool's result object), caught before the run instead of failing or misbehaving during it."""
-        for fn, position, ref in expr.call_arguments():
+        for fn, position, ref in dict.fromkeys(expr.call_arguments()):  # each mistake once
             allowed = _ARGUMENT_KINDS.get(fn)
             if position != 0 or allowed is None or ref.root not in scope:
                 continue

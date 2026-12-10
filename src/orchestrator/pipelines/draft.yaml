@@ -68,6 +68,11 @@ steps:
           description; never let a step guess. Give each agent only the tools it needs for its job.
         * A review check that re-does research (web tools) is expensive: give a reviewer web tools only
           if the outline asks for verification, and then tell it how many sources to check.
+        * Searches (web, arXiv, any database) aim for recall: query the topic's key phrase and
+          close variants (synonyms, singular/plural), not every word of the topic joined with AND,
+          and leave precision to a later rating or filtering step. If a search finds nothing, the
+          step broadens the query and tries again before reporting that nothing exists; plan a check
+          that an empty result was reached only after a broadened search.
         * Outputs written to files get a path input with a sensible default (for example
           "draft-improved.md"), not a name built by string concatenation.
       - For each step, `produces` is the type of its result in the type syntax, and `checks` lists
