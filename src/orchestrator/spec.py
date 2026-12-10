@@ -520,6 +520,9 @@ def load_yaml_text(text: str, source: str | None = None) -> Any:
         if "mapping values are not allowed" in str(exc):
             hint = (" (hint: quote values that contain ': ', e.g. output types like "
                     "\"list[{url: string}]\")")
+        elif "while parsing a flow" in str(exc):
+            hint = (" (hint: inside {...} or [...], quote types that contain brackets or end in '?', "
+                    "e.g. {tags: 'list[string]', note: 'string?'}, or use block style)")
         raise PipelineError([f"invalid YAML: {exc}{hint}"], source) from None
 
 

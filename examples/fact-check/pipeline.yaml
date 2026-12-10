@@ -1,0 +1,43 @@
+name: fact-check
+inputs:
+  claim: string
+models:
+  default: anthropic:claude-sonnet-5-5
+  fast: anthropic:claude-haiku-5-5
+
+steps:
+  - id: search
+    model: fast
+    instruction: Find up to 5 reliable web pages that bear on the claim "{{claim}}".
+    inputs: {claim: $inputs.claim}
+    tools: [web_search]
+    output:
+      pages: [{url: string, title: string}]
+
+  - id: assess
+    for_each: $search.pages          # every page...
+    as: page
+    max_parallel: 5                  # ...checked at the same time
+    steps:
+      - id: read
+        tool: web_fetch              # a deterministic step: no model involved
+        args: {url: $page.url}
+      - id: judge
+        instruction: Does this page support or refute "{{claim}}"? Quote the decisive sentence.
+        inputs: {claim: $inputs.claim, page: $read.text}
+        output:
+          stance: enum[supports, refutes, irrelevant]
+          quote: string
+        check:
+          - expr: $output.stance == 'irrelevant' or $output.quote in $read.text
+            message: the quote must be copied exactly from the page
+
+  - id: verdict
+    instruction: Weigh the evidence and give a verdict on "{{claim}}".
+    inputs: {claim: $inputs.claim, evidence: $assess}
+    output:
+      verdict: enum[true, false, mixed, unknown]
+      explanation: string
+
+outputs:
+  verdict: $verdict

@@ -243,7 +243,8 @@ output:
 ```
 
 YAML quoting: quote a type that contains `{`, such as `"list[{url: string}]"`. Inside a flow mapping
-`{...}`, also quote a type that ends in `?`, such as `{a: 'string?'}`.
+`{...}`, also quote types that contain brackets or end in `?`, such as `{tags: 'list[string]', note:
+'string?'}`, or use block style.
 
 ## Expressions
 
