@@ -21,8 +21,10 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
+from ..runlog import redact, secrets_in_environment
 from .core import ToolContext, ToolError, ToolSpec, system_program, tool_from_function
 from .files import _existing_file
+from .research import HUB_ID
 from .web import _network
 
 MAX_SIDE = 1568  # images with a longer side are scaled down before they are sent
@@ -32,6 +34,9 @@ HF_IMAGE_MODEL = "black-forest-labs/FLUX.1-schnell"  # served by fal-ai and wave
 OPENAI_IMAGE_MODEL = "gpt-image-2"  # gpt-image-1 and the DALL-E models are retired
 OPENAI_IMAGES_URL = "https://api.openai.com/v1/images/generations"
 MIN_GENERATE_SECONDS = 120.0  # image generation is slower than the usual fetch timeout
+# raster formats Pillow decodes itself; never EPS, PS or PDF, which Pillow hands to Ghostscript
+OPEN_FORMATS = ["PNG", "JPEG", "GIF", "WEBP", "BMP", "DIB", "TIFF", "ICO", "PPM", "TGA", "PCX", "QOI"]
+_OPENAI_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]*")  # a name, never a URL
 _LANGUAGE = re.compile(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*")
 _TESSERACT = {"brew": "tesseract", "apt": "tesseract-ocr", "conda": "tesseract"}
 
@@ -47,7 +52,7 @@ def encoded_image(path: Path) -> tuple[str, str]:
     PNG, JPEG, GIF or WebP and fits in ``MAX_SIDE``; otherwise scaled down to fit (keeping its aspect
     ratio) and saved as JPEG if it was one, else PNG."""
     image_module = _pil_image()
-    with image_module.open(path) as img:
+    with image_module.open(path, formats=OPEN_FORMATS) as img:
         if img.format in SENDABLE and max(img.size) <= MAX_SIDE:
             return SENDABLE[img.format], base64.b64encode(path.read_bytes()).decode()
         fmt = "JPEG" if img.format == "JPEG" else "PNG"
@@ -80,10 +85,11 @@ def view_image(path: str, context: ToolContext) -> ViewImageResult:
         raise ToolError(f"no such file: {path}")
     image_module = _pil_image()
     try:
-        with image_module.open(file) as img:
+        with image_module.open(file, formats=OPEN_FORMATS) as img:
             width, height = img.size
     except image_module.UnidentifiedImageError as exc:
-        raise ToolError(f"{path} is not an image Pillow can read") from exc
+        raise ToolError(f"{path} is not an image in a supported format ({', '.join(OPEN_FORMATS)}): "
+                        "convert it first") from exc
     context.attach_images.append(file)
     return {"path": path, "width": width, "height": height, "attached": True}
 
@@ -96,13 +102,14 @@ def _open_image(file: Path, name: str):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", image_module.DecompressionBombWarning)
-            return image_module.open(file)
+            return image_module.open(file, formats=OPEN_FORMATS)
     except (image_module.DecompressionBombWarning, image_module.DecompressionBombError):
         raise ToolError(f"{name} has too many pixels (over {image_module.MAX_IMAGE_PIXELS:,}): "
                         "use a smaller image") from None
     except image_module.UnidentifiedImageError:
-        raise ToolError(f"{name} is not an image Pillow can read: check the file") from None
-    except OSError as exc:
+        raise ToolError(f"{name} is not an image in a supported format ({', '.join(OPEN_FORMATS)}): "
+                        "convert it first") from None
+    except (OSError, SyntaxError, ValueError, TypeError) as exc:
         raise ToolError(f"cannot read {name}: {exc}") from exc
 
 
@@ -112,7 +119,7 @@ def _decoded(data: bytes, source: str):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", image_module.DecompressionBombWarning)
-            img = image_module.open(io.BytesIO(data))
+            img = image_module.open(io.BytesIO(data), formats=OPEN_FORMATS)
             img.load()
     except (OSError, SyntaxError, ValueError, image_module.DecompressionBombWarning,
             image_module.DecompressionBombError):  # UnidentifiedImageError is an OSError
@@ -209,6 +216,8 @@ def image_edit(path: str, output: str, resize: list[int] | None = None, crop: li
     if resize is not None:
         img = img.resize((resize[0], resize[1]))
     if rotate:
+        if not math.isfinite(rotate):
+            raise ToolError("rotate must be a finite number of degrees")
         radians = math.radians(rotate)
         cos, sin = abs(math.cos(radians)), abs(math.sin(radians))
         if limit and (img.width * cos + img.height * sin) * (img.width * sin + img.height * cos) > limit:
@@ -254,9 +263,18 @@ class GenerateImageResult(TypedDict):
     model: str
 
 
+def _clean_secret(name: str) -> str | None:
+    """The environment variable ``name`` without surrounding whitespace; a value with control
+    characters left (it would end up in a request header) is refused, naming only the variable."""
+    value = os.environ.get(name, "").strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ToolError(f"{name} contains control characters: set it to the bare key")
+    return value or None
+
+
 def _generation_provider(model: str | None) -> tuple[str, str, str]:
     """(provider, model name, token) from the model argument and the environment."""
-    hf, openai = os.environ.get("HF_TOKEN"), os.environ.get("OPENAI_API_KEY")
+    hf, openai = (_clean_secret(n) for n in ("HF_TOKEN", "OPENAI_API_KEY"))
     if model is None:
         if hf:
             return "hf", HF_IMAGE_MODEL, hf
@@ -267,7 +285,13 @@ def _generation_provider(model: str | None) -> tuple[str, str, str]:
     if model.startswith("openai:"):
         if not openai:
             raise ToolError(f"model {model} needs OPENAI_API_KEY: set it in the environment")
-        return "openai", model.removeprefix("openai:"), openai
+        name = model.removeprefix("openai:")
+        if not _OPENAI_MODEL.fullmatch(name):
+            raise ToolError(f"bad OpenAI model name '{name}': use a plain name such as {OPENAI_IMAGE_MODEL}")
+        return "openai", name, openai
+    if not HUB_ID.fullmatch(model):
+        raise ToolError(f"bad model '{model}': use a Hugging Face model id 'owner/name' (not a URL), "
+                        f"or 'openai:<model>'")
     if not hf:
         raise ToolError(f"model {model} is served by Hugging Face Inference and needs HF_TOKEN: set it "
                         "in the environment, or use an 'openai:<model>' model")
@@ -293,7 +317,8 @@ def _hf_generate(prompt: str, model: str, token: str, width: int, height: int, t
         raise ToolError(f"Hugging Face image generation timed out after {timeout:g} s: try again or "
                         "use a faster model") from None
     except (ValueError, OSError) as exc:
-        raise ToolError(f"Hugging Face image generation failed: {exc}: check the model name") from exc
+        raise ToolError(f"Hugging Face image generation failed: {redact(str(exc), secrets_in_environment())}"
+                        ": check the model name") from None
 
 
 async def _openai_generate(context: ToolContext, prompt: str, model: str, token: str, size: str) -> bytes:
@@ -306,6 +331,7 @@ async def _openai_generate(context: ToolContext, prompt: str, model: str, token:
         body = {}
     if resp.status_code >= 400:
         detail = body.get("error", {}).get("message", "") if isinstance(body, dict) else ""
+        detail = redact(str(detail), secrets_in_environment())
         raise ToolError(f"OpenAI image generation failed (HTTP {resp.status_code}): {detail[:300]}: "
                         "check OPENAI_API_KEY, the model name and the size")
     try:

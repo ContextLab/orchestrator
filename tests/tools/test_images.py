@@ -485,3 +485,79 @@ def test_generate_image_live(tmp_path):
     assert result["output"] == "gen.png" and result["model"]
     with Image.open(ctx.workspace / "gen.png") as img:
         img.verify()
+
+
+# ---------------------------------------------------------------- formats that need Ghostscript
+EPS = (b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\n"
+       b"newpath 0 0 moveto 100 0 lineto 100 100 lineto closepath fill\nshowpage\n")
+
+
+def test_eps_is_refused_and_ghostscript_never_runs(tmp_path, monkeypatch):
+    ctx = workspace(tmp_path)
+    (ctx.workspace / "x.eps").write_bytes(EPS)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))  # no gs (and no tesseract) to run
+    with pytest.raises(ToolError, match="not an image in a supported format.*PNG") as err:
+        call("image_edit", ctx, path="x.eps", output="o.png")
+    print(err.value)
+    assert not (ctx.workspace / "o.png").exists()
+    with pytest.raises(ToolError, match="not an image in a supported format"):
+        call("view_image", vision_ctx(tmp_path), path="x.eps")
+    from orchestrator.tools.images import _decoded
+
+    with pytest.raises(ToolError, match="not an image"):
+        _decoded(EPS, "the provider")
+
+
+def test_ocr_refuses_eps_with_a_tool_error(tmp_path):
+    need_tesseract()
+    ctx = workspace(tmp_path)
+    (ctx.workspace / "x.eps").write_bytes(EPS)
+    with pytest.raises(ToolError, match="not an image in a supported format"):
+        call("ocr", ctx, path="x.eps")
+
+
+@pytest.mark.parametrize("degrees", [float("nan"), float("inf")])
+def test_image_edit_refuses_non_finite_rotation(tmp_path, degrees):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (20, 20))
+    with pytest.raises(ToolError, match="finite"):
+        call("image_edit", ctx, path="a.png", output="o.png", rotate=degrees)
+
+
+@pytest.mark.parametrize("model", ["https://evil.example/model", "http://evil.example/m", "owner/name/extra",
+                                   "../x", "openai:https://evil.example/m", "openai:a/b", "openai:"])
+def test_generate_image_model_cannot_be_a_url(tmp_path, monkeypatch, model):
+    ctx = workspace(tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "hf_dummy_token_for_the_test")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-dummy-key-for-the-test")
+    with pytest.raises(ToolError, match="bad .*model") as err:  # refused before any request is made
+        call("generate_image", ctx, prompt="a cat", output="o.png", model=model)
+    print(err.value)
+    assert "dummy" not in str(err.value)
+
+
+@pytest.mark.parametrize("name", ["HF_TOKEN", "OPENAI_API_KEY"])
+def test_generate_image_refuses_a_key_with_control_characters(tmp_path, monkeypatch, name):
+    ctx = workspace(tmp_path)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv(name, "secretvalue12345\r\nX-Evil: 1")
+    model = "openai:gpt-image-2" if name == "OPENAI_API_KEY" else None
+    with pytest.raises(ToolError, match=f"{name} contains control characters") as err:
+        call("generate_image", ctx, prompt="a cat", output="o.png", model=model)
+    assert "secretvalue" not in str(err.value)
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("name, model", [("HF_TOKEN", None), ("OPENAI_API_KEY", "openai:gpt-image-2")])
+def test_generate_image_errors_never_contain_the_key(tmp_path, monkeypatch, name, model):
+    ctx = workspace(tmp_path)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    dummy = "dummy-key-0123456789abcdef"
+    monkeypatch.setenv(name, "  " + dummy + " ")  # surrounding whitespace is stripped
+    with pytest.raises(ToolError) as err:  # a real request: the provider refuses the dummy key
+        call("generate_image", ctx, prompt="a cat", output="o.png", model=model, size="256x256")
+    print(err.value)
+    assert dummy not in str(err.value)
