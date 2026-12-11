@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import datetime
 import decimal
 import json
@@ -795,14 +796,22 @@ def _correlation(
 
 
 def _formula_env() -> dict[str, Any]:
-    """The only names a formula may use besides its columns (and C and I, which the engine provides)."""
+    """The names a formula sees: log, exp, sqrt and log1p, with every Python builtin name (``open``,
+    ``__import__``, ``len``, ...) shadowed by a function that refuses. The engine (patsy) evaluates
+    with empty globals, so Python adds the builtins behind its lookup of this environment: shadowing
+    their names is the only way to hide them. The formula check is the primary guard; this is the second."""
     import numpy as np
 
-    return {"log": np.log, "exp": np.exp, "sqrt": np.sqrt, "log1p": np.log1p}
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise NameError("Python builtins are not available in formulas")
+
+    return {name: refuse for name in dir(builtins)} | {
+        "log": np.log, "exp": np.exp, "sqrt": np.sqrt, "log1p": np.log1p,
+    }
 
 
 def _ols(formula: str, df: Any) -> Any:
-    """Fit ``formula`` by least squares; the formula engine is given only :func:`_formula_env`."""
+    """Fit ``formula`` by least squares (patsy), with the environment of :func:`_formula_env`."""
     smf = lazy_import("statsmodels.formula.api", "stats", "regression")
     statsmodels = lazy_import("statsmodels", "stats", "regression")
     env: Any = _formula_env()

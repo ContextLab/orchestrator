@@ -656,17 +656,27 @@ def test_stats_formula_adversarial_inputs_are_refused(ctx, stats_data, formula):
 
 
 def test_stats_formula_functions_come_from_a_minimal_environment(ctx, stats_data):
-    """The formula engine really is given only the allowed functions (no module globals)."""
+    """Second guard: calling the engine directly (skipping the formula check), module globals and
+    Python builtins are not reachable from a formula."""
     from orchestrator.tools import data
 
-    env = data._formula_env()
-    assert set(env) == {"log", "exp", "sqrt", "log1p"}
-    # bypassing the formula check: the engine itself cannot see this module's globals
+    marker = ctx.workspace.parent / "opened.txt"
     assert "sys" in vars(data)
-    with pytest.raises(Exception, match="sys"):
-        data._ols("body_mass_g ~ I(sys.maxsize * flipper_length_mm)", stats_data)
-    with pytest.raises(Exception, match="mylog|builtins|open"):
-        data._ols("body_mass_g ~ I(builtins.open)", stats_data)
+    for formula in (
+        "body_mass_g ~ I(sys.maxsize * flipper_length_mm)",
+        "body_mass_g ~ I(__import__('os').getpid() + flipper_length_mm)",
+        "body_mass_g ~ I(abs(flipper_length_mm))",
+        "body_mass_g ~ I(len(flipper_length_mm))",
+        "body_mass_g ~ I(getattr(flipper_length_mm, 'sum')())",
+        f"body_mass_g ~ I(open('{marker}', 'w').write('x') + flipper_length_mm)",
+        f"body_mass_g ~ I(eval('open(\"{marker}\", \"w\")') + flipper_length_mm)",
+    ):
+        with pytest.raises(Exception, match="builtins are not available|not defined"):
+            data._ols(formula, stats_data)
+        # and the check refuses them before the engine runs
+        with pytest.raises(ToolError, match="formula"):
+            stat(ctx, "regression", "clean.csv", [], options={"formula": formula})
+    assert not marker.exists()
     assert data._ols("body_mass_g ~ log(flipper_length_mm)", stats_data).nobs == len(stats_data)
     result = stat(
         ctx, "regression", "clean.csv", [], options={"formula": "body_mass_g ~ sqrt(flipper_length_mm)"}
