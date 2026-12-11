@@ -12,8 +12,10 @@ import datetime
 import json as _json
 import os
 import re
+import tempfile
 import urllib.parse
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
@@ -34,7 +36,8 @@ def _check_url(url: str) -> None:
 
 
 @contextlib.asynccontextmanager
-async def _network(context: ToolContext, what: str, *, total: bool = True) -> AsyncIterator[Any]:
+async def _network(context: ToolContext, what: str, *, total: bool = True,
+                   follow: bool = True) -> AsyncIterator[Any]:
     """An httpx client for one network operation. httpx's timeouts and (``total``) a limit on the
     whole operation are ``context.fetch_timeout``; httpx errors become ToolErrors."""
     import httpx
@@ -45,7 +48,7 @@ async def _network(context: ToolContext, what: str, *, total: bool = True) -> As
             if total:
                 await stack.enter_async_context(asyncio.timeout(limit))
             client = await stack.enter_async_context(httpx.AsyncClient(
-                follow_redirects=True, timeout=limit, headers={"User-Agent": _USER_AGENT}))
+                follow_redirects=follow, timeout=limit, headers={"User-Agent": _USER_AGENT}))
             yield client
     except (httpx.TimeoutException, TimeoutError):
         raise ToolError(f"{what} timed out after {limit:g} s: check that the host is reachable "
@@ -161,7 +164,9 @@ async def download_file(url: str, path: str, max_mb: float = 200, *, context: To
     if dest.is_dir():
         raise ToolError(f"{path} is a folder: give a file name")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    partial = dest.with_name(dest.name + ".part")
+    # a fresh, randomly named file: never a path someone may have prepared (a symlink, say)
+    handle, temp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    partial = Path(temp_name)
     size = 0
     try:
         async with _network(context, "download", total=False) as client:
@@ -172,15 +177,19 @@ async def download_file(url: str, path: str, max_mb: float = 200, *, context: To
                 declared = resp.headers.get("content-length", "")
                 if declared.isdigit() and int(declared) > limit:
                     raise ToolError(too_big)
-                with partial.open("wb") as out:
+                with os.fdopen(handle, "wb") as out:
+                    handle = -1
                     async for chunk in resp.aiter_bytes(_CHUNK):
                         size += len(chunk)
                         if size > limit:
                             raise ToolError(too_big)
                         out.write(chunk)
                 content_type = resp.headers.get("content-type", "")
+        os.chmod(partial, 0o644)
         os.replace(partial, dest)
     finally:
+        if handle >= 0:  # never reached the with block
+            os.close(handle)
         partial.unlink(missing_ok=True)
     return {"path": path, "bytes": size, "content_type": content_type}
 
@@ -208,26 +217,68 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
     return value
 
 
-def _substitute_env(headers: dict[str, Any]) -> dict[str, str]:
-    """Header values with ``$NAME`` and ``${NAME}`` replaced from the environment. Each value used is
-    registered as a secret, so it never reaches the run record."""
+def _substitute_env(headers: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
+    """Header values with ``$NAME`` and ``${NAME}`` replaced from the environment, and the names of the
+    headers that were changed. Each value used is registered as a secret, so it never reaches the run
+    record. A value with a control character (a trailing newline, say) is refused: it could inject
+    headers, and the HTTP library would put it in its error message."""
     def replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(2)
         value = os.environ.get(name)
         if value is None:
             raise ToolError(f"environment variable {name} is not set: set it before the run, "
                             f"or remove ${name} from the header")
+        if any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ToolError(f"environment variable {name} holds a control character (a newline, "
+                            "say): remove it, e.g. strip the trailing newline of a key read from a file")
         register_secret(name, value)
         return value
 
-    return {str(k): _ENV_REF.sub(replace, str(v)) for k, v in headers.items()}
+    out, changed = {}, set()
+    for key, value in headers.items():
+        new = _ENV_REF.sub(replace, str(value))
+        out[str(key)] = new
+        if new != str(value):
+            changed.add(str(key).lower())
+    return out, changed
+
+
+_REDIRECTS = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 10
+
+
+def _origin(url: Any) -> tuple[str, str, int | None]:
+    return url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+
+async def _send_following(client: Any, method: str, url: str, headers: dict[str, str],
+                          secret_names: set[str], kwargs: dict[str, Any]) -> Any:
+    """Send a request and follow redirects by hand, so that headers filled from the environment are
+    dropped when a redirect changes scheme, host or port (httpx would send them on)."""
+    import httpx
+
+    current = httpx.URL(url)
+    for _ in range(_MAX_REDIRECTS + 1):
+        resp = await client.request(method, current, headers=headers, **kwargs)
+        location = resp.headers.get("location")
+        if resp.status_code not in _REDIRECTS or not location:
+            return resp
+        target = current.join(location)
+        if _origin(target) != _origin(current):
+            headers = {k: v for k, v in headers.items()
+                       if k.lower() not in secret_names and k.lower() != "authorization"}
+        if resp.status_code == 303 or (resp.status_code in (301, 302) and method == "POST"):
+            method, kwargs = "GET", {}
+        current = target
+    raise ToolError(f"too many redirects (over {_MAX_REDIRECTS}): check the URL")
 
 
 async def http_request(method: str, url: str, headers: str | None = None, json: str | None = None,
                        body: str | None = None, *, context: ToolContext) -> HttpResult:
     """Send an HTTP request and return ``{status, headers, json, text}``. ``headers`` and ``json`` are
     JSON text (an object, and any JSON value). A header value may contain ``$NAME``, replaced by the
-    environment variable NAME (an API key, say); the value is hidden in logs and in the response. Give
+    environment variable NAME (an API key, say); the value is hidden in logs, in the response and in
+    error messages, and is not sent on when a redirect leads to another scheme, host or port. Give
     only one of ``json`` (sent as JSON) and ``body`` (sent as is). A 4xx or 5xx status is returned, not
     raised. The body comes back as ``json`` when it is JSON of under 20 000 characters, else as
     ``text``."""
@@ -237,7 +288,8 @@ async def http_request(method: str, url: str, headers: str | None = None, json: 
         raise ToolError(f"unknown method '{method}': use one of {', '.join(_METHODS)}")
     if json is not None and body is not None:
         raise ToolError("give only one of json and body: json is sent as JSON, body as is")
-    sent_headers = _substitute_env(_json_object(headers, "headers")) if headers is not None else {}
+    sent_headers, secret_names = (_substitute_env(_json_object(headers, "headers"))
+                                  if headers is not None else ({}, set()))
     kwargs: dict[str, Any] = {}
     if json is not None:
         try:
@@ -246,8 +298,14 @@ async def http_request(method: str, url: str, headers: str | None = None, json: 
             raise ToolError("json is not valid JSON: write the request body as JSON text") from exc
     elif body is not None:
         kwargs["content"] = body.encode()
-    async with _network(context, "request") as client:
-        resp = await client.request(method, url, headers=sent_headers, **kwargs)
+    try:
+        async with _network(context, "request", follow=not secret_names) as client:
+            if secret_names:
+                resp = await _send_following(client, method, url, sent_headers, secret_names, kwargs)
+            else:
+                resp = await client.request(method, url, headers=sent_headers, **kwargs)
+    except ToolError as exc:  # the HTTP library may quote a header value in its message
+        raise ToolError(redact(str(exc), secrets_in_environment())) from None
     result: HttpResult = {"status": resp.status_code, "headers": dict(resp.headers), "json": None,
                           "text": None}
     text = resp.text

@@ -378,3 +378,105 @@ def test_wikipedia_errors(ctx):
         asyncio.run(call(ctx, "wikipedia", title="Paris", language="../evil"))
     empty = asyncio.run(call(ctx, "wikipedia", search="qzxvvrrq8812wplkttzz0093"))
     assert empty["results"] == [] and empty["extract"] is None
+
+
+# ------------------------------------------------------------------ fix round 1: leaks
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    """Records the headers of each request; /redir?to=URL answers 302 to URL, anything else 200."""
+
+    seen: list  # set per server class
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).seen.append((self.path, dict(self.headers)))
+        if self.path.startswith("/redir?to="):
+            self.send_response(302)
+            self.send_header("Location", self.path.split("to=", 1)[1])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = b"landed"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def two_servers():
+    servers = []
+    for _ in range(2):
+        handler = type("Rec", (_Recorder,), {"seen": []})
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append((srv, handler))
+    yield [(f"http://127.0.0.1:{s.server_port}", h) for s, h in servers]
+    for s, _ in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def test_substituted_headers_are_not_sent_to_another_origin_on_redirect(ctx, two_servers, monkeypatch):
+    (first, first_rec), (second, second_rec) = two_servers
+    monkeypatch.setenv("WEBTEST_REDIR_SECRET_VALUE", "redirect-secret-98765")
+    result = asyncio.run(call(ctx, "http_request", method="GET", url=f"{first}/redir?to={second}/final",
+                              headers='{"X-Api-Key": "$WEBTEST_REDIR_SECRET_VALUE", "X-Plain": "ok"}'))
+    print(result, first_rec.seen, second_rec.seen, sep="\n")
+    assert first_rec.seen[0][1]["X-Api-Key"] == "redirect-secret-98765"
+    assert result["status"] == 200 and result["text"] == "landed"
+    assert second_rec.seen and second_rec.seen[0][0] == "/final"
+    assert "redirect-secret-98765" not in json.dumps(second_rec.seen)
+    assert second_rec.seen[0][1].get("X-Plain") == "ok", "only the substituted headers are dropped"
+
+
+def test_substituted_headers_stay_on_a_same_origin_redirect(ctx, two_servers, monkeypatch):
+    (first, first_rec), _ = two_servers
+    monkeypatch.setenv("WEBTEST_REDIR_SECRET_VALUE", "redirect-secret-98765")
+    asyncio.run(call(ctx, "http_request", method="GET", url=f"{first}/redir?to={first}/final",
+                     headers='{"X-Api-Key": "$WEBTEST_REDIR_SECRET_VALUE"}'))
+    assert [p for p, _ in first_rec.seen] == [f"/redir?to={first}/final", "/final"]
+    assert first_rec.seen[1][1]["X-Api-Key"] == "redirect-secret-98765"
+
+
+def test_header_value_with_control_characters_is_refused_without_echoing_it(ctx, server, monkeypatch):
+    monkeypatch.setenv("WEBTEST_NEWLINE_VALUE", "s3cret-with-newline\nX-Injected: 1")
+    with pytest.raises(ToolError, match="WEBTEST_NEWLINE_VALUE") as raised:
+        asyncio.run(call(ctx, "http_request", method="GET", url=f"{server}/x",
+                         headers='{"Authorization": "Bearer $WEBTEST_NEWLINE_VALUE"}'))
+    assert "s3cret-with-newline" not in str(raised.value)
+
+
+def test_errors_after_substitution_contain_no_secret(ctx, monkeypatch):
+    monkeypatch.setenv("WEBTEST_ERR_VALUE", "err-secret-value-4242")
+    with pytest.raises(ToolError) as raised:  # nothing listens on port 1
+        asyncio.run(call(ctx, "http_request", method="GET", url="http://127.0.0.1:1/err-secret-value-4242",
+                         headers='{"Authorization": "Bearer $WEBTEST_ERR_VALUE"}'))
+    print(raised.value, raised.value.__cause__)
+    assert "err-secret-value-4242" not in str(raised.value)
+    assert raised.value.__cause__ is None, "the original exception text must not travel with the error"
+
+
+def test_registered_secret_never_reaches_the_run_record(tmp_path):
+    """The registry itself (not a tool's own redaction): a value of a variable not named *_KEY."""
+    from orchestrator.runlog import RunLog, register_secret
+
+    register_secret("WEBTEST_REGISTRY_ONLY", "registry-only-value-777")
+    with RunLog(tmp_path, echo=None) as log:
+        log.event("tool_call", detail={"x": ["a registry-only-value-777 b"]})
+    text = (tmp_path / "events.jsonl").read_text()
+    assert "registry-only-value-777" not in text and "[redacted:WEBTEST_REGISTRY_ONLY]" in text
+
+
+def test_download_file_never_writes_through_a_part_symlink(ctx, server, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "victim.txt"
+    outside.write_text("untouched")
+    (ctx.workspace / "big.bin.part").symlink_to(outside)
+    result = asyncio.run(call(ctx, "download_file", url=f"{server}/sized", path="big.bin", max_mb=10))
+    assert result["bytes"] == 3_000_000
+    assert outside.read_text() == "untouched"
+    assert (ctx.workspace / "big.bin").stat().st_size == 3_000_000
+    assert sorted(p.name for p in ctx.workspace.iterdir()) == ["big.bin", "big.bin.part"], \
+        "no temporary file may be left beside the download"
