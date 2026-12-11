@@ -41,9 +41,18 @@ class ToolContext:
     async def close(self) -> None:
         """Kill every background process left running and wait (up to 5 s each) for it to exit."""
         for proc in self.processes.values():
+            try:  # also when the leader has exited: its children may still hold the group
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
             if proc.returncode is None:
                 try:
                     await asyncio.wait_for(_kill_group(proc), 5)
+                except TimeoutError:
+                    pass
+            else:
+                try:
+                    await asyncio.wait_for(proc.wait(), 5)  # lets a background reader finish
                 except TimeoutError:
                     pass
         self.processes.clear()

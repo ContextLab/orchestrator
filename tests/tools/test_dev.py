@@ -181,6 +181,40 @@ def test_run_tests_refuses_bad_args_and_paths(ctx):
         call(ctx, "run_tests", path="nothing_here")
 
 
+def test_run_tests_args_cannot_leave_the_workspace(ctx, tmp_path):
+    write_tests(ctx)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("precious")
+    (outside / "pytest.ini").write_text("[pytest]\n")
+    ini = str(outside / "pytest.ini")
+    for args, message in [([".."], "outside the workspace"), (["../outside"], "outside the workspace"),
+                          (["test_sample.py::test_ok", str(outside)], "outside the workspace"),
+                          (["--rootdir=.."], "--rootdir is not allowed"),
+                          (["--rootdir", ".."], "--rootdir is not allowed"),
+                          ([f"--basetemp={outside}"], "--basetemp is not allowed"),
+                          (["--basetemp", str(outside)], "--basetemp is not allowed"),
+                          (["-c", ini], "-c is not allowed"),
+                          ([f"-c{ini}"], "-c is not allowed"),
+                          (["--config-file", ini], "--config-file is not allowed"),
+                          (["--confcutdir=.."], "--confcutdir is not allowed"),
+                          (["-o", f"cache_dir={outside}"], "-o is not allowed"),
+                          (["--cache-dir", str(outside)], "--cache-dir is not allowed"),
+                          (["-p", "os"], "-p is not allowed"),
+                          (["--import-mode=importlib"], "--import-mode is not allowed"),
+                          (["--junitxml", "x.xml"], "--junitxml is not allowed")]:
+        with pytest.raises(ToolError, match=message):
+            call(ctx, "run_tests", args=args)
+    assert (outside / "keep.txt").read_text() == "precious", "the folder outside must survive"
+
+
+def test_run_tests_allows_ordinary_options(ctx):
+    write_tests(ctx)
+    out = call(ctx, "run_tests", args=["-q", "-x", "--maxfail", "5", "-k", "test_ok",
+                                       "test_sample.py::test_ok"])
+    assert out["passed"] == 1
+
+
 def test_run_tests_bad_option_is_a_tool_error(ctx):
     write_tests(ctx)
     with pytest.raises(ToolError, match="pytest"):

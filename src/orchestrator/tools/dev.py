@@ -195,11 +195,26 @@ async def run_notebook(path: str, timeout: float = 600, *, context: ToolContext)
     return {"cells": cells, "ok": not failed}
 
 
-def _confined_arg(context: ToolContext, arg: str) -> None:
-    """Refuse a pytest argument that names a path outside the workspace."""
-    if arg.startswith("-") or ("/" not in arg and not Path(arg).is_absolute()):
-        return
-    context.path(arg.split("::")[0])
+# options that take a path or load code/config from elsewhere, or that write files: refused, since they
+# cannot be confined reliably (run_tests sets the JUnit file and cache itself)
+_REFUSED_OPTIONS = ("--rootdir", "--basetemp", "--config-file", "--confcutdir", "--override-ini",
+                    "--import-mode", "--junitxml", "--junit-xml", "--cache-dir", "--pyargs", "--log-file",
+                    "--report-log", "--resultlog", "--result-log", "--junit-prefix")
+_REFUSED_SHORT = ("-c", "-o", "-p")  # -c FILE, -o ini=value, -p PLUGIN (also attached: -cFILE)
+
+
+def _checked_arg(context: ToolContext, arg: str) -> None:
+    """Refuse a pytest option that takes a path or plugin, and a positional outside the workspace."""
+    if arg.startswith("--"):
+        name = arg.split("=", 1)[0]
+        if name in _REFUSED_OPTIONS:
+            raise ToolError(f"option {name} is not allowed in args: run_tests sets the results file and "
+                            "stays in the workspace; remove it")
+    elif arg.startswith(_REFUSED_SHORT):
+        raise ToolError(f"option {arg[:2]} is not allowed in args: it names a config file, ini value or "
+                        "plugin outside run_tests' control; remove it")
+    elif not arg.startswith("-"):
+        context.path(arg.split("::")[0])  # raises "outside the workspace"
 
 
 def _junit_results(xml_path: Path) -> RunTestsResult:
@@ -227,17 +242,16 @@ async def run_tests(path: str = ".", args: list[str] | None = None, *,
     Returns ``{passed, failed, errors, skipped, failures: [{test, message}]}``; ``errors`` includes
     collection errors and fixture errors, and ``failures`` lists the failed and errored tests (at most
     50, messages cut at 1 000 characters). ``args`` are extra pytest options such as ``["-k", "login"]``
-    (``--junitxml`` is set by the tool; paths must stay inside the workspace). The tests run as you,
-    limited by the step's shell timeout."""
+    (positional arguments must stay inside the workspace; options that take a path or plugin,
+    such as ``--rootdir``, ``--basetemp``, ``-c``, ``-o``, ``-p`` and ``--junitxml``, are refused).
+    The tests run as you, limited by the step's shell timeout."""
     lazy_import("pytest", "build", "running tests")
     args = args or []
     target = context.path(path)
     if not target.exists():
         raise ToolError(f"no such file or folder: {path}: check the path with list_files")
     for arg in args:
-        if arg.startswith(("--junitxml", "--junit-xml")):
-            raise ToolError("--junitxml is set by run_tests: remove it from args")
-        _confined_arg(context, arg)
+        _checked_arg(context, arg)
     with tempfile.TemporaryDirectory() as tmp:
         xml_path = Path(tmp) / "junit.xml"
         result = await run_process(

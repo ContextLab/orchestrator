@@ -19,6 +19,7 @@ MAX_PROCESSES = 20
 READ_WAIT_SECONDS = 0.5  # how long a read waits for output when none is buffered yet
 WRITE_TIMEOUT_SECONDS = 10.0
 STOP_GRACE_SECONDS = 3.0
+READER_GRACE_SECONDS = 2.0  # how long stopping waits for the output pipe to close
 
 
 class StartProcessResult(TypedDict):
@@ -66,8 +67,16 @@ class BackgroundProcess:
 
     async def wait(self) -> int:
         code = await self.proc.wait()
-        await self._reader  # ends once every process in the group has closed the pipe
+        await self._finish_reader()
         return code
+
+    async def _finish_reader(self) -> None:
+        """The reader ends once every process holding the pipe has closed it; a descendant that left
+        the group (setsid, a daemon) can hold it forever, so wait briefly, then cancel the reader."""
+        try:
+            await asyncio.wait_for(self._reader, READER_GRACE_SECONDS)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
 
     async def _pump(self) -> None:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -106,7 +115,7 @@ class BackgroundProcess:
         except TimeoutError:
             pass
         await _kill_group(self)  # also kills children that outlived the shell
-        await self._reader
+        await self._finish_reader()
         return self.proc.returncode
 
 

@@ -3,6 +3,7 @@
 import asyncio
 import os
 import shlex
+import signal
 import sys
 import time
 
@@ -180,12 +181,65 @@ def test_close_kills_everything_still_running(ctx):
     assert ctx.processes == {}
 
 
+def test_close_kills_children_left_after_the_shell_exited(ctx):
+    async def scenario():
+        await call(ctx, "start_process", command="sleep 300 & echo child=$!", name="orphaner")
+        seen = await read_until(ctx, "orphaner", "child=")
+        child = int(seen.split("child=")[1].split()[0])
+        await wait_exit(ctx, "orphaner")
+        assert ctx.processes["orphaner"].returncode == 0, "the shell has exited; its child has not"
+        os.kill(child, 0)
+        await ctx.close()
+        return child
+
+    assert gone(asyncio.run(scenario())), "close must kill the group's leftover child"
+
+
+def test_stop_returns_even_if_a_descendant_that_left_the_group_holds_the_output(ctx):
+    spawn = python_cmd("import subprocess; p = subprocess.Popen(['sleep', '300'], start_new_session=True); "
+                       "print('holder=%d' % p.pid, flush=True)")
+
+    async def scenario():
+        await call(ctx, "start_process", command=f"{spawn}; sleep 300", name="held")
+        seen = await read_until(ctx, "held", "holder=")
+        holder = int(seen.split("holder=")[1].split()[0])
+        began = time.monotonic()
+        try:
+            await call(ctx, "stop_process", name="held")
+            return holder, time.monotonic() - began
+        finally:
+            os.kill(holder, signal.SIGKILL)  # outside the group: the tool cannot reach it
+
+    holder, elapsed = asyncio.run(scenario())
+    print(f"stop_process took {elapsed:.1f}s")
+    assert elapsed < 10
+    assert gone(holder)
+
+
+def test_close_returns_even_if_a_descendant_that_left_the_group_holds_the_output(ctx):
+    spawn = python_cmd("import subprocess; p = subprocess.Popen(['sleep', '300'], start_new_session=True); "
+                       "print('holder=%d' % p.pid, flush=True)")
+
+    async def scenario():
+        await call(ctx, "start_process", command=f"{spawn}; sleep 300", name="held")
+        seen = await read_until(ctx, "held", "holder=")
+        holder = int(seen.split("holder=")[1].split()[0])
+        began = time.monotonic()
+        try:
+            await ctx.close()
+            return time.monotonic() - began
+        finally:
+            os.kill(holder, signal.SIGKILL)
+
+    assert asyncio.run(scenario()) < 10
+
+
 PIPELINE = """
     name: bg
     steps:
       - id: start
         tool: start_process
-        args: {{command: "echo $$ > pid.txt; exec sleep 300", name: sleeper}}
+        args: {{command: "{command}", name: sleeper}}
       - id: written
         tool: shell
         args: {{command: "until [ -s pid.txt ]; do sleep 0.1; done"}}
@@ -195,22 +249,25 @@ PIPELINE = """
     outputs:
       pid: $start.pid
 """
+# the process itself, and a child that outlives its shell
+COMMANDS = ["echo $$ > pid.txt; exec sleep 300", "sleep 300 & echo $! > pid.txt"]
 
 
-def test_run_end_kills_process_on_success(write_pipeline, tmp_path):
+@pytest.mark.parametrize("command", COMMANDS)
+def test_run_end_kills_process_on_success(write_pipeline, tmp_path, command):
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "there.txt").write_text("hi")
-    p = write_pipeline(PIPELINE.format(path="there.txt"))
-    result = run(p, runs_dir=tmp_path / "runs", workspace=ws, echo=None)
-    assert gone(result.outputs["pid"]), "a finished run must not leave its process running"
+    p = write_pipeline(PIPELINE.format(command=command, path="there.txt"))
+    run(p, runs_dir=tmp_path / "runs", workspace=ws, echo=None)
+    assert gone(int((ws / "pid.txt").read_text())), "a finished run must not leave its process running"
 
 
-def test_run_end_kills_process_when_the_run_fails(write_pipeline, tmp_path):
+@pytest.mark.parametrize("command", COMMANDS)
+def test_run_end_kills_process_when_the_run_fails(write_pipeline, tmp_path, command):
     ws = tmp_path / "ws"
     ws.mkdir()
-    p = write_pipeline(PIPELINE.format(path="missing.txt"))
+    p = write_pipeline(PIPELINE.format(command=command, path="missing.txt"))
     with pytest.raises(RunFailed):
         run(p, runs_dir=tmp_path / "runs", workspace=ws, echo=None)
-    pid = int((ws / "pid.txt").read_text())
-    assert gone(pid), "a failed run must not leave its process running"
+    assert gone(int((ws / "pid.txt").read_text())), "a failed run must not leave its process running"
