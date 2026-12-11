@@ -4,6 +4,7 @@ Each test is skipped when its endpoint is unavailable (LM Studio not serving the
 key, or a rejected key). They print what the models answered so failures can be diagnosed.
 """
 
+import asyncio
 import json
 
 import pytest
@@ -240,3 +241,18 @@ def test_agent_uses_an_mcp_servers_tool(provider, request, write_pipeline, tmp_p
     calls = [e for e in events(result) if e["event"] == "tool_call"]
     print(calls)
     assert any(e["tool"] == "calc__add" and not e["is_error"] for e in calls)
+
+
+def test_openai_responses_truncation_raises_truncated_output(openai_model, monkeypatch):
+    """A real incomplete response (max_output_tokens reached) becomes TruncatedOutput, and nothing is
+    added to the conversation. The 'failed' status cannot be provoked on demand, so it is not tested."""
+    from orchestrator.providers import OpenAIResponsesSession, TruncatedOutput, open_session
+
+    monkeypatch.setattr(OpenAIResponsesSession, "MAX_OUTPUT_TOKENS", 16)
+    session = open_session(openai_model, "You are a writer.", [])
+    session.add_user("Write a 300-word essay about lighthouses.")
+    with pytest.raises(TruncatedOutput) as cut:
+        asyncio.run(session.step(allow_tools=False, schema=None))
+    print(cut.value, cut.value.usage)
+    assert cut.value.usage.output_tokens >= 16
+    assert [m.get("role") for m in session.items] == ["user"]

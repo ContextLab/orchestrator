@@ -306,6 +306,34 @@ def _image_data_omitted(block: Any) -> Any:
     return block
 
 
+def _api_error(config: ProviderConfig, model: str, exc: Any) -> ProviderError:
+    """The provider error for a failed OpenAI-style API call."""
+    detail = getattr(exc, "body", None) or getattr(exc, "message", "")
+    return ProviderError(f"{config.name} API error ({model}): {exc} {detail}"
+                         + _context_hint(config.name, model, f"{exc} {detail}"))
+
+
+def _tool_call(call_id: str, name: str, arguments: str | None) -> ToolCall:
+    """A tool call whose arguments arrive as a JSON string."""
+    try:
+        return ToolCall(call_id, name, json.loads(arguments or "{}"))
+    except json.JSONDecodeError as exc:
+        return ToolCall(call_id, name, None, f"invalid JSON arguments: {exc}")
+
+
+def _redacted(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Messages for the run log: image data and encrypted reasoning replaced by their lengths."""
+    out = []
+    for m in messages:
+        m = dict(m)
+        if isinstance(m.get("content"), list):
+            m["content"] = [_image_data_omitted(b) for b in m["content"]]
+        if isinstance(m.get("encrypted_content"), str):
+            m["encrypted_content"] = f"[encrypted reasoning: {len(m['encrypted_content'])} chars]"
+        out.append(m)
+    return out
+
+
 def _api_key(config: ProviderConfig) -> str | None:
     if config.api_key_env and os.environ.get(config.api_key_env):
         return os.environ[config.api_key_env]
@@ -441,9 +469,7 @@ class OpenAISession(Session):
         try:
             completion = await _client(self.config).chat.completions.create(**kwargs)
         except openai.APIError as exc:
-            detail = getattr(exc, "body", None) or getattr(exc, "message", "")
-            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}"
-                                + _context_hint(self.config.name, self.model, f"{exc} {detail}")) from exc
+            raise _api_error(self.config, self.model, exc) from exc
         if not completion.choices:
             raise ProviderError(f"{self.config.name} returned no choices ({self.model})")
         choice = completion.choices[0]
@@ -455,12 +481,8 @@ class OpenAISession(Session):
                                   choice.message.content or "")
         message = choice.message
         calls = []
-        for tc in message.tool_calls or []:
-            try:
-                args = json.loads(tc.function.arguments or "{}")
-                calls.append(ToolCall(tc.id, tc.function.name, args))
-            except json.JSONDecodeError as exc:
-                calls.append(ToolCall(tc.id, tc.function.name, None, f"invalid JSON arguments: {exc}"))
+        calls = [_tool_call(tc.id, tc.function.name, tc.function.arguments)
+                 for tc in message.tool_calls or []]
         entry: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
         if message.tool_calls:
             entry["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in message.tool_calls]
@@ -469,12 +491,13 @@ class OpenAISession(Session):
                              structured=schema is not None and not calls)
 
     def transcript(self) -> list[dict[str, Any]]:
-        return [{**m, "content": [_image_data_omitted(b) for b in m["content"]]}
-                if isinstance(m.get("content"), list) else dict(m) for m in self.messages]
+        return _redacted(self.messages)
 
 
 class OpenAIResponsesSession(Session):
     """The OpenAI Responses API (stateless: the whole conversation is sent each turn)."""
+
+    MAX_OUTPUT_TOKENS: int | None = None  # no limit unless set
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -500,6 +523,8 @@ class OpenAIResponsesSession(Session):
         # Nothing is stored at OpenAI; encrypted reasoning items are sent back so reasoning carries over.
         kwargs: dict[str, Any] = {"model": self.model, "instructions": self.system, "input": self.items,
                                   "store": False, "include": ["reasoning.encrypted_content"]}
+        if self.MAX_OUTPUT_TOKENS:
+            kwargs["max_output_tokens"] = self.MAX_OUTPUT_TOKENS
         if self.tools and allow_tools:
             kwargs["tools"] = [{"type": "function", "strict": t.strict, **t.definition()}
                                for t in self.tools]
@@ -509,9 +534,7 @@ class OpenAIResponsesSession(Session):
         try:
             response = await _client(self.config).responses.create(**kwargs)
         except openai.APIError as exc:
-            detail = getattr(exc, "body", None) or getattr(exc, "message", "")
-            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}"
-                                + _context_hint(self.config.name, self.model, f"{exc} {detail}")) from exc
+            raise _api_error(self.config, self.model, exc) from exc
         u = response.usage
         usage = Usage(u.input_tokens if u else 0, u.output_tokens if u else 0, 1)
         self.usage.add(usage)
@@ -524,22 +547,14 @@ class OpenAIResponsesSession(Session):
                 f"{self.config.name} returned an incomplete response ({self.model}): {reason}")
         if response.status == "failed":
             raise ProviderError(f"{self.config.name} response failed ({self.model}): {response.error}")
-        calls = []
-        for item in response.output:
-            if item.type == "function_call":
-                try:
-                    calls.append(ToolCall(item.call_id, item.name, json.loads(item.arguments or "{}")))
-                except json.JSONDecodeError as exc:
-                    calls.append(ToolCall(item.call_id, item.name, None, f"invalid JSON arguments: {exc}"))
+        calls = [_tool_call(item.call_id, item.name, item.arguments)
+                 for item in response.output if item.type == "function_call"]
         self.items += [item.model_dump(exclude_none=True) for item in response.output]
         return ModelResponse(response.output_text, calls, response.status or "", usage,
                              structured=schema is not None and not calls)
 
     def transcript(self) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = [{"role": "system", "content": self.system}]
-        out += [{**m, "content": [_image_data_omitted(b) for b in m["content"]]}
-                if isinstance(m.get("content"), list) else dict(m) for m in self.items]
-        return out
+        return [{"role": "system", "content": self.system}, *_redacted(self.items)]
 
 
 def open_session(model: str, system: str, tools: list[ToolSpec]) -> Session:

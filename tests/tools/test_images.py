@@ -247,3 +247,12 @@ def test_lm_studio_vlm_type_means_images():
     print([(m["id"], m.get("type")) for m in served])
     for m in served:
         assert accepts_images(f"lmstudio:{m['id']}") is (m.get("type") == "vlm")
+
+
+def test_transcript_logs_encrypted_reasoning_by_length():
+    session = open_session("openai:gpt-6-luna", "system", [])
+    session.items += [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "x" * 6988}]
+    logged = session.transcript()[1]
+    print(logged)
+    assert logged["encrypted_content"] == "[encrypted reasoning: 6988 chars]"
+    assert session.items[0]["encrypted_content"] == "x" * 6988
