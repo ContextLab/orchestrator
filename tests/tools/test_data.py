@@ -660,18 +660,22 @@ def test_stats_formula_functions_come_from_a_minimal_environment(ctx, stats_data
     Python builtins are not reachable from a formula."""
     from orchestrator.tools import data
 
+    patsy = pytest.importorskip("patsy", reason="patsy is not installed (it comes with statsmodels)")
     marker = ctx.workspace.parent / "opened.txt"
     assert "sys" in vars(data)
     for formula in (
         "body_mass_g ~ I(sys.maxsize * flipper_length_mm)",
         "body_mass_g ~ I(__import__('os').getpid() + flipper_length_mm)",
+        "body_mass_g ~ I(__builtins__['__import__']('os').getpid() + flipper_length_mm)",
+        "body_mass_g ~ I(__builtins__)",
+        "body_mass_g ~ I(len.__globals__)",
         "body_mass_g ~ I(abs(flipper_length_mm))",
         "body_mass_g ~ I(len(flipper_length_mm))",
         "body_mass_g ~ I(getattr(flipper_length_mm, 'sum')())",
         f"body_mass_g ~ I(open('{marker}', 'w').write('x') + flipper_length_mm)",
         f"body_mass_g ~ I(eval('open(\"{marker}\", \"w\")') + flipper_length_mm)",
     ):
-        with pytest.raises(Exception, match="builtins are not available|not defined"):
+        with pytest.raises((patsy.PatsyError, ValueError, TypeError)):  # the name is None or undefined
             data._ols(formula, stats_data)
         # and the check refuses them before the engine runs
         with pytest.raises(ToolError, match="formula"):
