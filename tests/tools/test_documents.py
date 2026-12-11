@@ -172,6 +172,10 @@ def test_convert_document_errors(ctx):
     (ctx.workspace / "in.md").write_text("hi")
     with pytest.raises(ToolError, match="markdown_to_pdf"):
         call(ctx, "convert_document", path="in.md", to="pdf", output="o.pdf")
+    for fmt, name in (("latex", "o.pdf"), ("html", "o.PDF"), ("typst", "o.Pdf")):
+        with pytest.raises(ToolError, match="markdown_to_pdf"):
+            call(ctx, "convert_document", path="in.md", to=fmt, output=name)
+        assert not (ctx.workspace / name).exists()
     with pytest.raises(ToolError, match="no such file"):
         call(ctx, "convert_document", path="nope.md", to="html", output="o.html")
     with pytest.raises(ToolError, match="outside the workspace"):

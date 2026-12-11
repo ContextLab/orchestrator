@@ -186,8 +186,10 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
     pandoc = _pandoc()
     src = _existing_file(context, path)
     dst = context.path(output)
-    if to.lower().lstrip(".") in ("pdf", "beamer"):
-        raise ToolError(f"cannot convert to {to}: use markdown_to_pdf to make a PDF from Markdown")
+    # pandoc makes a PDF (running LaTeX) for a pdf format or for any output named *.pdf
+    if to.lower().lstrip(".") in ("pdf", "beamer") or dst.suffix.lower() == ".pdf":
+        raise ToolError(f"cannot make a PDF (to={to}, output={output}): "
+                        "use markdown_to_pdf to make a PDF from Markdown")
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = _FORMAT_ALIASES.get(to.lower(), to)
     result = await run_process([pandoc, "--sandbox", str(src), "-t", fmt, "-o", str(dst)],
