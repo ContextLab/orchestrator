@@ -93,7 +93,7 @@ _NO_NEWLINE = "\\ No newline at end of file"
 
 
 def _parse_patch(patch: str) -> list[_FilePatch]:
-    lines = patch.splitlines()
+    lines = patch.split("\n")  # not splitlines(): it also splits on \f, \v, \x85, U+2028 ...
     parsed: list[_FilePatch] = []
     i = 0
     while i < len(lines):
@@ -138,7 +138,9 @@ def _parse_patch(patch: str) -> list[_FilePatch]:
 
 def _patched_lines(text: str | None, file_patch: _FilePatch, name: str) -> tuple[list[str], bool]:
     """The lines of ``text`` (None: a new file) after the hunks, and whether the file ends in a newline."""
-    lines = [] if text is None else text.splitlines()
+    lines = [] if text is None else text.split("\n")
+    if lines and lines[-1] == "":  # what follows the last newline
+        lines.pop()
     ends_with_newline = text is None or text.endswith("\n")
     delta = 0
     position = 0
@@ -186,20 +188,25 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
         elif creating:
             text = None
         else:
-            text = _existing_file(context, name).read_text()
+            text = _existing_file(context, name).read_bytes().decode()  # read_text would turn \r into \n
         if text is None and not creating:
             raise ToolError(f"{name} is deleted earlier in the patch")
         lines, ends_with_newline = _patched_lines(None if creating else text, file_patch, name)
         if deleting and lines:
             raise ToolError(f"the patch deletes {name} but its hunks leave {len(lines)} lines: "
                             "remove every line in the hunks")
+        if not deleting:
+            blocker = next(a for a in p.parents if a.exists())  # the nearest folder that exists
+            if not blocker.is_dir():
+                raise ToolError(f"cannot create {name}: {blocker.relative_to(context.workspace.resolve())} "
+                                "is a file, not a folder: choose another path")
         changes[p] = None if deleting else "\n".join(lines) + ("\n" if lines and ends_with_newline else "")
     for p, text in changes.items():
         if text is None:
             p.unlink()
         else:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
+            p.write_bytes(text.encode())
     return {"files": [names[p] for p in changes]}
 
 

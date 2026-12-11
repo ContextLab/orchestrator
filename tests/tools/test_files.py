@@ -176,3 +176,29 @@ def test_patch_errors(ctx, patch, message):
     with pytest.raises(ToolError, match=message):
         call(ctx, "apply_patch", patch=patch)
     assert (ctx.workspace / "f.txt").read_text() == "a\n"
+
+
+def test_patch_leaves_unicode_line_separators_alone(ctx):
+    sep = "\f \v \x1c \x85    "
+    p = write(ctx, "u.txt", f"a{sep}b\nc\nd\n")
+    call(ctx, "apply_patch", patch="--- a/u.txt\n+++ b/u.txt\n@@ -3 +3 @@\n-d\n+D\n")
+    assert p.read_bytes().decode() == f"a{sep}b\nc\nD\n"
+    call(ctx, "apply_patch", patch=f"--- a/u.txt\n+++ b/u.txt\n@@ -1 +1 @@\n-a{sep}b\n+a{sep}B\n")
+    assert p.read_bytes().decode() == f"a{sep}B\nc\nD\n"
+
+
+def test_patch_keeps_crlf_line_endings(ctx):
+    p = ctx.workspace / "w.txt"
+    p.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    call(ctx, "apply_patch", patch="--- a/w.txt\n+++ b/w.txt\n@@ -2 +2 @@\n-two\r\n+TWO\r\n")
+    assert p.read_bytes() == b"one\r\nTWO\r\nthree\r\n"
+
+
+def test_patch_with_unwritable_new_path_changes_nothing(ctx):
+    x = write(ctx, "x.txt", "1\n")
+    write(ctx, "blk", "i am a file\n")
+    patch = ("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-1\n+2\n"
+             "--- /dev/null\n+++ b/blk/new.txt\n@@ -0,0 +1 @@\n+n\n")
+    with pytest.raises(ToolError, match="blk is a file, not a folder"):
+        call(ctx, "apply_patch", patch=patch)
+    assert x.read_text() == "1\n" and (ctx.workspace / "blk").read_text() == "i am a file\n"
