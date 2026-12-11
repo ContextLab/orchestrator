@@ -208,7 +208,7 @@ def test_github_issue_roundtrip_live(ctx):
         assert created["url"].endswith(f"/issues/{number}")
         commented = call(ctx, "github", action="issue_comment", repo=repo,
                          args=json.dumps({"number": number, "body": f"comment {tag}"}))
-        assert "issuecomment" in commented["url"] or str(number) in commented["url"]
+        assert commented["number"] == number and f"/issues/{number}#issuecomment-" in commented["url"]
         listed = call(ctx, "github", action="issue_list", repo=repo, args=json.dumps({"state": "open"}))
         print("listed", listed)
         mine = [i for i in listed["items"] if i["number"] == number]
@@ -245,3 +245,84 @@ def test_push_branch_live_and_cleanup(ctx):
     gone = subprocess.run(["gh", "api", f"repos/{repo}/git/matching-refs/heads/{branch}"],
                           capture_output=True, text=True, check=True).stdout
     assert json.loads(gone) == []
+
+
+# ---------------------------------------------------------------------------- fix round 1
+def _commit_file(repo, name, text, message):
+    (repo / name).write_text(text)
+    sh(repo, "git", "add", name)
+    sh(repo, "git", "commit", "-q", "-m", message)
+
+
+def test_plus_prefixed_branch_cannot_force_push(ctx, tmp_path):
+    bare = tmp_path / "remote.git"
+    sh(tmp_path, "git", "init", "-q", "--bare", "-b", "main", str(bare))
+    sh(ctx.workspace, "git", "remote", "add", "origin", str(bare))
+    _commit_file(ctx.workspace, "a.txt", "one\n", "first")
+    git(ctx, "push")
+    # the remote moves on from a clone, so the workspace's main has diverged
+    other = tmp_path / "other"
+    sh(tmp_path, "git", "clone", "-q", str(bare), str(other))
+    sh(other, "git", "config", "user.name", "Other")
+    sh(other, "git", "config", "user.email", "o@example.com")
+    _commit_file(other, "b.txt", "remote work\n", "remote commit")
+    sh(other, "git", "push", "-q", "origin", "main")
+    remote_head = sh(bare, "git", "rev-parse", "main").strip()
+    _commit_file(ctx.workspace, "c.txt", "local work\n", "local commit")
+    with pytest.raises(ToolError, match="failed"):  # a plain push of the diverged branch is rejected
+        git(ctx, "push")
+    for bad in ("+main", "+refs/heads/main", "-main"):
+        with pytest.raises(ToolError, match="not a valid branch name"):
+            git(ctx, "push", branch=bad)
+    assert sh(bare, "git", "rev-parse", "main").strip() == remote_head
+    with pytest.raises(ToolError, match="no local branch 'nope'"):
+        git(ctx, "push", branch="nope")
+
+
+def test_workspace_nested_in_another_repository_is_refused(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    outer = tmp_path / "outer"
+    ws = outer / "ws"
+    ws.mkdir(parents=True)
+    sh(outer, "git", "init", "-q", "-b", "main")
+    sh(outer, "git", "config", "user.name", "Outer")
+    sh(outer, "git", "config", "user.email", "o@example.com")
+    _commit_file(outer, "o.txt", "outer\n", "outer commit")
+    (ws / "w.txt").write_text("inside\n")
+    inner = ToolContext(ws)
+    before = sh(outer, "git", "rev-parse", "HEAD"), sh(outer, "git", "status", "--porcelain")
+    for action, args in (("status", {}), ("log", {}), ("add", {"paths": ["w.txt"]}),
+                         ("commit", {"message": "nope"}), ("diff", {})):
+        with pytest.raises(ToolError, match="not a git repository inside the workspace"):
+            git(inner, action, **args)
+    assert (sh(outer, "git", "rev-parse", "HEAD"), sh(outer, "git", "status", "--porcelain")) == before
+    sh(ws, "git", "init", "-q", "-b", "inner")  # a repository in the workspace works again
+    assert git(inner, "status")["branch"] == "inner"
+
+
+def test_inherited_git_dir_is_ignored(ctx, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    sh(elsewhere, "git", "init", "-q", "-b", "other")
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(elsewhere))
+    assert git(ctx, "status")["branch"] == "main"
+
+
+def test_large_diff_and_push_output_are_capped(ctx):
+    _commit_file(ctx.workspace, "big.txt", "x\n", "first")
+    (ctx.workspace / "big.txt").write_text("".join(f"line {i} of a large file\n" for i in range(5000)))
+    out = git(ctx, "diff")
+    assert out["truncated"] is True and len(out["diff"]) < 20_200
+    assert "characters omitted" in out["diff"]
+    assert git(ctx, "diff", paths=["big.txt"], staged=True)["truncated"] is False
+    small = git(ctx, "diff", staged=True)
+    assert small == {"diff": "", "truncated": False}
+
+
+def test_issue_comment_url_gives_its_issue_number():
+    from orchestrator.tools.vcs import _url_result
+    out = _url_result("https://github.com/o/r/issues/5#issuecomment-123\n", "x")
+    assert out == {"url": "https://github.com/o/r/issues/5#issuecomment-123", "number": 5}
+    assert _url_result("https://github.com/o/r/pull/7\n", "x")["number"] == 7

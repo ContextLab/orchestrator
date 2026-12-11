@@ -18,6 +18,10 @@ _REPO = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*\Z"
 _STATES = ("open", "closed", "all")
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_EDITOR": "true",
             "GIT_OPTIONAL_LOCKS": "0"}
+# set by a caller's own git session; any of them would point git at another repository
+_GIT_UNSET = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+_OMITTED = re.compile(r"\n\.\.\. \[\d+ characters omitted\] \.\.\.\n")
 _GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
 
 
@@ -61,7 +65,7 @@ def _paths(context: ToolContext, values: list[Any], what: str) -> list[str]:
 
 
 def _branch_name(name: Any, what: str) -> str:
-    if not isinstance(name, str) or not name or name.startswith("-") or "@{" in name:
+    if not isinstance(name, str) or not name or name.startswith(("-", "+")) or "@{" in name:
         raise ToolError(f"{what}: '{name}' is not a valid branch name: use a plain name such as 'feature/x'")
     return name
 
@@ -70,8 +74,11 @@ def _branch_name(name: Any, what: str) -> str:
 async def _git(context: ToolContext, repo: Path, argv: list[str], what: str, stdin: str | None = None,
                ok: tuple[int, ...] = (0,)) -> str:
     program = system_program("git", **_GIT_INSTALL)
-    result = await run_process([program, "-c", "protocol.ext.allow=never", "--no-pager", *argv], repo,
-                               context.shell_timeout, stdin=stdin, env=_GIT_ENV)
+    unset = [arg for name in _GIT_UNSET for arg in ("-u", name)]
+    # git must not look above the workspace for a repository (the ceiling is the workspace's parent)
+    env = _GIT_ENV | {"GIT_CEILING_DIRECTORIES": str(context.workspace.resolve().parent)}
+    result = await run_process(["/usr/bin/env", *unset, program, "-c", "protocol.ext.allow=never",
+                                "--no-pager", *argv], repo, context.shell_timeout, stdin=stdin, env=env)
     if result["timed_out"]:
         raise ToolError(f"{what} timed out after {context.shell_timeout:.0f}s: "
                         "raise the step's shell timeout or narrow the request")
@@ -80,6 +87,22 @@ async def _git(context: ToolContext, repo: Path, argv: list[str], what: str, std
         raise ToolError(f"{what} failed ({detail}): check that the folder is a git repository and "
                         "that the arguments are right")
     return result["stdout"]
+
+
+async def _confine(context: ToolContext, repo: Path, what: str) -> None:
+    """Refuse a repository that is not inside the workspace (git searches the folders above it)."""
+    root = context.workspace.resolve()
+    fix = ("run `git init` in the workspace (with the shell tool) or give 'directory' in args "
+           "for a folder that holds a repository")
+    try:
+        out = await _git(context, repo, ["rev-parse", "--show-toplevel", "--absolute-git-dir"], what)
+    except ToolError as exc:
+        raise ToolError(f"{what}: not a git repository inside the workspace ({exc}): {fix}") from None
+    for line in out.splitlines():
+        found = Path(line).resolve()
+        if found != root and root not in found.parents:
+            raise ToolError(f"{what}: not a git repository inside the workspace (the repository is at "
+                            f"{found}): {fix}")
 
 
 async def _has_commits(context: ToolContext, repo: Path) -> bool:
@@ -152,12 +175,13 @@ async def git(action: str, args: str = "{}", *, context: ToolContext) -> dict[st
     inside the workspace, default the workspace itself). Actions and their ``args``: status (nothing)
     gives {branch, upstream, ahead, behind, staged, unstaged, conflicted, untracked}, where the change
     lists hold {path, status} (status letters as git writes them, e.g. M, A, D, R); diff (``paths``,
-    ``staged``) gives {diff}; log (``n``, default 10, at most 200; ``path`` limits it to a file) gives
+    ``staged``) gives {diff, truncated}; log (``n``, default 10, at most 200; ``path`` limits it to a
+    file) gives
     {commits: [{hash, author, date, subject}]}; add (``paths``) gives {added}; commit (``message``)
     gives {commit, branch, subject}; branch (``name`` creates a branch, nothing lists them) gives
     {created} or {current, branches}; checkout (``branch``, ``create``) gives {branch}; push
     (``remote``, default origin, which must be a configured remote; ``branch``, default the current
-    one) gives {remote, branch, output}. Force pushes are not supported. Git runs the repository's
+    one) gives {remote, branch, output, truncated}. Force pushes are not supported. Git runs the repository's
     hooks, so this counts as a code tool."""
     if action not in _GIT_ARGS:
         raise ToolError(f"unknown git action '{action}': use one of {', '.join(_GIT_ARGS)}")
@@ -167,6 +191,7 @@ async def git(action: str, args: str = "{}", *, context: ToolContext) -> dict[st
     if not repo.is_dir():
         raise ToolError(f"no such folder: {parsed.get('directory', '.')}: check the path with list_files")
 
+    await _confine(context, repo, what)
     if action == "status":
         return _parse_status(await _git(context, repo, ["status", "--porcelain=v2", "--branch", "-z"], what))
 
@@ -175,7 +200,8 @@ async def git(action: str, args: str = "{}", *, context: ToolContext) -> dict[st
         if parsed.get("staged"):
             argv.append("--cached")
         paths = _paths(context, parsed.get("paths", []), what)
-        return {"diff": await _git(context, repo, argv + (["--", *paths] if paths else []), what)}
+        text = _truncate(await _git(context, repo, argv + (["--", *paths] if paths else []), what))
+        return {"diff": text, "truncated": bool(_OMITTED.search(text))}
 
     if action == "log":
         n = parsed.get("n", 10)
@@ -231,8 +257,12 @@ async def git(action: str, args: str = "{}", *, context: ToolContext) -> dict[st
         branch = await _valid_branch(context, repo, parsed["branch"], what)
     else:
         branch = await _current_branch(context, repo, what)
-    output = await _git(context, repo, ["push", "--porcelain", remote, branch], what)
-    return {"remote": remote, "branch": branch, "output": output}
+    listed = await _git(context, repo, ["for-each-ref", "--format=%(refname)", f"refs/heads/{branch}"], what)
+    if f"refs/heads/{branch}" not in listed.split():
+        raise ToolError(f"{what}: there is no local branch '{branch}': create it with branch or checkout")
+    refspec = f"refs/heads/{branch}:refs/heads/{branch}"  # explicit: never a forced (+) refspec
+    output = _truncate(await _git(context, repo, ["push", "--porcelain", remote, refspec], what))
+    return {"remote": remote, "branch": branch, "output": output, "truncated": bool(_OMITTED.search(output))}
 
 
 # ------------------------------------------------------------------ github
@@ -269,7 +299,7 @@ def _url_result(output: str, what: str) -> dict[str, Any]:
     if url is None:
         raise ToolError(f"{what}: gh printed no URL ({_truncate(output.strip(), 500)}): check on GitHub "
                         "whether it went through")
-    number = re.search(r"/(\d+)\Z", url)
+    number = re.search(r"/(?:issues|pull)/(\d+)(?:[#?].*)?\Z", url)
     return {"url": url, "number": int(number.group(1)) if number else None}
 
 
