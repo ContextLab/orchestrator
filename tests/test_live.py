@@ -185,16 +185,11 @@ def test_truncated_reply_is_logged_and_the_retry_asks_for_brevity(anthropic_mode
 
 
 @pytest.mark.parametrize("provider", ["anthropic_model", "openai_model", "lmstudio_vision_model"])
-def test_view_image_lets_a_vision_model_read_an_image(provider, request, write_pipeline, tmp_path,
-                                                    monkeypatch):
+def test_view_image_lets_a_vision_model_read_an_image(provider, request, write_pipeline, tmp_path):
     """The number is only in the picture, so a correct answer proves the image reached the model."""
     from PIL import Image, ImageDraw, ImageFont
 
     model = request.getfixturevalue(provider)
-    if model.startswith("openai:"):  # OpenAI models are not assumed to take images; say this one does
-        config = tmp_path / "providers.yaml"
-        config.write_text(f"openai: {{images: {{{model.split(':', 1)[1]}: true}}}}\n")
-        monkeypatch.setenv("ORCHESTRATOR_PROVIDERS", str(config))
     workspace = tmp_path / "ws"
     workspace.mkdir()
     img = Image.new("RGB", (900, 200), "white")

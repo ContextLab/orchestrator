@@ -83,7 +83,7 @@ setting is reported as an error.
 ## Images
 
 The `view_image` tool shows an image to the step's model, which must accept images. Without a
-setting, Anthropic models do, LM Studio models do when LM Studio lists them as type `vlm`, and other
+setting, Anthropic and OpenAI models do, LM Studio models do when LM Studio lists them as type `vlm`, and other
 OpenAI-compatible models are assumed not to; a step whose model does not gets an error from the
 tool. The `images` setting names models whose answer differs:
 

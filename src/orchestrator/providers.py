@@ -192,15 +192,15 @@ def local_model() -> str | None:
 
 def accepts_images(model: str) -> bool:
     """Whether ``provider:model`` takes images as input. The provider's ``images`` setting decides
-    when it names the model; otherwise Anthropic models do, LM Studio models do when LM Studio lists
-    them as type ``vlm``, and other OpenAI-compatible models are assumed not to."""
+    when it names the model; otherwise Anthropic and OpenAI models do, LM Studio models do when
+    LM Studio lists them as type ``vlm``, and other OpenAI-compatible models are assumed not to."""
     provider, name = split_model(model)
     config = provider_configs().get(provider)
     if config is None:
         return False
     if name in config.images:
         return config.images[name]
-    if config.kind == "anthropic":
+    if config.kind == "anthropic" or (config.name == "openai" and config.base_url is None):
         return True
     if config.name == "lmstudio":
         return any(m.get("id") == name and m.get("type") == "vlm" for m in _lmstudio_models(config) or [])
@@ -497,7 +497,9 @@ class OpenAIResponsesSession(Session):
     async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
         import openai
 
-        kwargs: dict[str, Any] = {"model": self.model, "instructions": self.system, "input": self.items}
+        # Nothing is stored at OpenAI; encrypted reasoning items are sent back so reasoning carries over.
+        kwargs: dict[str, Any] = {"model": self.model, "instructions": self.system, "input": self.items,
+                                  "store": False, "include": ["reasoning.encrypted_content"]}
         if self.tools and allow_tools:
             kwargs["tools"] = [{"type": "function", "strict": t.strict, **t.definition()}
                                for t in self.tools]

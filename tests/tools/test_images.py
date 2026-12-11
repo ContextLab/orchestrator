@@ -214,14 +214,14 @@ def write_config(tmp_path, monkeypatch, text):
 def test_accepts_images_defaults_and_config(tmp_path, monkeypatch):
     write_config(tmp_path, monkeypatch, """
 lmstudio: {base_url: 'http://127.0.0.1:9/v1', images: {my-vlm: true}}
-openai: {images: {gpt-6-luna: true}}
+openai: {images: {gpt-old-text: false}}
 anthropic: {images: {claude-old-text: false}}
 gpu: {base_url: 'http://127.0.0.1:9/v1', images: {seer: true}}
 """)
     assert accepts_images("anthropic:claude-haiku-5-5") is True
     assert accepts_images("anthropic:claude-old-text") is False
     assert accepts_images("openai:gpt-6-luna") is True
-    assert accepts_images("openai:gpt-other") is False
+    assert accepts_images("openai:gpt-old-text") is False
     assert accepts_images("lmstudio:my-vlm") is True
     assert accepts_images("lmstudio:unknown") is False  # LM Studio unreachable at that address
     assert accepts_images("gpu:seer") is True and accepts_images("gpu:other") is False
