@@ -19,12 +19,101 @@ dependencies = [
     "httpx>=0.27",
     "beautifulsoup4>=4.12",
     "ddgs>=9.0",
+    "snoozy>=0.1",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 # libraries the example agents use from run_python (data-analysis)
 examples = ["pandas>=2", "matplotlib>=3.8"]
+# tool libraries; installed on demand the first time a tool needs them (see ORCHESTRATOR_AUTO_INSTALL)
+documents = [
+    "pypdf>=4",
+    "python-docx>=1.1",
+    "markdownify>=0.12",
+    "openpyxl>=3.1",
+    "pyarrow>=15",
+]
+data = [
+    "duckdb>=1.0",
+    "jmespath>=1.0",
+]
+stats = [
+    "scipy>=1.11",
+    "statsmodels>=0.14",
+    "pandas>=2",
+]
+plot = [
+    "matplotlib>=3.8",
+    "pandas>=2",
+]
+notebooks = [
+    "nbclient>=0.10",
+    "nbformat>=5.10",
+    "ipykernel>=6.29",
+]
+browser = [
+    "playwright>=1.40",
+]
+images = [
+    "pillow>=10",
+    "pytesseract>=0.3.10",
+]
+audio = [
+    "faster-whisper>=1.0",
+]
+video = [
+    "imageio-ffmpeg>=0.5",
+]
+hf = [
+    "huggingface_hub>=0.24",
+    "transformers>=4.40",
+    "datasets>=2.19",
+]
+embeddings = [
+    "sentence-transformers>=3",
+]
+devices = [
+    "bleak>=0.22",
+    "pyserial>=3.5",
+    "pylsl>=1.16",
+]
+mcp = [
+    "mcp>=1.0",
+]
+research = [
+    "feedparser>=6",
+]
+all = [
+    "pypdf>=4",
+    "python-docx>=1.1",
+    "markdownify>=0.12",
+    "openpyxl>=3.1",
+    "pyarrow>=15",
+    "duckdb>=1.0",
+    "jmespath>=1.0",
+    "scipy>=1.11",
+    "statsmodels>=0.14",
+    "pandas>=2",
+    "matplotlib>=3.8",
+    "nbclient>=0.10",
+    "nbformat>=5.10",
+    "ipykernel>=6.29",
+    "playwright>=1.40",
+    "pillow>=10",
+    "pytesseract>=0.3.10",
+    "faster-whisper>=1.0",
+    "imageio-ffmpeg>=0.5",
+    "huggingface_hub>=0.24",
+    "transformers>=4.40",
+    "datasets>=2.19",
+    "sentence-transformers>=3",
+    "bleak>=0.22",
+    "pyserial>=3.5",
+    "pylsl>=1.16",
+    "mcp>=1.0",
+    "feedparser>=6",
+]
 # building the documentation (docs/, published at https://orc.readthedocs.io)
 docs = ["sphinx>=8", "myst-parser>=4", "furo>=2024.8", "sphinx-copybutton>=0.5"]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import shutil
 import signal
 import sys
 import types as pytypes
@@ -158,3 +159,14 @@ def tool_from_function(name: str, fn: Callable[..., Any]) -> ToolSpec:
               "additionalProperties": False}
     description = inspect.getdoc(fn) or f"Custom tool {name}."
     return ToolSpec(name, description, params, ANY, run)
+
+
+def system_program(name: str, *, brew: str, apt: str, conda: str) -> str:
+    """Absolute path of the program ``name``, or a ToolError saying how to install it."""
+    path = shutil.which(name)
+    if path is None:
+        raise ToolError(
+            f"'{name}' is not installed. Install it with `brew install {brew}` (macOS), "
+            f"`apt-get install -y {apt}` (Debian/Ubuntu) or `conda install {conda}`."
+        )
+    return path

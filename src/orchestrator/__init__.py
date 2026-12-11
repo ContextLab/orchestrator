@@ -11,6 +11,7 @@ Quick use::
     print(result.outputs)
 """
 
+from ._lazy import set_autoinstall
 from .runtime import RunFailed, RunResult, arun, run
 from .spec import Pipeline, PipelineError, load_pipeline_file, load_yaml_text, parse_pipeline
 from .validate import problems, validate
@@ -28,6 +29,7 @@ __all__ = [
     "parse_pipeline",
     "problems",
     "run",
+    "set_autoinstall",
     "validate",
 ]
 __version__ = "2.0.0.dev0"

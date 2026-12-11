@@ -12,25 +12,24 @@ arbitrary code as the user); this package assembles them into one registry.
 from __future__ import annotations
 
 from . import files, shell, web
-from .core import (
-    MAX_OUTPUT_CHARS,
-    ToolContext,
-    ToolError,
-    ToolSpec,
-    run_process,
-    tool_from_function,
-)
+from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
 _MODULES = (files, shell, web)
 
-BUILTIN_TOOLS: dict[str, ToolSpec] = {}
-for _module in _MODULES:
-    for _tool in _module.TOOLS:
-        if _tool.name in BUILTIN_TOOLS:
-            raise RuntimeError(f"duplicate tool name '{_tool.name}' in {_module.__name__}")
-        BUILTIN_TOOLS[_tool.name] = _tool
+
+def assemble(groups: dict[str, list[ToolSpec]]) -> dict[str, ToolSpec]:
+    """One registry from per-module tool lists; a name used twice is a programming error."""
+    registry: dict[str, ToolSpec] = {}
+    for module_name, tools in groups.items():
+        for tool in tools:
+            if tool.name in registry:
+                raise RuntimeError(f"duplicate tool name '{tool.name}' in {module_name}")
+            registry[tool.name] = tool
+    return registry
+
+
+BUILTIN_TOOLS = assemble({m.__name__: m.TOOLS for m in _MODULES})
 
 CODE_TOOLS = frozenset().union(*(m.CODE for m in _MODULES))  # tools that run arbitrary code as the user
 
-__all__ = ["BUILTIN_TOOLS", "CODE_TOOLS", "MAX_OUTPUT_CHARS", "ToolContext", "ToolError", "ToolSpec",
-           "run_process", "tool_from_function"]
+__all__ = ["BUILTIN_TOOLS", "CODE_TOOLS", "ToolContext", "ToolError", "ToolSpec", "tool_from_function"]

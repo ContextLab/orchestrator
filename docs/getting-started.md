@@ -17,8 +17,15 @@ Optional extras:
 | `examples` | pandas and matplotlib, which the data-analysis example's agent uses |
 | `dev` | pytest and ruff, for running the tests |
 | `docs` | Sphinx and its extensions, for building this documentation |
+| `documents`, `data`, `stats`, `plot`, `notebooks`, `browser`, `images`, `audio`, `video`, `hf`, `embeddings`, `devices`, `mcp`, `research` | the libraries behind one category of tools |
+| `all` | every tool category above |
 
 To install one, run for example `pip install -e '.[examples]'`.
+
+Tool libraries are installed on demand: the first time a tool needs one, Orchestrator installs it
+(with [snoozy](https://github.com/ContextLab/snoozy)) and prints a line to standard error. To turn
+this off, set `ORCHESTRATOR_AUTO_INSTALL=0` or call `orchestrator.set_autoinstall(False)`; a tool that
+needs a missing library then fails with the `pip install "orchestrator[extra]"` command to run.
 
 ## Choose a model
 
