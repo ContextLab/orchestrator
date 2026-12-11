@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -256,3 +257,231 @@ def test_transcript_logs_encrypted_reasoning_by_length():
     print(logged)
     assert logged["encrypted_content"] == "[encrypted reasoning: 6988 chars]"
     assert session.items[0]["encrypted_content"] == "x" * 6988
+
+
+# ---------------------------------------------------------------- image_edit, ocr, generate_image
+def call(name: str, ctx: ToolContext, **args):
+    return asyncio.run(BUILTIN_TOOLS[name].fn(ctx, **args))
+
+
+def workspace(tmp_path: Path) -> ToolContext:
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    return ToolContext(tmp_path / "ws")
+
+
+def ocr_png(path: Path) -> Path:
+    """'orchestrator 42' drawn large, in a real TrueType font if the machine has one."""
+    from PIL import ImageFont
+
+    fonts = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf"]
+    found = next((f for f in fonts if Path(f).exists()), None)
+    font = ImageFont.truetype(found, 72) if found else ImageFont.load_default(size=72)
+    img = Image.new("RGB", (900, 200), "white")
+    ImageDraw.Draw(img).text((30, 50), "orchestrator 42", fill="black", font=font)
+    img.save(path)
+    return path
+
+
+def need_tesseract():
+    from orchestrator.tools.core import system_program
+
+    try:
+        system_program("tesseract", brew="tesseract", apt="tesseract-ocr", conda="tesseract")
+    except ToolError:
+        pytest.skip("tesseract is not installed")
+
+
+def test_new_tools_registered_and_not_code():
+    for name in ("image_edit", "ocr", "generate_image"):
+        print(name, BUILTIN_TOOLS[name].parameters["properties"])
+        assert name not in CODE_TOOLS
+    assert list(BUILTIN_TOOLS["image_edit"].parameters["properties"]) == [
+        "path", "output", "resize", "crop", "rotate", "format"]
+    assert list(BUILTIN_TOOLS["ocr"].parameters["properties"]) == ["path", "language"]
+    assert list(BUILTIN_TOOLS["generate_image"].parameters["properties"]) == [
+        "prompt", "output", "model", "size"]
+
+
+def test_image_edit_resize_crop_rotate(tmp_path):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (300, 120))
+    assert call("image_edit", ctx, path="a.png", output="r.png", resize=[100, 50]) == {
+        "output": "r.png", "width": 100, "height": 50}
+    assert call("image_edit", ctx, path="a.png", output="c.png", crop=[10, 20, 110, 70])["width"] == 100
+    out = call("image_edit", ctx, path="a.png", output="o.png", rotate=90)
+    print(out)
+    assert (out["width"], out["height"]) == (120, 300)
+    out = call("image_edit", ctx, path="a.png", output="o45.png", rotate=45)  # expand=True grows the canvas
+    assert 290 <= out["width"] <= 300 and 290 <= out["height"] <= 300  # (300+120)/sqrt(2), about 297
+    with Image.open(ctx.workspace / "r.png") as img:
+        assert img.size == (100, 50)
+
+
+def test_image_edit_applies_crop_then_resize_then_rotate(tmp_path):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (300, 120))
+    out = call("image_edit", ctx, path="a.png", output="x.png", crop=[0, 0, 200, 100], resize=[40, 20],
+               rotate=90)
+    assert out == {"output": "x.png", "width": 20, "height": 40}
+
+
+def test_image_edit_format_from_extension_or_argument(tmp_path):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (50, 50))
+    call("image_edit", ctx, path="a.png", output="b.jpg")
+    with Image.open(ctx.workspace / "b.jpg") as img:
+        assert img.format == "JPEG"
+    call("image_edit", ctx, path="a.png", output="c.img", format="webp")
+    with Image.open(ctx.workspace / "c.img") as img:
+        assert img.format == "WEBP"
+    call("image_edit", ctx, path="a.png", output="d.png", format="JPEG")  # the argument wins
+    with Image.open(ctx.workspace / "d.png") as img:
+        assert img.format == "JPEG"
+
+
+def test_image_edit_transparent_image_to_jpeg(tmp_path):
+    ctx = workspace(tmp_path)
+    Image.new("RGBA", (20, 20), (255, 0, 0, 128)).save(ctx.workspace / "t.png")
+    call("image_edit", ctx, path="t.png", output="t.jpg")
+    with Image.open(ctx.workspace / "t.jpg") as img:
+        assert img.format == "JPEG" and img.mode == "RGB"
+
+
+def test_image_edit_in_place_is_allowed_and_other_outputs_keep_the_input(tmp_path):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (200, 100))
+    call("image_edit", ctx, path="a.png", output="copy.png", resize=[10, 10])
+    with Image.open(ctx.workspace / "a.png") as img:
+        assert img.size == (200, 100)
+    assert call("image_edit", ctx, path="a.png", output="a.png", resize=[20, 10])["width"] == 20
+    with Image.open(ctx.workspace / "a.png") as img:
+        assert img.size == (20, 10)
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"crop": [0, 0, 301, 100]}, "crop"),
+    ({"crop": [50, 0, 50, 100]}, "crop"),
+    ({"crop": [-1, 0, 10, 10]}, "crop"),
+    ({"crop": [0, 0, 10]}, "crop"),
+    ({"resize": [0, 10]}, "resize"),
+    ({"resize": [10]}, "resize"),
+    ({"resize": [100000, 100000]}, "resize"),
+    ({"format": "nonsense"}, "format"),
+])
+def test_image_edit_bad_arguments(tmp_path, args, message):
+    ctx = workspace(tmp_path)
+    draw(ctx.workspace / "a.png", (300, 100))
+    with pytest.raises(ToolError, match=message) as err:
+        call("image_edit", ctx, path="a.png", output="out.png", **args)
+    print(err.value)
+    assert not (ctx.workspace / "out.png").exists()
+
+
+def test_image_edit_bad_files(tmp_path):
+    ctx = workspace(tmp_path)
+    (ctx.workspace / "t.txt").write_text("not an image")
+    draw(ctx.workspace / "a.png", (10, 10))
+    with pytest.raises(ToolError, match="no such file"):
+        call("image_edit", ctx, path="missing.png", output="o.png")
+    with pytest.raises(ToolError, match="not an image"):
+        call("image_edit", ctx, path="t.txt", output="o.png")
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call("image_edit", ctx, path="a.png", output="../o.png")
+    with pytest.raises(ToolError, match="format"):
+        call("image_edit", ctx, path="a.png", output="o.unknownext")
+
+
+@pytest.mark.parametrize("size", [(10_000, 10_000), (20_000, 10_000)])  # warning range, then error range
+def test_image_edit_refuses_decompression_bombs(tmp_path, size):
+    ctx = workspace(tmp_path)
+    Image.new("1", size).save(ctx.workspace / "bomb.png")  # a few KB on disk, 100+ million pixels
+    with pytest.raises(ToolError, match="too many pixels") as err:
+        call("image_edit", ctx, path="bomb.png", output="o.png", resize=[10, 10])
+    print(err.value)
+    assert not (ctx.workspace / "o.png").exists()
+
+
+def test_ocr_reads_text_from_an_image(tmp_path):
+    need_tesseract()
+    ctx = workspace(tmp_path)
+    ocr_png(ctx.workspace / "t.png")
+    result = call("ocr", ctx, path="t.png")
+    print(result)
+    assert "42" in result["text"]
+    assert "orchestrator" in result["text"].lower()
+
+
+def test_ocr_without_tesseract_says_how_to_install_it(tmp_path, monkeypatch):
+    ctx = workspace(tmp_path)
+    ocr_png(ctx.workspace / "t.png")
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(ToolError, match="brew install tesseract.*apt-get install -y tesseract-ocr.*conda"):
+        call("ocr", ctx, path="t.png")
+
+
+def test_ocr_errors(tmp_path):
+    need_tesseract()
+    ctx = workspace(tmp_path)
+    ocr_png(ctx.workspace / "t.png")
+    (ctx.workspace / "t.txt").write_text("x")
+    with pytest.raises(ToolError, match="no such file"):
+        call("ocr", ctx, path="missing.png")
+    with pytest.raises(ToolError, match="not an image"):
+        call("ocr", ctx, path="t.txt")
+    with pytest.raises(ToolError, match="language") as err:
+        call("ocr", ctx, path="t.png", language="zzz_not_a_language")
+    print(err.value)
+    with pytest.raises(ToolError, match="language"):
+        call("ocr", ctx, path="t.png", language="eng; rm -rf /")
+
+
+def test_generate_image_needs_a_key(tmp_path, monkeypatch):
+    ctx = workspace(tmp_path)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(ToolError, match="HF_TOKEN.*OPENAI_API_KEY") as err:
+        call("generate_image", ctx, prompt="a red circle", output="o.png")
+    print(err.value)
+    with pytest.raises(ToolError, match="OPENAI_API_KEY"):
+        call("generate_image", ctx, prompt="a red circle", output="o.png", model="openai:gpt-image-2")
+    with pytest.raises(ToolError, match="HF_TOKEN"):
+        call("generate_image", ctx, prompt="a red circle", output="o.png",
+             model="black-forest-labs/FLUX.1-schnell")
+    assert not (ctx.workspace / "o.png").exists()
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"size": "big"}, "size"),
+    ({"size": "0x512"}, "size"),
+    ({"prompt": "  "}, "prompt"),
+    ({"output": "o.unknownext"}, "format"),
+    ({"output": "../o.png"}, "outside the workspace"),
+])
+def test_generate_image_bad_arguments(tmp_path, monkeypatch, args, message):
+    ctx = workspace(tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "hf_not_a_real_token_0000")  # arguments are checked before any request
+    with pytest.raises(ToolError, match=message):
+        call("generate_image", ctx, **{"prompt": "a cat", "output": "o.png", **args})
+
+
+def test_generate_image_refuses_bytes_that_are_not_an_image():
+    from orchestrator.tools.images import _decoded
+
+    with pytest.raises(ToolError, match="not an image"):
+        _decoded(b"<html>quota exceeded</html>", "the provider")
+
+
+@pytest.mark.live
+@pytest.mark.network
+def test_generate_image_live(tmp_path):
+    if not (os.environ.get("HF_TOKEN") or os.environ.get("OPENAI_API_KEY")):
+        pytest.skip("neither HF_TOKEN nor OPENAI_API_KEY is set")
+    ctx = workspace(tmp_path)
+    ctx.fetch_timeout = 240
+    result = call("generate_image", ctx, prompt="a simple red circle on a white background",
+                  output="gen.png", size="512x512")
+    print(result)
+    assert result["output"] == "gen.png" and result["model"]
+    with Image.open(ctx.workspace / "gen.png") as img:
+        img.verify()

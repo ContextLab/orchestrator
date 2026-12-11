@@ -59,6 +59,7 @@ browser = [
 images = [
     "pillow>=10",
     "pytesseract>=0.3.10",
+    "huggingface_hub>=0.24",  # generate_image (the hf extra adds the heavy libraries)
 ]
 audio = [
     "faster-whisper>=1.0",
