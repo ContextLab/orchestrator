@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +22,8 @@ from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
 LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
 LOCK_RETRY = 0.01
+TEMP_NAME = re.compile(r"\..+\.tmp")  # see _replace_text
+BOOKKEEPING = ("memory.json", "tasks.json")
 SCOPES = ("step", "run", "pipeline", "global")
 TASK_STATUSES = ("pending", "in_progress", "done")
 
@@ -68,25 +71,57 @@ def _step_folder(step_path: str) -> str:
 
 
 def _pad_dir(scope: str, pad: str, ctx: ToolContext) -> Path:
-    if scope == "step":
-        return ctx.workspace / ".scratch" / "step" / _step_folder(ctx.step_path)
-    if scope == "run":
-        return ctx.workspace / ".scratch" / "run"
+    """The pad's folder; it may not be, or lie below, a symlink (and a workspace pad stays inside it)."""
+    if scope in ("step", "run"):
+        relative = ".scratch/step/" + _step_folder(ctx.step_path) if scope == "step" else ".scratch/run"
+        ctx.path(relative)  # ToolError if a symlink leads out of the workspace
+        return _without_symlinks(ctx.workspace, Path(relative))
     if scope == "pipeline":
         if not ctx.pipeline_name:
             raise ToolError("pipeline scope needs a pipeline name, and this run has none")
-        return ctx.data_dir / "scratch" / "pipeline" / _step_folder(ctx.pipeline_name)
+        return _without_symlinks(ctx.data_dir, Path("scratch/pipeline") / _step_folder(ctx.pipeline_name))
     if scope == "global":
-        return ctx.data_dir / "scratch" / "global" / _safe_name(pad, "pad name")
+        return _without_symlinks(ctx.data_dir, Path("scratch/global") / _safe_name(pad, "pad name"))
     raise ToolError(f"unknown scope '{scope}': use one of {', '.join(SCOPES)}")
 
 
-def _inside(root: Path, relative: str) -> Path:
-    """Resolve a path inside the pad; refuse paths that escape it."""
-    candidate = (root / relative).resolve()
-    resolved = root.resolve()
-    if candidate != resolved and resolved not in candidate.parents:
+def _without_symlinks(base: Path, relative: Path) -> Path:
+    """``base / relative``, refusing it when any component of ``relative`` is a symlink."""
+    current = base
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ToolError(f"'{relative}' contains a symlink, which the scratchpad refuses")
+    return current
+
+
+def _is_reserved(relative: Path) -> bool:
+    """The pad's lock file and the temp files of atomic writes (top level of the pad)."""
+    return len(relative.parts) == 1 and (relative.name == ".lock" or TEMP_NAME.fullmatch(relative.name))
+
+
+def _is_bookkeeping(relative: Path) -> bool:
+    """Files other tools keep in the pad: not listed by scratchpad."""
+    return _is_reserved(relative) or relative.as_posix() in BOOKKEEPING
+
+
+def _confined(root: Path, relative: str) -> Path:
+    """Resolve a path inside the pad; refuse paths that escape it or pass through a symlink."""
+    lexical = Path(os.path.normpath(root / relative))
+    if lexical != root and root not in lexical.parents:
         raise ToolError(f"path '{relative}' is outside the scratchpad")
+    _without_symlinks(root, lexical.relative_to(root))
+    candidate = lexical.resolve()
+    if candidate != root.resolve() and root.resolve() not in candidate.parents:
+        raise ToolError(f"path '{relative}' is outside the scratchpad")
+    return candidate
+
+
+def _inside(root: Path, relative: str) -> Path:
+    """A file the agent may name: inside the pad, and neither the pad itself nor reserved."""
+    candidate = _confined(root, relative)
+    if candidate == root.resolve() or _is_reserved(candidate.relative_to(root.resolve())):
+        raise ToolError(f"path '{relative}' is not a file the scratchpad tool may use")
     return candidate
 
 
@@ -95,7 +130,7 @@ def _locked(root: Path, label: str) -> Iterator[None]:
     """Hold the pad's exclusive write lock; ToolError if another writer keeps it for 30 s."""
     root.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + LOCK_TIMEOUT
-    with open(root / ".lock", "a") as handle:
+    with open(_confined(root, ".lock"), "a") as handle:
         while True:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -113,9 +148,14 @@ def _locked(root: Path, label: str) -> Iterator[None]:
 def _replace_text(path: Path, text: str) -> None:
     """Write a file so that readers never see it half written."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(text)
-    os.replace(temp, path)
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def _read_json(path: Path, default: object) -> object:
@@ -123,54 +163,56 @@ def _read_json(path: Path, default: object) -> object:
 
 
 def scratchpad(action: str, scope: str = "run", pad: str = "shared", path: str | None = None,
-               text: str | None = None, context: ToolContext | None = None) -> ScratchpadResult:
+               text: str | None = None, *, context: ToolContext) -> ScratchpadResult:
     """Read, append to, write, list or delete files in a scratchpad folder that outlives a single
     step. Scopes: step (this step only), run (the whole run), pipeline (every run of this pipeline)
     and global (shared by all pipelines; 'pad' names the pad, other scopes ignore it). 'path' is a
     file inside the pad and defaults to notes.md. Writes are locked, so parallel steps can share a pad."""
-    assert context is not None
     root = _pad_dir(scope, pad, context)
     label = pad if scope == "global" else scope
     name = path or "notes.md"
     result: ScratchpadResult = {"scope": scope, "pad": pad, "path": name, "text": None, "files": None}
     if action == "list":
         result["files"] = sorted(str(p.relative_to(root)) for p in root.rglob("*")
-                                 if p.is_file() and p.name != ".lock") if root.is_dir() else []
+                                 if p.is_file() and not _is_bookkeeping(p.relative_to(root))
+                                 ) if root.is_dir() else []
         return result
     target = _inside(root, name)
-    if action == "read":
-        if not target.is_file():
-            raise ToolError(f"no such file in the scratchpad: {name}")
-        result["text"] = target.read_text(errors="replace")
-    elif action in ("append", "write"):
-        if text is None:
-            raise ToolError(f"'{action}' needs 'text'")
-        with _locked(root, label):
-            if action == "append":
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with open(target, "a") as handle:
-                    handle.write(text)
-            else:
-                _replace_text(target, text)
-    elif action == "delete":
-        with _locked(root, label):
+    try:
+        if action == "read":
             if not target.is_file():
                 raise ToolError(f"no such file in the scratchpad: {name}")
-            target.unlink()
-    else:
-        raise ToolError(f"unknown action '{action}': use read, append, write, list or delete")
+            result["text"] = target.read_text(errors="replace")
+        elif action in ("append", "write"):
+            if text is None:
+                raise ToolError(f"'{action}' needs 'text'")
+            with _locked(root, label):
+                if action == "append":
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with open(target, "a") as handle:
+                        handle.write(text)
+                else:
+                    _replace_text(target, text)
+        elif action == "delete":
+            with _locked(root, label):
+                if not target.is_file():
+                    raise ToolError(f"no such file in the scratchpad: {name}")
+                target.unlink()
+        else:
+            raise ToolError(f"unknown action '{action}': use read, append, write, list or delete")
+    except OSError as err:
+        raise ToolError(f"{name}: {err.strerror or err}") from err
     return result
 
 
 def memory(action: str, key: str | None = None, value: str | None = None, scope: str = "run",
-           pad: str = "shared", context: ToolContext | None = None) -> MemoryResult:
+           pad: str = "shared", *, context: ToolContext) -> MemoryResult:
     """Remember and recall string values by key, kept in memory.json in a scratchpad folder (same
     scopes and 'pad' as the scratchpad tool). Actions: get (value is null if the key is unset), set,
-    delete and list (all keys)."""
-    assert context is not None
+    delete and list (all keys). Pass structured values as JSON text."""
     root = _pad_dir(scope, pad, context)
     label = pad if scope == "global" else scope
-    store = root / "memory.json"
+    store = _confined(root, "memory.json")
     result: MemoryResult = {"scope": scope, "pad": pad, "key": key, "value": None, "keys": None}
     if action in ("get", "set", "delete") and key is None:
         raise ToolError(f"'{action}' needs 'key'")
@@ -195,13 +237,12 @@ def memory(action: str, key: str | None = None, value: str | None = None, scope:
 
 
 def task_list(action: str, task: str | None = None, task_id: int | None = None,
-              status: str | None = None, context: ToolContext | None = None) -> TaskListResult:
+              status: str | None = None, *, context: ToolContext) -> TaskListResult:
     """Keep a to-do list for this run. Actions: add (needs 'task'; status defaults to pending), update
     (needs 'task_id'; give a new 'status' of pending, in_progress or done and/or a new 'task' text),
     delete (needs 'task_id') and list. Always returns the full list."""
-    assert context is not None
     root = _pad_dir("run", "", context)
-    store = root / "tasks.json"
+    store = _confined(root, "tasks.json")
     if action == "list":
         return {"tasks": _read_json(store, [])}
     if action not in ("add", "update", "delete"):

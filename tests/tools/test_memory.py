@@ -140,6 +140,74 @@ def test_path_escape_refused(tmp_path):
         call(ctx, "scratchpad", action="write", path="/etc/x", text="t")
 
 
+def test_pad_root_and_bookkeeping_paths_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", text="n")
+    call(ctx, "memory", action="set", key="k", value="v")
+    call(ctx, "task_list", action="add", task="t")
+    lock = ctx.workspace / ".scratch/run/.lock"
+    inode = lock.stat().st_ino
+    for action in ("read", "write", "append", "delete"):
+        for path in (".", "./", ".lock", "sub/..", ".notes.md.abc123.tmp"):
+            with pytest.raises(ToolError, match="may use"):
+                call(ctx, "scratchpad", action=action, path=path, text="t")
+    assert lock.stat().st_ino == inode
+    assert not list(ctx.workspace.glob(".scratch/.*.tmp"))
+    assert call(ctx, "scratchpad", action="list")["files"] == ["notes.md"]
+
+
+def test_path_through_a_file_is_a_tool_error(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", text="n")
+    with pytest.raises(ToolError):
+        call(ctx, "scratchpad", action="write", path="notes.md/x", text="t")
+
+
+def test_symlinked_scratch_folder_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / ".scratch").symlink_to(outside)
+    for name, args in (("scratchpad", {"action": "write", "text": "t"}),
+                       ("memory", {"action": "set", "key": "k", "value": "v"}),
+                       ("task_list", {"action": "add", "task": "t"})):
+        with pytest.raises(ToolError):
+            call(ctx, name, **args)
+    assert list(outside.iterdir()) == []
+
+
+def test_symlinked_pad_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    pads = tmp_path / "data/scratch/global"
+    pads.mkdir(parents=True)
+    (pads / "evil").symlink_to(outside)
+    with pytest.raises(ToolError, match="symlink"):
+        call(ctx, "scratchpad", action="write", scope="global", pad="evil", text="t")
+    assert list(outside.iterdir()) == []
+
+
+def test_symlink_planted_inside_pad_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", text="n")
+    pad = ctx.workspace / ".scratch/run"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious")
+    (pad / "notes.md").unlink()
+    (pad / "notes.md").symlink_to(victim)
+    (pad / "memory.json").symlink_to(victim)
+    (pad / ".lock").unlink()
+    (pad / ".lock").symlink_to(victim)
+    for action in ("write", "append", "delete", "read"):
+        with pytest.raises(ToolError, match="symlink"):
+            call(ctx, "scratchpad", action=action, text="pwned")
+    with pytest.raises(ToolError, match="symlink"):
+        call(ctx, "memory", action="set", key="k", value="v")
+    assert victim.read_text() == "precious"
+    assert not list(pad.glob(".*.tmp"))
+
+
 def test_bad_arguments(tmp_path):
     ctx = make_ctx(tmp_path)
     with pytest.raises(ToolError, match="unknown action"):
