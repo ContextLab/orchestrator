@@ -72,6 +72,11 @@ steps:
         unstructured text (web pages, articles, prose: which events a page lists, what a paper
         claims) are read by a model, which quotes the source for each fact; code fetches the text
         before and filters the extracted facts after.
+        When code prepares evidence for a model's judgement, it gives the complete evidence, not only
+        what a code heuristic flagged: every distinct value of a category with its count, the range
+        and median of each number (by group where there are groups) and its few lowest and highest
+        values, where unit mix-ups and typos show. The model is there to find
+        what the heuristic missed.
         If a step would give a model work that code can do exactly, split it: code does the exact
         part, the model only the judgement (a model gives scores; code sorts and filters by them).
         Judgement about each item of a list (rate, summarize, classify) is a for_each with one item
@@ -104,6 +109,15 @@ steps:
         * Length limits on text a model writes are in words, not characters (models cannot count
           characters). The instruction asks for a target ("about 30 words"); the code check allows
           half as much again (at most 45), so it catches a runaway answer, not a near miss.
+        * Missing data is never filled with invented values (a mean, the most common value, a guess)
+          unless the outline asks for it: leave it missing or drop the row, and log which.
+        * A flag or filter must be able to tell items apart. A model asked for caveats or
+          uncertainties always lists some, so never flag on whether that list is empty; flag on
+          what varies: independent judgements that disagree, explicit low confidence, a score near a
+          cut-off.
+        * Numbers that a model will write into text for people are rounded by code first (3
+          significant figures, or what the outline asks), so a check that every number comes from
+          the data still holds and the text stays readable.
         * A check must be able to fail. Never fill a missing value with a placeholder that passes it
           ("date not confirmed", "unknown", an empty string): an item that does not meet a
           requirement is dropped, and too few items left fails the step with a clear message.
