@@ -35,10 +35,13 @@ class ToolContext:
     processes: dict[str, Any] = field(default_factory=dict)
 
     async def close(self) -> None:
-        """Kill every background process left running and wait for each to exit."""
+        """Kill every background process left running and wait (up to 5 s each) for it to exit."""
         for proc in self.processes.values():
             if proc.returncode is None:
-                await _kill_group(proc)
+                try:
+                    await asyncio.wait_for(_kill_group(proc), 5)
+                except TimeoutError:
+                    pass
         self.processes.clear()
 
     def path(self, relative: str) -> Path:
@@ -86,8 +89,11 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 async def _kill_group(proc: asyncio.subprocess.Process) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    except OSError:  # not a group leader (started without its own session): kill just the process
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
     await proc.wait()
 
 

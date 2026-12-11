@@ -306,7 +306,8 @@ def lookup_gene(symbol: str, species: str | None) -> dict:
 A parameter named `workspace` receives the workspace path, and one named `context` receives the
 run's `ToolContext` (`run_id`, `step_path`, `pipeline_name`, `workspace`, `data_dir`). Neither is shown
 to the model. Function steps can ask for `workspace` the same way. A `TypedDict` return annotation
-becomes the tool's result type, so later steps can refer to its fields; other return types are `any`.
+becomes the tool's result type, so later steps can refer to its fields; `str`, `int`, `float`, `bool`,
+`list[...]` and optional returns map to the matching type, and anything else is `any`.
 
 ## Models
 

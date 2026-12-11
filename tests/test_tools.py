@@ -138,6 +138,20 @@ def test_close_kills_background_processes(ctx):
     assert ctx.processes == {}
 
 
+def test_close_kills_process_without_its_own_session(ctx):
+    async def scenario():
+        proc = await asyncio.create_subprocess_exec("sleep", "60")  # no start_new_session
+        ctx.processes["plain"] = proc
+        start = time.time()
+        await ctx.close()
+        return proc, time.time() - start
+
+    proc, seconds = asyncio.run(scenario())
+    print(proc.returncode, seconds)
+    assert proc.returncode is not None
+    assert seconds < 5
+
+
 @pytest.mark.network
 def test_web_fetch_real_page(ctx):
     result = call(ctx, "web_fetch", url="https://example.com/")
