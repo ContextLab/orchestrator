@@ -58,7 +58,7 @@ steps:
         (a Python literal, or null if the caller must pass it). Only what the task needs is required;
         an option the task does not mention has a default (encoding "utf-8", limit 20), and
         parameters with defaults come last. Do not list `workspace`: a function that reads or writes
-        files also takes `workspace: str`, which the run fills in, and its file paths are relative
+        files also takes a keyword-only `workspace: str`, which the run fills in, and its file paths are relative
         to the workspace.
       - result_fields: the fields of the dict it returns, each with a name, a Python type and a
         description. Return what a later step would use: the numbers or items asked for, and the
@@ -90,8 +90,8 @@ steps:
 
       Rules for {{name}}.py:
       - It defines exactly one public function, `{{name}}`, with the plan's parameters in order, each
-        with a type annotation and the plan's default if it has one, followed by `workspace: str`
-        (without a default) if it reads or writes files. Any other
+        with a type annotation and the plan's default if it has one, followed by
+        `*, workspace: str` (keyword-only, without a default) if it reads or writes files. Any other
         function's name starts with _.
       - It returns an instance of a TypedDict class defined in the file with class syntax
         (`from typing import TypedDict`), whose fields are the plan's result fields, and its return
@@ -113,7 +113,8 @@ steps:
       - It does `from {{name}} import {{name}}`.
       - It carries out every test in the plan's test_plan. A test of a failure case calls
         `{{name}}` inside `pytest.raises(...)`.
-      - The workspace of a test is a tempfile.TemporaryDirectory(); pass it as `workspace`.
+      - The workspace of a test is a tempfile.TemporaryDirectory(); pass it by keyword,
+        `workspace=...`.
     inputs:
       description: $inputs.description
       plan: $plan
@@ -134,7 +135,7 @@ steps:
             Approve only if:
             - the function does what the task asks, for every case in the plan;
             - its parameters (with their defaults) and result fields are the plan's. A final
-              `workspace: str` parameter is not in the plan on purpose: the run fills it in for a
+              keyword-only `*, workspace: str` parameter is not in the plan on purpose: the run fills it in for a
               function that reads or writes files;
             - each failure case raises an exception with a clear message, or is handled as the plan
               says; nothing returns an empty or partial result as if it were complete;

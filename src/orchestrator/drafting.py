@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from ._lazy import lazy_import
 from .tools import BUILTIN_TOOLS
 from .validate import problems
 
@@ -131,7 +132,8 @@ def tool_passes_tests(output: dict[str, Any], name: str, run: bool = True, model
 def _module_passes_tests(module: str, code: str, tests: str, run: bool, model: str,
                          extra_files: dict[str, str] | None = None) -> list[str]:
     """Syntax, a test calling every public function of ``<module>.py``, and (if ``run``) the tests in
-    ``test_<module>.py`` passing in a throwaway home folder, beside ``extra_files``."""
+    ``test_<module>.py`` passing in a throwaway home folder, beside ``extra_files``. Running them
+    needs pytest (the ``build`` extra, installed on demand), else a ToolError says how to install it."""
     found = []
     for name, source in ((f"{module}.py", code), (f"test_{module}.py", tests)):
         try:
@@ -145,6 +147,7 @@ def _module_passes_tests(module: str, code: str, tests: str, run: bool, model: s
         return [f"no test calls {', '.join(untested)} in test_{module}.py"]
     if not run:
         return []
+    lazy_import("pytest", "build", "running drafted tests")  # written tests may use pytest.raises
     with tempfile.TemporaryDirectory() as tmp:
         files = {**(extra_files or {}), f"{module}.py": code, f"test_{module}.py": tests}
         for name, text in files.items():
@@ -283,8 +286,9 @@ def code_rules() -> str:
 - Standard library first (urllib.request, json, csv, xml.etree.ElementTree, statistics, re,
   datetime ...). Type hints and a docstring on every function.
 - Arguments and return values are plain JSON-like data (str, int, float, bool, list, dict).
-- A function that reads or writes files takes a `workspace: str` argument (the run fills it in) and
-  resolves relative paths inside it.
+- A function that reads or writes files takes a keyword-only `workspace: str` argument, last and
+  after `*` (`def f(path: str, limit: int = 20, *, workspace: str)`); the run fills it in, and the
+  function resolves relative paths inside it. Tests pass it by keyword: `f("a.txt", workspace=tmp)`.
 - Raise an exception with a clear message on failure (network error, bad response, nothing parsed
   from a non-empty response); never return an empty or partial result as if it were complete. Web
   requests set a User-Agent and a timeout, and retry once on a transient error.
@@ -299,7 +303,7 @@ def code_rules() -> str:
 # ------------------------------------------------------------------ the tool builder (tool.yaml)
 TOOL_PIPELINE = Path(__file__).parent / "pipelines" / "tool.yaml"
 
-_NOT_TOOL_EXTRAS = {"all", "dev", "docs", "examples"}  # extras that hold no tool libraries
+_NOT_TOOL_EXTRAS = {"all", "build", "dev", "docs", "examples"}  # extras that hold no tool libraries
 
 
 def optional_libraries() -> str:

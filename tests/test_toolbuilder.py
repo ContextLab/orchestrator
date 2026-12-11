@@ -38,7 +38,7 @@ class WordCount(TypedDict):
     words: int
 
 
-def word_count(path: str, workspace: str, encoding: str = "utf-8") -> WordCount:
+def word_count(path: str, encoding: str = "utf-8", *, workspace: str) -> WordCount:
     """Count the whitespace-separated words in a text file in the workspace."""
     file = Path(workspace, path).resolve()
     if not file.is_relative_to(Path(workspace).resolve()):
@@ -62,7 +62,7 @@ from word_count import word_count
 def test_counts_words():
     with tempfile.TemporaryDirectory() as ws:
         Path(ws, "a.txt").write_text("one two\\nthree")
-        got = word_count("a.txt", ws)
+        got = word_count("a.txt", workspace=ws)
         print(got)
         assert got == {"path": "a.txt", "words": 3}
 
@@ -70,7 +70,7 @@ def test_counts_words():
 def test_refuses_paths_outside():
     with tempfile.TemporaryDirectory() as ws:
         with pytest.raises(ValueError):
-            word_count("../x.txt", ws)
+            word_count("../x.txt", workspace=ws)
 '''
 
 
@@ -125,14 +125,14 @@ def test_tool_problems_checks_the_interface():
         "exactly one public function, 'word_count' (it defines: word_count, read)":
             CODE.replace("_read", "read"),
         "(it defines: none)": CODE.replace("def word_count", "def _count"),
-        "without a type annotation: path": CODE.replace("path: str, workspace", "path, workspace"),
+        "without a type annotation: path": CODE.replace("path: str, encoding", "path, encoding"),
         "TypedDict class defined in word_count.py (class Result(TypedDict): ...), not dict":
             CODE.replace("-> WordCount", "-> dict"),
         "needs a docstring": CODE.replace('"""Count the whitespace-separated words in a text file in '
                                           'the workspace."""', ""),
         "import numpy, requests with orchestrator._lazy.lazy_import":
             "import requests\nfrom numpy.linalg import norm\nimport os.path\n" + CODE,
-        "*args or **kwargs": CODE.replace('"utf-8")', '"utf-8", **kw: str)'),
+        "*args or **kwargs": CODE.replace('"utf-8", *, workspace', '"utf-8", *kw: str, workspace'),
     }
     for expected, code in cases.items():
         found = tool_problems({"code": code}, "word_count")
@@ -158,6 +158,45 @@ def test_tool_passes_tests_runs_the_written_tests():
     broken = tool_passes_tests(dict(ok, tests="def test_x(:\n"), "word_count")
     print(broken)
     assert broken and broken[0].startswith("test_word_count.py line 1")
+
+
+def test_running_written_tests_without_pytest_says_how_to_install_it(tmp_path):
+    """With pytest really absent (a copy of site-packages without it, run with ``python -S``) and
+    auto-install off, running written tests fails with the install command, for draft and tool alike."""
+    import site
+
+    packages = Path(next(p for p in site.getsitepackages() if p.endswith("site-packages")))
+    hidden = {"pytest", "_pytest", "py.py"}
+    sandbox = tmp_path / "site"
+    sandbox.mkdir()
+    for entry in packages.iterdir():
+        if entry.name not in hidden and not entry.name.startswith("pytest-"):
+            (sandbox / entry.name).symlink_to(entry)
+    src = Path(__file__).resolve().parents[1] / "src"
+    script = f"""
+import importlib.util
+from orchestrator.drafting import helpers_pass_tests, tool_passes_tests
+from orchestrator.tools import ToolError
+assert importlib.util.find_spec("pytest") is None, "pytest is still importable"
+for check in (lambda: tool_passes_tests({{"code": {CODE!r}, "tests": {TESTS!r}}}, "word_count"),
+              lambda: helpers_pass_tests({{"yaml": "", "helpers": {CODE!r}, "tests": {TESTS!r}}})):
+    try:
+        check()
+    except ToolError as exc:
+        print("ToolError:", exc)
+    else:
+        print("no error")
+"""
+    env = {**os.environ, "PYTHONPATH": f"{src}{os.pathsep}{sandbox}", "ORCHESTRATOR_AUTO_INSTALL": "0"}
+    proc = subprocess.run([sys.executable, "-S", "-c", script], capture_output=True, text=True, env=env,
+                          timeout=120)
+    print(proc.stdout, proc.stderr[-2000:])
+    if "pytest is still importable" in proc.stderr:
+        pytest.skip("pytest could not be hidden from a child interpreter here")
+    assert proc.returncode == 0
+    lines = proc.stdout.splitlines()
+    assert len(lines) == 2 and all(line.startswith("ToolError:") for line in lines)
+    assert all('pip install "orchestrator[build]"' in line for line in lines)
 
 
 def test_save_tool_writes_both_files_where_pipelines_find_them(tmp_path):

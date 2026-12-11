@@ -84,6 +84,10 @@ mcp = [
 research = [
     "feedparser>=6",
 ]
+# runs the tests that `orchestrator draft` and `orchestrator tool new` write; installed on demand
+build = [
+    "pytest>=8",
+]
 all = [
     "pypdf>=4",
     "python-docx>=1.1",

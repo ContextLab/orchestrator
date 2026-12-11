@@ -80,6 +80,7 @@ The helpers' tests make real calls (network requests, files) on your machine whi
 run in a temporary folder, which is also their home folder, with your environment (API keys included) and are not sandboxed: they can
 reach the network and your files. A test that must call a model finds its name in
 `ORCHESTRATOR_TEST_MODEL`: the new pipeline's model (see `--model`).
+Running them needs pytest, the `build` extra, which is installed on first use.
 `--no-test` skips running them; they are still checked for syntax and for a test per function.
 `helpers.py` and `test_helpers.py` are written beside the `-o` file (without `-o`, in the run folder),
 and the pipeline needs `helpers.py` beside it to run. Read the helpers as you would read the YAML.
@@ -116,7 +117,8 @@ saved tool: `tools/word_count.py`, which defines the function `word_count`, and
      parameters and a docstring. It returns a `TypedDict` class defined in the file, and it imports
      libraries outside the standard library only through `orchestrator._lazy.lazy_import`;
    - the tests, which run as `draft` runs a pipeline's helper tests: in a temporary folder that is
-     also their home folder, with your environment, making real calls;
+     also their home folder, with your environment, making real calls (pytest, the `build` extra, is
+     installed on first use);
    - an independent reviewer, which compares the code and tests with the description and the plan.
 3. Code saves both files.
 

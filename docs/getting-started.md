@@ -17,6 +17,7 @@ Optional extras:
 | `examples` | pandas and matplotlib, which the data-analysis example's agent uses |
 | `dev` | pytest and ruff, for running the tests |
 | `docs` | Sphinx and its extensions, for building this documentation |
+| `build` | pytest, which runs the tests that `orchestrator draft` and `orchestrator tool new` write (installed on first use) |
 | `documents`, `data`, `stats`, `plot`, `notebooks`, `browser`, `images`, `audio`, `video`, `hf`, `embeddings`, `devices`, `mcp`, `research` | the libraries behind one category of tools |
 | `all` | every tool category above |
 
