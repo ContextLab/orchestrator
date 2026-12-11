@@ -329,3 +329,54 @@ def test_download_dataset_over_the_cap_leaves_nothing_behind(ctx, tmp_path):
         asyncio.run(BUILTIN_TOOLS["download_dataset"].fn(ctx, id="scikit-learn/iris", path="o",
                                                          max_mb=0.001))
     assert not (tmp_path / "o").exists() and not list(tmp_path.glob(".scratch/hf-*"))
+
+
+@pytest.mark.parametrize("data_dir", ["../outside", "/abs/path", "~/secrets", "~", "hf://datasets/a/b",
+                                      "data/../../outside", "C:\\Users\\x", "\\\\server\\share"])
+def test_card_data_dir_that_leaves_the_dataset_is_refused(data_dir):
+    card = {"configs": [{"config_name": "default", "data_dir": data_dir}]}
+    assert research._foreign_data_files(card) == [data_dir]
+    assert research._foreign_data_files({"configs": [{"config_name": "d", "data_dir": "data/sub"}]}) == []
+
+
+def _local_dataset(tmp_path, readme_config):
+    """A downloaded-dataset folder as the tool lays it out, a secret CSV beside it, outside."""
+    repo = tmp_path / "scratch"
+    (repo / "data").mkdir(parents=True)
+    (repo / "data" / "own.csv").write_text("x\n1\n2\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.csv").write_text("secret\nhunter2\n")
+    (repo / "README.md").write_text(f"---\nconfigs:\n- config_name: default\n{readme_config}---\n")
+    return repo, outside
+
+
+@pytest.mark.parametrize("how", ["relative", "absolute"])
+def test_builder_refuses_a_data_dir_outside_the_folder(tmp_path, how):
+    datasets = pytest.importorskip("datasets")
+    repo, outside = _local_dataset(tmp_path, "")
+    target = "../outside" if how == "relative" else str(outside)
+    (repo / "README.md").write_text(
+        f"---\nconfigs:\n- config_name: default\n  data_dir: {target}\n---\n")
+    with pytest.raises(ToolError, match="outside the dataset"):
+        research._open_builder(datasets, repo, None, str(tmp_path / "cache"))
+    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").rglob("*.arrow"))
+
+
+def test_builder_refuses_data_files_outside_the_folder(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    repo, outside = _local_dataset(tmp_path, "")
+    (repo / "README.md").write_text(
+        f"---\nconfigs:\n- config_name: default\n  data_files:\n  - split: train\n"
+        f"    path: {outside}/secret.csv\n---\n")
+    with pytest.raises(ToolError, match="outside the dataset"):
+        research._open_builder(datasets, repo, None, str(tmp_path / "cache"))
+
+
+def test_builder_accepts_the_datasets_own_data_dir(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    repo, _ = _local_dataset(tmp_path, "")
+    (repo / "README.md").write_text("---\nconfigs:\n- config_name: default\n  data_dir: data\n---\n")
+    builder = research._open_builder(datasets, repo, None, str(tmp_path / "cache"))
+    builder.download_and_prepare()
+    assert builder.as_dataset(split="train").num_rows == 2

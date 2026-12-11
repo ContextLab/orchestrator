@@ -492,14 +492,22 @@ def _tree_bytes(folder: Any) -> int:
     return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file() and not f.is_symlink())
 
 
+def _leaves_folder(value: str) -> bool:
+    """Whether a path or URL from a dataset card could point outside the dataset's folder: a URL
+    (``hf://``, ``https://``), an absolute path (also Windows style), ``~`` or a ``..`` segment."""
+    parts = value.replace("\\", "/").split("/")
+    return ("://" in value or value.startswith(("/", "~", "\\")) or ".." in parts
+            or re.match(r"[A-Za-z]:", value) is not None)
+
+
 def _foreign_data_files(card: dict[str, Any]) -> list[str]:
-    """The ``data_files`` entries of a dataset card's configs that leave the dataset: URLs (``hf://``,
-    ``https://``), absolute paths and ``..`` paths. ``datasets`` would fetch those from elsewhere."""
+    """Every string in a dataset card's configs (``data_files``, ``data_dir`` and any other key, since
+    ``datasets`` reads paths from them) that could leave the dataset: see ``_leaves_folder``."""
     found: list[str] = []
 
     def walk(value: Any) -> None:
         if isinstance(value, str):
-            if "://" in value or value.startswith("/") or ".." in value.split("/"):
+            if _leaves_folder(value):
                 found.append(value)
         elif isinstance(value, list):
             for item in value:
@@ -509,8 +517,32 @@ def _foreign_data_files(card: dict[str, Any]) -> list[str]:
                 walk(item)
 
     for config in card.get("configs") or []:
-        walk(config.get("data_files") if isinstance(config, dict) else None)
+        walk(config)
     return found
+
+
+def _open_builder(datasets: Any, folder: Any, config: str | None, cache_dir: str) -> Any:
+    """The ``datasets`` builder for the downloaded dataset in ``folder``, once every data file it
+    resolved (from the card's ``data_files`` and ``data_dir``, however spelled) is checked to lie
+    inside ``folder``: the card was already screened, this checks what ``datasets`` actually chose,
+    before any of it is read."""
+    builder = datasets.load_dataset_builder(str(folder), config, cache_dir=cache_dir)
+    root = folder.resolve()
+    chosen = [str(f) for files in (builder.config.data_files or {}).values() for f in files]
+    if builder.config.data_dir:
+        chosen.append(str(builder.config.data_dir))
+    stray = []
+    for name in chosen:
+        try:
+            inside = "://" not in name and (root / name).resolve().is_relative_to(root)
+        except (OSError, ValueError):
+            inside = False
+        if not inside:
+            stray.append(name)
+    if stray:
+        raise ToolError(f"the dataset's card points at files outside the dataset ({stray[:3]}): the tool "
+                        "only reads a dataset's own files")
+    return builder
 
 
 async def dataset_search(query: str, source: str = "huggingface", limit: int = 20, *,
@@ -608,7 +640,9 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
     def load_and_write() -> list[str]:
         datasets.disable_progress_bars()
         # an absolute folder: it can only be that folder, never a same-named local folder or the Hub
-        loaded = datasets.load_dataset(str(scratch), config, split=split, cache_dir=str(scratch / ".cache"))
+        builder = _open_builder(datasets, scratch, config, str(scratch / ".cache"))
+        builder.download_and_prepare()  # local files only: nothing is fetched
+        loaded = builder.as_dataset(split=split)
         parts = {split: loaded} if split else dict(loaded)
         out.mkdir(parents=True, exist_ok=True)
         written: list[str] = []
