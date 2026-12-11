@@ -1,0 +1,247 @@
+"""VCS tools, run for real: git on repositories in tmp_path, and live tests that push a branch to and
+open an issue in a throwaway GitHub repository named by ORCHESTRATOR_TEST_REPO."""
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import uuid
+
+import pytest
+
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+
+
+def call(ctx: ToolContext, name: str, **args):
+    return asyncio.run(BUILTIN_TOOLS[name].fn(ctx, **args))
+
+
+def git(ctx: ToolContext, action: str, **args):
+    out = call(ctx, "git", action=action, args=json.dumps(args))
+    print(action, args, "->", out)
+    return out
+
+
+def sh(cwd, *argv):
+    return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    sh(ws, "git", "init", "-q", "-b", "main")
+    sh(ws, "git", "config", "user.name", "Test User")
+    sh(ws, "git", "config", "user.email", "test@example.com")
+    sh(ws, "git", "config", "commit.gpgsign", "false")
+    return ToolContext(ws)
+
+
+def test_registered_and_code_tools():
+    assert {"git", "github"} <= set(BUILTIN_TOOLS)
+    assert {"git", "github"} <= CODE_TOOLS
+
+
+def test_status_commit_log_flow(ctx):
+    empty = git(ctx, "status")
+    assert empty["branch"] == "main" and empty["untracked"] == [] and empty["staged"] == []
+    assert git(ctx, "log")["commits"] == []  # no commits yet is a true empty answer
+    (ctx.workspace / "a.txt").write_text("one\n")
+    (ctx.workspace / "b.txt").write_text("two\n")
+    st = git(ctx, "status")
+    assert sorted(st["untracked"]) == ["a.txt", "b.txt"]
+    assert git(ctx, "add", paths=["a.txt"])["added"] == ["a.txt"]
+    st = git(ctx, "status")
+    assert st["staged"] == [{"path": "a.txt", "status": "A"}] and st["untracked"] == ["b.txt"]
+    assert "+one" in git(ctx, "diff", staged=True)["diff"]
+    done = git(ctx, "commit", message="Add a\n\nbody line")
+    assert done["subject"] == "Add a" and done["branch"] == "main" and len(done["commit"]) == 40
+    (ctx.workspace / "a.txt").write_text("one\nchanged\n")
+    st = git(ctx, "status")
+    assert st["unstaged"] == [{"path": "a.txt", "status": "M"}]
+    assert "+changed" in git(ctx, "diff", paths=["a.txt"])["diff"]
+    commits = git(ctx, "log", n=5)["commits"]
+    assert [c["subject"] for c in commits] == ["Add a"]
+    assert commits[0]["hash"] == done["commit"] and commits[0]["author"] == "Test User"
+    assert git(ctx, "log", path="b.txt")["commits"] == []
+
+
+def test_message_is_never_run_by_a_shell(ctx):
+    (ctx.workspace / "a.txt").write_text("x\n")
+    git(ctx, "add", paths=["a.txt"])
+    message = "$(touch pwned) `touch pwned2`; touch pwned3"
+    git(ctx, "commit", message=message)
+    assert git(ctx, "log")["commits"][0]["subject"] == message
+    assert not [p for p in ctx.workspace.iterdir() if p.name.startswith("pwned")]
+
+
+def test_rename_is_reported(ctx):
+    (ctx.workspace / "old.txt").write_text("content that is long enough to detect a rename\n" * 5)
+    git(ctx, "add", paths=["old.txt"])
+    git(ctx, "commit", message="old")
+    sh(ctx.workspace, "git", "mv", "old.txt", "new.txt")
+    st = git(ctx, "status")
+    assert st["staged"] == [{"path": "new.txt", "renamed_from": "old.txt", "status": "R"}]
+
+
+def test_branch_and_checkout(ctx):
+    (ctx.workspace / "a.txt").write_text("x\n")
+    git(ctx, "add", paths=["a.txt"])
+    git(ctx, "commit", message="first")
+    assert git(ctx, "branch") == {"current": "main", "branches": ["main"]}
+    assert git(ctx, "branch", name="feature/x") == {"created": "feature/x"}
+    assert git(ctx, "checkout", branch="feature/x") == {"branch": "feature/x"}
+    assert git(ctx, "checkout", branch="topic", create=True) == {"branch": "topic"}
+    out = git(ctx, "branch")
+    assert out["current"] == "topic" and sorted(out["branches"]) == ["feature/x", "main", "topic"]
+    assert git(ctx, "status")["branch"] == "topic"
+
+
+def test_confined_subdirectory_repository(ctx):
+    sub = ctx.workspace / "sub"
+    sub.mkdir()
+    sh(sub, "git", "init", "-q", "-b", "dev")
+    (sub / "f.txt").write_text("x\n")
+    assert git(ctx, "status", directory="sub")["untracked"] == ["f.txt"]
+    assert git(ctx, "status", directory="sub")["branch"] == "dev"
+
+
+@pytest.mark.parametrize("action, args", [
+    ("add", {"paths": ["../outside.txt"]}),
+    ("add", {"paths": ["/etc/passwd"]}),
+    ("diff", {"paths": ["../x"]}),
+    ("log", {"path": "../x"}),
+    ("status", {"directory": ".."}),
+])
+def test_paths_outside_the_workspace_are_refused(ctx, action, args):
+    with pytest.raises(ToolError, match="outside the workspace"):
+        git(ctx, action, **args)
+
+
+@pytest.mark.parametrize("action, args, match", [
+    ("checkout", {"branch": "--orphan"}, "not a valid branch name"),
+    ("checkout", {"branch": "-b"}, "not a valid branch name"),
+    ("branch", {"name": "--delete"}, "not a valid branch name"),
+    ("branch", {"name": "a..b"}, "failed"),
+    ("push", {"remote": "--upload-pack=touch x"}, "not a configured remote"),
+    ("push", {"remote": "ext::sh -c touch% x"}, "not a configured remote"),
+    ("push", {"remote": "origin", "force": True}, "force pushes are not supported"),
+    ("add", {"paths": []}, "needs 'paths'"),
+    ("commit", {"message": ""}, "needs 'message'"),
+    ("commit", {"message": "x"}, "failed"),  # nothing staged
+    ("log", {"n": 0}, "between 1 and 200"),
+    ("status", {"bogus": 1}, "does not take 'bogus'"),
+    ("log", {"n": "5"}, "must be of type int"),
+])
+def test_bad_arguments_are_refused(ctx, action, args, match):
+    (ctx.workspace / "a.txt").write_text("x\n")
+    with pytest.raises(ToolError, match=match):
+        git(ctx, action, **args)
+
+
+def test_unknown_action_and_bad_json(ctx):
+    with pytest.raises(ToolError, match="unknown git action"):
+        git(ctx, "reset")
+    with pytest.raises(ToolError, match="not valid JSON"):
+        call(ctx, "git", action="status", args="{nope")
+    with pytest.raises(ToolError, match="JSON object"):
+        call(ctx, "git", action="status", args="[1]")
+
+
+def test_not_a_repository_says_how_to_fix(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(ToolError, match="git repository"):
+        git(ToolContext(tmp_path / "plain"), "status")
+
+
+def test_push_to_a_local_bare_remote(ctx, tmp_path):
+    bare = tmp_path / "remote.git"
+    sh(tmp_path, "git", "init", "-q", "--bare", str(bare))
+    sh(ctx.workspace, "git", "remote", "add", "origin", str(bare))
+    (ctx.workspace / "a.txt").write_text("x\n")
+    git(ctx, "add", paths=["a.txt"])
+    git(ctx, "commit", message="first")
+    out = git(ctx, "push")
+    assert out["remote"] == "origin" and out["branch"] == "main"
+    assert "main" in sh(bare, "git", "branch", "--list")
+
+
+def test_github_rejects_bad_repo_and_actions(ctx):
+    for repo in ("nope", "--help/x", "a/b/c", "a/"):
+        with pytest.raises(ToolError, match="owner/name"):
+            call(ctx, "github", action="issue_list", repo=repo, args="{}")
+    with pytest.raises(ToolError, match="unknown github action"):
+        call(ctx, "github", action="repo_delete", repo="a/b", args="{}")
+    with pytest.raises(ToolError, match="needs 'title'"):
+        call(ctx, "github", action="issue_create", repo="a/b", args="{}")
+    with pytest.raises(ToolError, match="state must be"):
+        call(ctx, "github", action="issue_list", repo="a/b", args='{"state": "weird"}')
+    with pytest.raises(ToolError, match="limit must be"):
+        call(ctx, "github", action="pr_list", repo="a/b", args='{"limit": 1000}')
+
+
+# ---------------------------------------------------------------------------- live
+def _test_repo() -> str:
+    repo = os.environ.get("ORCHESTRATOR_TEST_REPO")
+    if not repo:
+        pytest.skip("ORCHESTRATOR_TEST_REPO is not set (a throwaway GitHub repository gh may write to)")
+    if shutil.which("gh") is None:
+        pytest.skip("gh is not installed")
+    return repo
+
+
+@pytest.mark.live
+def test_github_issue_roundtrip_live(ctx):
+    repo = _test_repo()
+    tag = uuid.uuid4().hex[:8]
+    number = None
+    try:
+        created = call(ctx, "github", action="issue_create", repo=repo,
+                       args=json.dumps({"title": f"vcs test {tag}", "body": "created by the test suite"}))
+        number = created["number"]
+        print("created", created)
+        assert created["url"].endswith(f"/issues/{number}")
+        commented = call(ctx, "github", action="issue_comment", repo=repo,
+                         args=json.dumps({"number": number, "body": f"comment {tag}"}))
+        assert "issuecomment" in commented["url"] or str(number) in commented["url"]
+        listed = call(ctx, "github", action="issue_list", repo=repo, args=json.dumps({"state": "open"}))
+        print("listed", listed)
+        mine = [i for i in listed["items"] if i["number"] == number]
+        assert mine and mine[0]["title"] == f"vcs test {tag}" and mine[0]["state"] == "OPEN"
+    finally:
+        if number is not None:
+            closed = call(ctx, "github", action="issue_close", repo=repo, args=json.dumps({"number": number}))
+            print("closed", closed)
+    after = call(ctx, "github", action="issue_list", repo=repo, args=json.dumps({"state": "closed"}))
+    assert any(i["number"] == number and i["state"] == "CLOSED" for i in after["items"])
+
+
+@pytest.mark.live
+def test_push_branch_live_and_cleanup(ctx):
+    repo = _test_repo()
+    branch = f"vcs-test-{uuid.uuid4().hex[:8]}"
+    url = f"https://github.com/{repo}.git"
+    sh(ctx.workspace, "git", "remote", "add", "origin", url)
+    sh(ctx.workspace, "git", "config", "credential.helper", "")
+    sh(ctx.workspace, "git", "config", "--add", "credential.helper", "!gh auth git-credential")
+    (ctx.workspace / "a.txt").write_text("live push test\n")
+    git(ctx, "add", paths=["a.txt"])
+    git(ctx, "commit", message="vcs test commit")
+    git(ctx, "checkout", branch=branch, create=True)
+    try:
+        out = git(ctx, "push")
+        assert out["branch"] == branch
+        heads = subprocess.run(["gh", "api", f"repos/{repo}/git/matching-refs/heads/{branch}"],
+                               capture_output=True, text=True, check=True).stdout
+        assert branch in heads
+    finally:
+        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{branch}"],
+                       capture_output=True, text=True)
+    gone = subprocess.run(["gh", "api", f"repos/{repo}/git/matching-refs/heads/{branch}"],
+                          capture_output=True, text=True, check=True).stdout
+    assert json.loads(gone) == []
