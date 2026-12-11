@@ -149,11 +149,14 @@ def _frame_times(duration: float, every_seconds: float | None, times: list[float
         step = _finite(every_seconds, "every_seconds")
         if step <= 0:
             raise ToolError("every_seconds must be above 0")
-        found = [i * step for i in range(math.ceil(duration / step))] or [0.0]
-        if len(found) > max_frames:
-            raise ToolError(f"every_seconds={step:g} would give {len(found)} frames from this "
-                            f"{duration:.1f} s video, over max_frames={max_frames}: raise every_seconds "
-                            "or max_frames")
+        ratio = duration / step
+        count = math.ceil(ratio) if math.isfinite(ratio) else math.inf
+        if count > max_frames:
+            shown = f"{count} frames" if math.isfinite(count) else "too many frames"
+            raise ToolError(f"every_seconds={step:g} would give {shown} from this {duration:.1f} s "
+                            f"video, over max_frames={max_frames}: raise every_seconds (at least "
+                            f"{duration / max_frames:.3g}), or pass times")
+        found = [i * step for i in range(count)] or [0.0]
     else:
         found = [(i + 0.5) * duration / max_frames for i in range(max_frames)]
     if len(found) > max_frames:
@@ -209,10 +212,16 @@ async def video_frames(path: str, output_dir: str, every_seconds: float | None =
     down. Returns the frame paths in order. Needs ffmpeg."""
     if not isinstance(max_frames, int) or isinstance(max_frames, bool) or not 1 <= max_frames <= MAX_FRAMES:
         raise ToolError(f"max_frames must be a whole number from 1 to {MAX_FRAMES}")
+    if "%" in output_dir:
+        raise ToolError("output_dir may not contain '%': ffmpeg reads it as a file name pattern; "
+                        "rename the folder")
     folder = context.path(output_dir)
     if folder.exists() and not folder.is_dir():
         raise ToolError(f"{output_dir} is not a folder: give a folder name")
     file, duration = await _video_file(context, path)
+    if file.parent == folder and re.fullmatch(r"frame_\d{4}\.png", file.name):
+        raise ToolError(f"{path} would be overwritten by the frames: move it, or choose another "
+                        "output_dir")
     chosen = _frame_times(duration, every_seconds, times, max_frames)
     made = await _extract_frames(context, file, duration, chosen, folder)
     return {"frames": [str(f.relative_to(context.workspace.resolve())) for f in made]}
@@ -343,24 +352,45 @@ def _whisper_files(hub: Any, repo: str) -> str:
                         "check the model name and the network") from None
 
 
+def _decode_audio(file: Path) -> Any:
+    """The sound of ``file`` as 16 kHz mono float32 samples, decoded here (not by faster-whisper) so
+    that only the file protocol and ordinary media containers (:data:`FORMATS`) can be opened: a
+    playlist or concat list that names other files is refused."""
+    av = lazy_import("av", "audio", "transcribing speech")
+    import numpy as np
+
+    options = {"protocol_whitelist": "file,pipe", "format_whitelist": FORMATS}
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    with av.open(f"file:{file}", mode="r", options=options) as container:
+        if not container.streams.audio:
+            raise ToolError(f"{file.name} has no audio track: use a file with sound")
+        for frame in container.decode(audio=0):
+            chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(frame)]
+        chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(None)]
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
 def _transcribe(file: Path, repo: str, language: str | None, deadline: float) -> tuple[list[Segment], bool]:
     hub = lazy_import("huggingface_hub", "audio", "transcribing speech")
     whisper = lazy_import("faster_whisper", "audio", "transcribing speech")
+    samples = _decode_audio(file)
     folder = _whisper_files(hub, repo)
     model = whisper.WhisperModel(folder, device="auto", compute_type="int8")
     segments: list[Segment] = []
     size = 0
-    with open(file, "rb") as audio:  # a file object: PyAV never sees a name it could read as a URL
-        found, _info = model.transcribe(audio, language=language)
-        for seg in found:
-            if time.monotonic() > deadline:
-                raise ToolError("transcription timed out: use a shorter clip or raise the step's shell "
-                                "timeout")
-            text = seg.text.strip()
-            if size + len(text) > MAX_TRANSCRIPT_CHARS:
-                return segments, True
-            size += len(text) + 1
-            segments.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text})
+    found, _info = model.transcribe(samples, language=language)
+    for seg in found:
+        if time.monotonic() > deadline:
+            raise ToolError("transcription timed out: use a shorter clip or raise the step's shell "
+                            "timeout")
+        text = seg.text.strip()
+        if size + len(text) > MAX_TRANSCRIPT_CHARS:
+            return segments, True
+        size += len(text) + 1
+        segments.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text})
     return segments, False
 
 

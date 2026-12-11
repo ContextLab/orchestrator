@@ -166,6 +166,27 @@ def test_video_frames_bad_arguments(ctx):
     assert "not a folder" in err("video_frames", ctx, path="clip.mp4", output_dir="taken")
 
 
+def test_video_frames_tiny_every_seconds_is_refused_before_any_list_is_built(ctx):
+    sample_video(ctx.workspace / "clip.mp4", seconds=2)
+    for step in (1e-320, 1e-6, 5e-324):
+        message = err("video_frames", ctx, path="clip.mp4", output_dir="f", every_seconds=step)
+        assert "max_frames" in message and "raise every_seconds" in message and "times" in message
+
+
+def test_video_frames_output_dir_with_percent_is_refused(ctx):
+    sample_video(ctx.workspace / "clip.mp4", seconds=2)
+    assert "'%'" in err("video_frames", ctx, path="clip.mp4", output_dir="f%03d")
+    assert not (ctx.workspace / "f%03d").exists()
+
+
+def test_video_frames_does_not_overwrite_its_own_input(ctx):
+    sample_video(ctx.workspace / "f" / "frame_0001.png.mp4", seconds=2)
+    shutil.copy(ctx.workspace / "f" / "frame_0001.png.mp4", ctx.workspace / "f" / "frame_0001.png")
+    before = (ctx.workspace / "f" / "frame_0001.png").read_bytes()
+    assert "overwritten" in err("video_frames", ctx, path="f/frame_0001.png", output_dir="f", times=[0.5])
+    assert (ctx.workspace / "f" / "frame_0001.png").read_bytes() == before
+
+
 def test_inputs_must_be_regular_files_in_the_workspace(ctx, tmp_path):
     (ctx.workspace / "dir.mp4").mkdir()
     assert "no such file" in err("video_frames", ctx, path="dir.mp4", output_dir="f")
@@ -367,6 +388,18 @@ def test_transcribe_with_a_language_and_from_video(ctx):
     result = call("transcribe", ctx, path="fox.mp4", language="en")
     print(result)
     assert "quick brown fox" in result["text"].lower()
+
+
+@pytest.mark.network
+def test_transcribe_refuses_a_concat_list_that_reaches_outside_the_workspace(ctx, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    say_wav(outside / "secret.wav", "the secret password is swordfish")
+    (ctx.workspace / "escape").symlink_to(outside)
+    (ctx.workspace / "sym.mp4").write_text("ffconcat version 1.0\nfile 'escape/secret.wav'\n")
+    message = err("transcribe", ctx, path="sym.mp4", model="tiny")
+    assert "swordfish" not in message
+    assert "cannot transcribe" in message
 
 
 def test_transcribe_bad_arguments(ctx):
