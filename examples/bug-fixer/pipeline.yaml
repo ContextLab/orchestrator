@@ -10,7 +10,7 @@ models:
   reviewer: anthropic:claude-sonnet-5-5
 
 tools:
-  run_tests: helpers.py:run_tests
+  run_repo_tests: helpers.py:run_repo_tests
 
 steps:
   - id: setup
@@ -19,7 +19,7 @@ steps:
     output: {files: 'list[string]', test_hashes: any}
 
   - id: baseline
-    tool: run_tests
+    tool: run_repo_tests
     args: {path: repo}
 
   - id: repair
@@ -37,7 +37,7 @@ steps:
         inputs:
           report: "=$previous.retest if $previous else $baseline"
           last_patch: $previous.patch
-        tools: [read_file, list_files, run_tests]
+        tools: [read_file, list_files, run_repo_tests]
         output:
           causes:
             - file: string
@@ -58,7 +58,7 @@ steps:
           when you are done and report what you changed.
           Diagnosis: {{diagnosis}}
         inputs: {diagnosis: $diagnose.causes}
-        tools: [read_file, edit_file, run_tests]
+        tools: [read_file, edit_file, run_repo_tests]
         output:
           changes:
             - file: string
@@ -69,7 +69,7 @@ steps:
             inputs: {workspace: $workspace, hashes: $setup.test_hashes}
 
       - id: retest
-        tool: run_tests
+        tool: run_repo_tests
         args: {path: repo}
     collect: $diagnose                      # the loop's value: the last round's diagnosis
 
@@ -77,7 +77,7 @@ steps:
     description: independent, deterministic checks of the result
     parallel:
       - id: final
-        tool: run_tests
+        tool: run_repo_tests
         args: {path: repo}
       - id: untouched
         function: helpers.py:verify_tests_untouched

@@ -8,9 +8,9 @@ code, not a model, checks that they did not.
 ## Pipeline
 
 1. `setup` (function): copy `inputs/repo` to the workspace and record a SHA-256 of every test file.
-2. `baseline` (tool step, custom `run_tests`): run pytest.
+2. `baseline` (tool step, custom `run_repo_tests`): run pytest.
 3. `repair` (until-loop, max 4 rounds; `when:` the baseline fails, so a passing repo is left alone):
-   - `diagnose` (agent, read-only tools + `run_tests`): root cause per failure, given the latest
+   - `diagnose` (agent, read-only tools + `run_repo_tests`): root cause per failure, given the latest
      results (`$previous.retest`, or the baseline on round 0) and the previous patch.
    - `patch` (agent, `edit_file`): applies minimal fixes. Function check: the test files are
      byte-identical to the originals, so an edited test sends the agent back to revert it.

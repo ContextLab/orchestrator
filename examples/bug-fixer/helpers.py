@@ -52,7 +52,7 @@ def _pytest(cwd: Path, args: list[str]) -> dict:
             "failing_tests": failing, "summary": summary, "output": out[-12000:]}
 
 
-def run_tests(workspace: str, path: str = "repo") -> dict:
+def run_repo_tests(workspace: str, path: str = "repo") -> dict:
     """Run pytest in the given folder of the workspace (default: repo). Returns exit_code (0 means
     every test passed), passed/failed/errors counts, failing_tests (node ids), a one-line summary
     and the tail of pytest's output."""
