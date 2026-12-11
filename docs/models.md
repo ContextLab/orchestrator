@@ -7,7 +7,7 @@ through unchanged.
 models:
   default: anthropic:claude-sonnet-5-5   # agent steps without a model use this
   fast: anthropic:claude-haiku-5-5       # steps can say  model: fast
-  reviewer: openai:gpt-5-mini            # review checks use this alias when it exists
+  reviewer: openai:gpt-6-luna            # review checks use this alias when it exists
 ```
 
 A step can also name a model directly: `model: lmstudio:qwen/qwen4-35b-a3b`.
@@ -22,6 +22,8 @@ A step can also name a model directly: `model: lmstudio:qwen/qwen4-35b-a3b`.
 | `ollama` | `http://localhost:11434/v1` (`OLLAMA_BASE_URL`) | none |
 | `vllm` | `http://localhost:8000/v1` (`VLLM_BASE_URL`) | `VLLM_API_KEY` (optional) |
 | `hf` | Hugging Face inference router | `HF_TOKEN` |
+
+`openai:` uses the OpenAI Responses API; the other OpenAI-compatible providers use Chat Completions.
 
 ## How answers are constrained
 

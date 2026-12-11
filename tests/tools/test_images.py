@@ -161,8 +161,24 @@ def test_openai_session_sends_images_as_data_urls_after_the_tool_messages(tmp_pa
     assert logged.startswith("data:image/png;base64,<") and len(logged) < 60
 
 
+def test_openai_responses_session_sends_images_as_input_image_items(tmp_path):
+    session = open_session("openai:gpt-6-luna", "system", [])
+    session.add_tool_results(_results(tmp_path))
+    kinds = [m.get("type", m.get("role")) for m in session.items]
+    assert kinds == ["function_call_output", "function_call_output", "function_call_output", "user"]
+    assert [m["call_id"] for m in session.items[:3]] == ["t1", "t2", "t3"]
+    parts = session.items[-1]["content"]
+    print([p["type"] for p in parts])
+    assert [p["type"] for p in parts] == ["input_text", "input_image", "input_text", "input_image"]
+    assert parts[1]["image_url"].startswith("data:image/png;base64,") and parts[1]["detail"] == "auto"
+    assert decoded(parts[1]["image_url"].split(",", 1)[1]).size == (40, 30)
+    assert parts[3]["image_url"].startswith("data:image/jpeg;base64,")
+    logged = session.transcript()[-1]["content"][1]["image_url"]
+    assert logged.startswith("data:image/png;base64,<") and len(logged) < 60
+
+
 def test_no_images_no_extra_message(tmp_path):
-    session = open_session("openai:gpt-5-mini", "system", [])
+    session = open_session("lmstudio:any", "system", [])
     session.add_tool_results([ToolResult(ToolCall("t", "read_file", {}), "text")])
     assert [m["role"] for m in session.messages] == ["system", "tool"]
 
@@ -198,13 +214,13 @@ def write_config(tmp_path, monkeypatch, text):
 def test_accepts_images_defaults_and_config(tmp_path, monkeypatch):
     write_config(tmp_path, monkeypatch, """
 lmstudio: {base_url: 'http://127.0.0.1:9/v1', images: {my-vlm: true}}
-openai: {images: {gpt-5-mini: true}}
+openai: {images: {gpt-6-luna: true}}
 anthropic: {images: {claude-old-text: false}}
 gpu: {base_url: 'http://127.0.0.1:9/v1', images: {seer: true}}
 """)
     assert accepts_images("anthropic:claude-haiku-5-5") is True
     assert accepts_images("anthropic:claude-old-text") is False
-    assert accepts_images("openai:gpt-5-mini") is True
+    assert accepts_images("openai:gpt-6-luna") is True
     assert accepts_images("openai:gpt-other") is False
     assert accepts_images("lmstudio:my-vlm") is True
     assert accepts_images("lmstudio:unknown") is False  # LM Studio unreachable at that address

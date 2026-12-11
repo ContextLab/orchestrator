@@ -80,7 +80,7 @@ def openai_model() -> str:
         pytest.skip(f"OpenAI unreachable: {exc}")
     if resp.status_code == 401:
         pytest.skip("the OpenAI API key was rejected (401)")
-    return "openai:" + os.environ.get("ORCHESTRATOR_TEST_OPENAI_MODEL", "gpt-5-mini")
+    return "openai:" + os.environ.get("ORCHESTRATOR_TEST_OPENAI_MODEL", "gpt-6-luna")
 
 
 @pytest.fixture(scope="session")

@@ -4,8 +4,10 @@ Models are named ``provider:model``, e.g. ``anthropic:claude-sonnet-5-5``, ``ope
 ``lmstudio:qwen/qwen4-35b-a3b``. Two client implementations cover every provider:
 
 - :class:`AnthropicSession` — the Anthropic Messages API
-- :class:`OpenAISession` — the OpenAI Chat Completions API, used for OpenAI itself and for any
-  OpenAI-compatible server (LM Studio, vLLM, Ollama, Hugging Face router, ...)
+- :class:`OpenAISession` — the OpenAI Chat Completions API, used for any OpenAI-compatible server
+  (LM Studio, vLLM, Ollama, Hugging Face router, ...)
+- :class:`OpenAIResponsesSession` — the OpenAI Responses API, used only for ``openai:`` (api.openai.com),
+  whose newer models reject function tools on Chat Completions while reasoning
 
 Built-in providers are listed in :data:`BUILTIN_PROVIDERS`. More OpenAI-compatible endpoints can be
 added in ``~/.config/orchestrator/providers.yaml`` (or the file named by ``ORCHESTRATOR_PROVIDERS``)::
@@ -295,6 +297,9 @@ def _image_data_omitted(block: Any) -> Any:
     if block.get("type") == "image" and block.get("source", {}).get("type") == "base64":
         data = block["source"]["data"]
         return {**block, "source": {**block["source"], "data": f"<{len(data)} base64 chars>"}}
+    if block.get("type") == "input_image":
+        url = block["image_url"]
+        return {**block, "image_url": url.split(",", 1)[0] + f",<{len(url)} chars>"}
     if block.get("type") == "image_url":
         url = block["image_url"]["url"]
         return {**block, "image_url": {"url": url.split(",", 1)[0] + f",<{len(url)} chars>"}}
@@ -468,13 +473,85 @@ class OpenAISession(Session):
                 if isinstance(m.get("content"), list) else dict(m) for m in self.messages]
 
 
+class OpenAIResponsesSession(Session):
+    """The OpenAI Responses API (stateless: the whole conversation is sent each turn)."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.items: list[dict[str, Any]] = []
+
+    def add_user(self, text: str) -> None:
+        self.items.append({"role": "user", "content": text})
+
+    def add_tool_results(self, results: list[ToolResult]) -> None:
+        for r in results:
+            self.items.append({"type": "function_call_output", "call_id": r.call.id,
+                               "output": ("ERROR: " if r.is_error else "") + r.content})
+        images = _images_message(results, lambda media_type, data: {
+            "type": "input_image", "image_url": f"data:{media_type};base64,{data}", "detail": "auto"})
+        if images:
+            images["content"] = [{**b, "type": "input_text"} if b["type"] == "text" else b
+                                 for b in images["content"]]
+            self.items.append(images)
+
+    async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
+        import openai
+
+        kwargs: dict[str, Any] = {"model": self.model, "instructions": self.system, "input": self.items}
+        if self.tools and allow_tools:
+            kwargs["tools"] = [{"type": "function", "strict": t.strict, **t.definition()}
+                               for t in self.tools]
+        if schema is not None:
+            kwargs["text"] = {"format": {"type": "json_schema", "name": "output", "strict": True,
+                                         "schema": schema}}
+        try:
+            response = await _client(self.config).responses.create(**kwargs)
+        except openai.APIError as exc:
+            detail = getattr(exc, "body", None) or getattr(exc, "message", "")
+            raise ProviderError(f"{self.config.name} API error ({self.model}): {exc} {detail}"
+                                + _context_hint(self.config.name, self.model, f"{exc} {detail}")) from exc
+        u = response.usage
+        usage = Usage(u.input_tokens if u else 0, u.output_tokens if u else 0, 1)
+        self.usage.add(usage)
+        if response.status == "incomplete":
+            reason = response.incomplete_details.reason if response.incomplete_details else None
+            if reason == "max_output_tokens":
+                raise TruncatedOutput(f"{self.model} hit its output token limit", usage,
+                                      response.output_text)
+            raise ProviderError(
+                f"{self.config.name} returned an incomplete response ({self.model}): {reason}")
+        if response.status == "failed":
+            raise ProviderError(f"{self.config.name} response failed ({self.model}): {response.error}")
+        calls = []
+        for item in response.output:
+            if item.type == "function_call":
+                try:
+                    calls.append(ToolCall(item.call_id, item.name, json.loads(item.arguments or "{}")))
+                except json.JSONDecodeError as exc:
+                    calls.append(ToolCall(item.call_id, item.name, None, f"invalid JSON arguments: {exc}"))
+        self.items += [item.model_dump(exclude_none=True) for item in response.output]
+        return ModelResponse(response.output_text, calls, response.status or "", usage,
+                             structured=schema is not None and not calls)
+
+    def transcript(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = [{"role": "system", "content": self.system}]
+        out += [{**m, "content": [_image_data_omitted(b) for b in m["content"]]}
+                if isinstance(m.get("content"), list) else dict(m) for m in self.items]
+        return out
+
+
 def open_session(model: str, system: str, tools: list[ToolSpec]) -> Session:
     provider, name = split_model(model)
     configs = provider_configs()
     if provider not in configs:
         raise ProviderError(f"unknown provider '{provider}' (known: {', '.join(sorted(configs))})")
     config = configs[provider]
-    cls = AnthropicSession if config.kind == "anthropic" else OpenAISession
+    if config.kind == "anthropic":
+        cls: type[Session] = AnthropicSession
+    elif config.name == "openai" and config.base_url is None:
+        cls = OpenAIResponsesSession  # the real api.openai.com
+    else:
+        cls = OpenAISession
     return cls(config, name, system, tools)
 
 
