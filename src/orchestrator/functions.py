@@ -16,6 +16,10 @@ class FunctionLoadError(ValueError):
     pass
 
 
+class FunctionMissing(FunctionLoadError):
+    """The module loaded, but has no such function."""
+
+
 _cache: dict[tuple[str, Path], Callable[..., Any]] = {}
 
 
@@ -53,7 +57,7 @@ def load_function(ref: str, base_dir: Path) -> Callable[..., Any]:
             raise FunctionLoadError(f"cannot import module '{target}': {exc}") from exc
     fn = getattr(module, name, None)
     if fn is None or not callable(fn):
-        raise FunctionLoadError(f"'{name}' is not a function in {target}")
+        raise FunctionMissing(f"'{name}' is not a function in {target}")
     _cache[key] = fn
     return fn
 

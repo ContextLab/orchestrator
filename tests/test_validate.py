@@ -330,3 +330,20 @@ def test_custom_tool_counts_as_code(tmp_path, monkeypatch):
     _write_tool(tmp_path / "tools", "shout")
     found = code_execution(parse_pipeline(load_yaml_text(_tool_yaml()), base_dir=tmp_path))
     assert any("tool shout" in f for f in found), found
+
+
+@pytest.mark.parametrize("where", ["project", "user"])
+def test_saved_tool_with_builtin_name_refused(tmp_path, monkeypatch, where):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    folder = tmp_path / "tools" if where == "project" else tmp_path / "home/.config/orchestrator/tools"
+    _write_tool(folder, "shell", "def shell(command: str) -> str:\n    return command\n")
+    yaml = "name: t\nsteps:\n  - id: s\n    tool: shell\n    args: {command: ls}\n"
+    found = problems(yaml, tmp_path)
+    message = "'shell' is a built-in tool; choose another name"
+    assert any(message in p and "shell.py" in p for p in found), found
+
+
+def test_unknown_tool_lists_builtins(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    found = problems(_tool_yaml(), tmp_path)
+    assert any("read_file" in p for p in found), found

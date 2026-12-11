@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..functions import FunctionLoadError, load_function
+from ..functions import FunctionLoadError, FunctionMissing, load_function
 from . import files, memory, shell, web
 from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
@@ -45,28 +45,26 @@ USER_TOOLS_DIR = Path(".config/orchestrator/tools")  # under the home folder
 def resolve_tool(name: str, pipeline: Pipeline) -> ToolSpec:
     """The tool a pipeline means by ``name``: a built-in, an entry in its ``tools:`` map, a saved tool
     ``<pipeline folder>/tools/<name>.py`` or one in ``~/.config/orchestrator/tools`` (searched in that
-    order). A saved tool file defines a function with the same name as the file."""
-    if name in pipeline.tools:
-        if name in BUILTIN_TOOLS:
-            raise FunctionLoadError(f"'{name}' is a built-in tool; choose another name")
-        return tool_from_function(name, load_function(pipeline.tools[name], pipeline.base_dir))
-    if name in BUILTIN_TOOLS:
-        return BUILTIN_TOOLS[name]
+    order). A saved tool file defines a function with the same name as the file. A map entry or saved
+    file named like a built-in is refused, never used in its place."""
     folders = [pipeline.base_dir / "tools", Path.home() / USER_TOOLS_DIR]
-    if name.isidentifier():
-        for folder in folders:
-            path = folder / f"{name}.py"
-            if path.is_file():
-                try:
-                    return tool_from_function(name, load_function(f"{name}.py:{name}", folder))
-                except FunctionLoadError as exc:
-                    if str(exc).startswith(f"'{name}' is not a function"):
-                        raise FunctionLoadError(
-                            f"saved tool file {path} must define a function named '{name}' "
-                            f"(the file name)") from exc
-                    raise
+    saved = [f / f"{name}.py" for f in folders if name.isidentifier() and (f / f"{name}.py").is_file()]
+    if name in BUILTIN_TOOLS:
+        if name in pipeline.tools or saved:
+            where = f" ({saved[0]})" if saved else ""
+            raise FunctionLoadError(f"'{name}' is a built-in tool; choose another name{where}")
+        return BUILTIN_TOOLS[name]
+    if name in pipeline.tools:
+        return tool_from_function(name, load_function(pipeline.tools[name], pipeline.base_dir))
+    if saved:
+        try:
+            return tool_from_function(name, load_function(f"{name}.py:{name}", saved[0].parent))
+        except FunctionMissing as exc:
+            raise FunctionLoadError(f"saved tool file {saved[0]} must define a function named "
+                                    f"'{name}' (the file name)") from exc
     searched = ["built-in tools", "the pipeline's 'tools:' map", *(str(f) for f in folders)]
-    raise FunctionLoadError(f"unknown tool '{name}' (searched: {', '.join(searched)})")
+    raise FunctionLoadError(f"unknown tool '{name}' (searched: {', '.join(searched)}; "
+                            f"built-in tools: {', '.join(sorted(BUILTIN_TOOLS))})")
 
 
 __all__ = ["BUILTIN_TOOLS", "assemble", "resolve_tool", "CODE_TOOLS", "ToolContext", "ToolError", "ToolSpec",

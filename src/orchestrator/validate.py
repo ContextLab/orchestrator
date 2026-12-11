@@ -54,7 +54,7 @@ class Validator:
         self.visiting = visiting | ({source.resolve()} if source and source.is_file() else set())
         self.problems: list[str] = []
         self.step_types: dict[str, Type] = {}
-        self.tool_specs: dict[str, ToolSpec | None] = {}  # resolved on first use; None when unresolvable
+        self.tool_specs: dict[str, ToolSpec | str] = {}  # resolved on first use; or the error text
 
     def error(self, where: str, message: str) -> None:
         self.problems.append(f"{where}: {message}")
@@ -110,10 +110,12 @@ class Validator:
             try:
                 self.tool_specs[name] = resolve_tool(name, self.p)
             except (FunctionLoadError, TypeError, ValueError) as exc:
-                self.tool_specs[name] = None
-                self.error(where, str(exc))
-                return None
-        return self.tool_specs[name]
+                self.tool_specs[name] = str(exc)
+        spec = self.tool_specs[name]
+        if isinstance(spec, str):
+            self.error(where, spec)
+            return None
+        return spec
 
     # ------------------------------------------------------------ expressions
     def _ref_type(self, ref: Reference, scope: Scope, where: str) -> Type | None:
@@ -385,18 +387,24 @@ def all_steps(steps: list[StepBase]) -> list[StepBase]:
     return out
 
 
+def step_tools(step: StepBase) -> list[tuple[str, str]]:
+    """The tools this one step (not its children) uses, as (description, tool name); descriptions
+    say where the tool is used: the step itself, or the reviewer of one of its checks."""
+    where = f"step '{step.id}'"
+    found = []
+    if isinstance(step, ToolStep):
+        found.append((where, step.tool))
+    if isinstance(step, AgentStep):
+        found.extend((where, t) for t in step.tools)
+        for check in step.check:
+            if isinstance(check, ReviewCheck):
+                found.extend((f"the reviewer of {where}", t) for t in check.tools)
+    return found
+
+
 def tool_names(pipeline: Pipeline) -> set[str]:
-    """Every tool this pipeline's own steps (not sub-pipelines) can use, including checks and the map."""
-    names = set(pipeline.tools)
-    for step in all_steps(pipeline.steps):
-        if isinstance(step, ToolStep):
-            names.add(step.tool)
-        if isinstance(step, AgentStep):
-            names.update(step.tools)
-            for check in step.check:
-                if isinstance(check, ReviewCheck):
-                    names.update(check.tools)
-    return names
+    """Every tool this pipeline's own steps (not sub-pipelines) can use, including the map."""
+    return set(pipeline.tools) | {t for step in all_steps(pipeline.steps) for _, t in step_tools(step)}
 
 
 def is_code_tool(name: str) -> bool:
@@ -410,15 +418,10 @@ def step_runs_code(step: StepBase) -> list[str]:
     found = []
     if isinstance(step, FunctionStep):
         found.append(f"{where} (function {step.function})")
-    if isinstance(step, ToolStep) and is_code_tool(step.tool):
-        found.append(f"{where} (tool {step.tool})")
+    found.extend(f"{used} (tool {t})" for used, t in step_tools(step) if is_code_tool(t))
     if isinstance(step, AgentStep):
-        found.extend(f"{where} (tool {t})" for t in step.tools if is_code_tool(t))
-        for check in step.check:
-            if isinstance(check, FunctionCheck):
-                found.append(f"a check on {where} (function {check.function})")
-            if isinstance(check, ReviewCheck):
-                found.extend(f"the reviewer of {where} (tool {t})" for t in check.tools if is_code_tool(t))
+        found.extend(f"a check on {where} (function {c.function})"
+                     for c in step.check if isinstance(c, FunctionCheck))
     return found
 
 
