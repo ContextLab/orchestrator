@@ -281,7 +281,10 @@ input values that start with `$` or `=`.
 
 | tool | does |
 |-|-|
-| `read_file`, `write_file`, `edit_file`, `list_files` | files in the run's workspace (paths cannot leave it) |
+| `read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files` | files in the run's workspace (paths cannot leave it) |
+| `read_file(path, start_line, end_line)` | returns `{path, content, total_lines}`; `start_line` and `end_line` (1-based, inclusive, both optional) select a range |
+| `edit_file(path, old, new, replace_all)` | replaces `old` with `new`; `old` must occur exactly once unless `replace_all` is true; returns `{path, replaced}` |
+| `apply_patch(patch)` | applies a unified diff (as from `git diff`) to one or more files, all or nothing: if any hunk fails to apply or a path leaves the workspace, nothing changes. `--- /dev/null` creates a file, `+++ /dev/null` deletes one. Returns `{files}` |
 | `shell` | runs a command with `/bin/sh` in the workspace and returns `{exit_code, stdout, stderr, timed_out}` |
 | `run_python` | runs Python source in the workspace (same result shape as `shell`) |
 | `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |
