@@ -330,6 +330,12 @@ to the model. Function steps can ask for `workspace` the same way. A `TypedDict`
 becomes the tool's result type, so later steps can refer to its fields; `str`, `int`, `float`, `bool`,
 `list[...]` and optional returns map to the matching type, and anything else is `any`.
 
+A tool name is looked up in this order: built-in tools, the pipeline's `tools:` map, a saved tool
+`tools/<name>.py` beside the pipeline file, then `~/.config/orchestrator/tools/<name>.py`. A saved tool
+needs no `tools:` entry: steps use it by bare name, and its file defines a function with the same name
+as the file (otherwise the tool is refused, saying so). A custom tool may not take a built-in's name.
+Every tool that is not built in counts as code that runs on your machine.
+
 ## Models
 
 Models are written `provider:model`, for example `anthropic:claude-sonnet-5-5` or

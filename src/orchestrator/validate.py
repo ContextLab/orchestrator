@@ -39,7 +39,7 @@ from .spec import (
     ValueStep,
     load_pipeline_file,
 )
-from .tools import BUILTIN_TOOLS, CODE_TOOLS, tool_from_function
+from .tools import BUILTIN_TOOLS, CODE_TOOLS, ToolSpec, resolve_tool
 from .types import ANY, BOOLEAN, INTEGER, STRING, Type, list_of, obj
 
 REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
@@ -54,7 +54,7 @@ class Validator:
         self.visiting = visiting | ({source.resolve()} if source and source.is_file() else set())
         self.problems: list[str] = []
         self.step_types: dict[str, Type] = {}
-        self.tool_specs = dict(BUILTIN_TOOLS)
+        self.tool_specs: dict[str, ToolSpec | None] = {}  # resolved on first use; None when unresolvable
 
     def error(self, where: str, message: str) -> None:
         self.problems.append(f"{where}: {message}")
@@ -102,14 +102,18 @@ class Validator:
         self.error(where, f"model '{model}' is neither an alias in 'models:' nor provider:model")
 
     def _load_custom_tools(self) -> None:
-        for name, ref in self.p.tools.items():
-            if name in BUILTIN_TOOLS:
-                self.error(f"tools.{name}", "shadows a built-in tool; choose another name")
-                continue
+        for name in self.p.tools:
+            self._tool(name, f"tools.{name}")
+
+    def _tool(self, name: str, where: str) -> ToolSpec | None:
+        if name not in self.tool_specs:
             try:
-                self.tool_specs[name] = tool_from_function(name, load_function(ref, self.p.base_dir))
+                self.tool_specs[name] = resolve_tool(name, self.p)
             except (FunctionLoadError, TypeError, ValueError) as exc:
-                self.error(f"tools.{name}", str(exc))
+                self.tool_specs[name] = None
+                self.error(where, str(exc))
+                return None
+        return self.tool_specs[name]
 
     # ------------------------------------------------------------ expressions
     def _ref_type(self, ref: Reference, scope: Scope, where: str) -> Type | None:
@@ -246,9 +250,8 @@ class Validator:
 
     def _ToolStep(self, step: ToolStep, scope: Scope, where: str) -> Type:  # noqa: N802
         self._bindings(step.args, scope, f"{where}.args")
-        spec = self.tool_specs.get(step.tool)
+        spec = self._tool(step.tool, where)
         if spec is None:
-            self.error(where, f"unknown tool '{step.tool}' (available: {', '.join(sorted(self.tool_specs))})")
             return ANY
         expected = set(spec.parameters["properties"])
         given = set(step.args)
@@ -260,8 +263,7 @@ class Validator:
 
     def _tools(self, names: list[str], where: str) -> None:
         for name in names:
-            if name not in self.tool_specs:
-                self.error(where, f"unknown tool '{name}' (available: {', '.join(sorted(self.tool_specs))})")
+            self._tool(name, where)
 
     def _ForEachStep(self, step: ForEachStep, scope: Scope, where: str) -> Type:  # noqa: N802
         list_type = self._expr(step.for_each, scope, f"{where}.for_each")
@@ -383,21 +385,40 @@ def all_steps(steps: list[StepBase]) -> list[StepBase]:
     return out
 
 
+def tool_names(pipeline: Pipeline) -> set[str]:
+    """Every tool this pipeline's own steps (not sub-pipelines) can use, including checks and the map."""
+    names = set(pipeline.tools)
+    for step in all_steps(pipeline.steps):
+        if isinstance(step, ToolStep):
+            names.add(step.tool)
+        if isinstance(step, AgentStep):
+            names.update(step.tools)
+            for check in step.check:
+                if isinstance(check, ReviewCheck):
+                    names.update(check.tools)
+    return names
+
+
+def is_code_tool(name: str) -> bool:
+    """Built-in tools say whether they run code; every other (custom or saved) tool does."""
+    return name in CODE_TOOLS or name not in BUILTIN_TOOLS
+
+
 def step_runs_code(step: StepBase) -> list[str]:
     """How this one step (not its children) would run code on this machine, if at all."""
     where = f"step '{step.id}'"
     found = []
     if isinstance(step, FunctionStep):
         found.append(f"{where} (function {step.function})")
-    if isinstance(step, ToolStep) and step.tool in CODE_TOOLS:
+    if isinstance(step, ToolStep) and is_code_tool(step.tool):
         found.append(f"{where} (tool {step.tool})")
     if isinstance(step, AgentStep):
-        found.extend(f"{where} (tool {t})" for t in step.tools if t in CODE_TOOLS)
+        found.extend(f"{where} (tool {t})" for t in step.tools if is_code_tool(t))
         for check in step.check:
             if isinstance(check, FunctionCheck):
                 found.append(f"a check on {where} (function {check.function})")
             if isinstance(check, ReviewCheck):
-                found.extend(f"the reviewer of {where} (tool {t})" for t in check.tools if t in CODE_TOOLS)
+                found.extend(f"the reviewer of {where} (tool {t})" for t in check.tools if is_code_tool(t))
     return found
 
 

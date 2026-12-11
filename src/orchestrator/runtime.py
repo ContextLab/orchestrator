@@ -37,8 +37,8 @@ from .spec import (
     load_yaml_text,
     parse_pipeline,
 )
-from .tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
-from .validate import all_steps, code_execution, step_runs_code, validate
+from .tools import ToolContext, ToolError, resolve_tool
+from .validate import all_steps, code_execution, step_runs_code, tool_names, validate
 
 
 class RunFailed(Exception):
@@ -100,9 +100,7 @@ class Runner:
         self.usage = usage
         self.warnings = warnings
         self.depth = depth
-        self.tools = dict(BUILTIN_TOOLS)
-        for name, ref in pipeline.tools.items():
-            self.tools[name] = tool_from_function(name, load_function(ref, pipeline.base_dir))
+        self.tools = {name: resolve_tool(name, pipeline) for name in tool_names(pipeline)}
         self.tool_context = tool_context or ToolContext(
             workspace, run_id=log.run_dir.name, pipeline_name=pipeline.name)
         self.env = AgentEnv(self.resolve_model, self.tools, self.tool_context, log, usage,

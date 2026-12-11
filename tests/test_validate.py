@@ -3,6 +3,8 @@
 import pytest
 
 from orchestrator import PipelineError, load_yaml_text, parse_pipeline, problems, validate
+from orchestrator.tools import resolve_tool
+from orchestrator.validate import code_execution
 
 
 def check(yaml_text: str) -> list[str]:
@@ -270,3 +272,61 @@ steps:
         "keys() needs an object, but $inputs.words is list[string]",
         "len() needs text or a list, but $inputs.record is {a: integer}",
     ]
+
+
+def _write_tool(folder, name, body=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    default = f'def {name}(text: str) -> str:\n    """Shout."""\n    return text.upper()\n'
+    (folder / f"{name}.py").write_text(body or default)
+
+
+def _tool_yaml(extra=""):
+    return f"""
+name: t
+{extra}
+steps:
+  - id: s
+    tool: shout
+    args: {{text: hi}}
+"""
+
+
+def test_bare_saved_tool_found_in_pipeline_tools_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _write_tool(tmp_path / "tools", "shout")
+    assert problems(_tool_yaml(), tmp_path) == []
+    pipeline = parse_pipeline(load_yaml_text(_tool_yaml()), base_dir=tmp_path)
+    assert resolve_tool("shout", pipeline).name == "shout"
+
+
+def test_user_tools_dir_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write_tool(tmp_path / ".config/orchestrator/tools", "shout")
+    assert problems(_tool_yaml(), tmp_path / "proj") == []
+
+
+def test_unknown_saved_tool_lists_places_searched(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    found = problems(_tool_yaml(), tmp_path)
+    assert any("unknown tool 'shout'" in p and str(tmp_path / "tools") in p for p in found), found
+
+
+def test_saved_tool_function_must_match_file_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _write_tool(tmp_path / "tools", "shout", "def other(text: str) -> str:\n    return text\n")
+    found = problems(_tool_yaml(), tmp_path)
+    assert any("must define a function named 'shout'" in p for p in found), found
+
+
+def test_shadowing_builtin_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _write_tool(tmp_path, "helpers", "def shell(command: str) -> str:\n    return command\n")
+    found = problems(_tool_yaml("tools: {shell: helpers.py:shell}"), tmp_path)
+    assert any("'shell' is a built-in tool; choose another name" in p for p in found), found
+
+
+def test_custom_tool_counts_as_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _write_tool(tmp_path / "tools", "shout")
+    found = code_execution(parse_pipeline(load_yaml_text(_tool_yaml()), base_dir=tmp_path))
+    assert any("tool shout" in f for f in found), found

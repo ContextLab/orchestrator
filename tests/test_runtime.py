@@ -309,6 +309,23 @@ def test_custom_tool_from_python_function(write_pipeline):
     assert run_quiet(p).outputs == {"n": 3}
 
 
+def test_bare_saved_tool_runs(write_pipeline, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "tools").mkdir(exist_ok=True)
+    (tmp_path / "tools" / "shout.py").write_text(
+        "def shout(text: str) -> str:\n    return text.upper()\n")
+    p = write_pipeline("""
+        name: saved
+        steps:
+          - id: s
+            tool: shout
+            args: {text: hi}
+        outputs:
+          s: $s
+    """)
+    assert run_quiet(p).outputs == {"s": "HI"}
+
+
 def test_run_records_step_path_in_context(write_pipeline, tmp_path):
     (tmp_path / "ctxtool.py").write_text(
         "def where(context) -> str:\n"
