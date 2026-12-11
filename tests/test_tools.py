@@ -88,6 +88,24 @@ def test_custom_tool_schema_from_annotations():
         tool_from_function("untyped", untyped)
 
 
+def test_parameters_with_defaults_take_null(ctx):
+    def count(path: str, encoding: str = "utf-8", limit: int | None = 5) -> dict:
+        """Count."""
+        return {"path": path, "encoding": encoding, "limit": limit}
+
+    spec = tool_from_function("count", count)
+    props = spec.parameters["properties"]
+    print(props)
+    assert props["encoding"] == {"type": ["string", "null"]}
+    assert props["limit"] == {"type": ["integer", "null"]}
+    assert spec.parameters["required"] == ["path", "encoding", "limit"]  # strict: a model passes every one
+    assert spec.optional == {"encoding", "limit"}
+    got = asyncio.run(spec.fn(ctx, path="a.txt", encoding=None, limit=None))
+    print(got)
+    assert got == {"path": "a.txt", "encoding": "utf-8", "limit": 5}  # null means the default
+    assert asyncio.run(spec.fn(ctx, path="a.txt", encoding="latin-1", limit=2))["limit"] == 2
+
+
 def test_context_param_hidden_and_passed(ctx):
     def f(x: int, context: ToolContext) -> dict:
         return {"x": x, "workspace": str(context.workspace)}

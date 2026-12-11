@@ -1,0 +1,161 @@
+name: tool
+description: >
+  Turn a description into a saved tool: a typed Python function with a docstring that returns a
+  TypedDict, plus real tests for it. An agent plans the interface; another writes the function and
+  its tests. A code check of the interface, the tests (run in a throwaway home folder) and an
+  independent reviewer must accept them. The function is saved as <folder>/<name>.py and its tests
+  as <folder>/test_<name>.py, where pipelines find it by bare name.
+
+inputs:
+  description:
+    type: string
+    description: what the tool should do
+  name:
+    type: string
+    default: ""
+    description: the tool's name, a Python identifier (empty = the planner chooses one)
+  folder:
+    type: string
+    default: tools
+    description: the folder to save the tool and its tests in
+  model:
+    type: string
+    default: anthropic:claude-sonnet-5-5
+    description: the model a test that must call a model should use (as ORCHESTRATOR_TEST_MODEL)
+  test_tool:
+    type: boolean
+    default: true
+    description: run the written tests (they make real calls on this machine)
+
+models:
+  default: anthropic:claude-sonnet-5-5
+  reviewer: anthropic:claude-sonnet-5-5
+
+steps:
+  - id: rules
+    description: the rules for drafted Python, shared with the draft pipeline (pipelines/draft.yaml)
+    function: orchestrator.drafting:code_rules
+    output: string
+
+  - id: libraries
+    function: orchestrator.drafting:optional_libraries
+    output: string
+
+  - id: plan
+    system: You design small, typed Python functions that orchestrator pipelines and agents call as tools.
+    instruction: |
+      Plan one Python function that does this, to be used as a tool:
+      {{description}}
+
+      Its name: {{name}}
+      (If that is empty, choose a short snake_case name for what it does, such as word_count or
+      fetch_feed. It may not be the name of a built-in tool such as read_file, web_fetch or shell.)
+
+      Plan:
+      - name: the function's name.
+      - parameters: what the caller (a model or a pipeline step) passes, in order. Each has a name, a
+        Python type (str, int, float, bool, list[str], str | None, ...), a description, and a default
+        (a Python literal, or null if the caller must pass it). Only what the task needs is required;
+        an option the task does not mention has a default (encoding "utf-8", limit 20), and
+        parameters with defaults come last. Do not list `workspace`: a function that reads or writes
+        files also takes `workspace: str`, which the run fills in, and its file paths are relative
+        to the workspace.
+      - result_fields: the fields of the dict it returns, each with a name, a Python type and a
+        description. Return what a later step would use: the numbers or items asked for, and the
+        path or URL they came from.
+      - failure_cases: situations in which it raises an exception with a clear message (a missing
+        file, a path outside the workspace, a network error, an unparseable response), and edge
+        cases it handles without raising, with the result it gives (an empty file has 0 words).
+      - test_plan: the tests, one sentence each: the real input it builds (a temporary file with
+        known content, a real URL) and the exact result it asserts. Cover the main behaviour, the
+        edge cases and every failure case.
+    inputs: {description: $inputs.description, name: $inputs.name}
+    output:
+      name: {type: string, description: the function's snake_case name}
+      parameters: [{name: string, type: string, description: string, default: 'string?'}]
+      result_fields: [{name: string, type: string, description: string}]
+      failure_cases: list[string]
+      test_plan: list[string]
+    check:
+      - function: orchestrator.drafting:tool_plan_problems
+        inputs: {name: $inputs.name, folder: $inputs.folder}
+
+  - id: write
+    system: You write small, correct, tested Python functions.
+    instruction: |
+      Write {{name}}.py, a Python file defining the function in this plan, and test_{{name}}.py, its
+      tests.
+      The task: {{description}}
+      The plan: {{plan}}
+
+      Rules for {{name}}.py:
+      - It defines exactly one public function, `{{name}}`, with the plan's parameters in order, each
+        with a type annotation and the plan's default if it has one, followed by `workspace: str`
+        (without a default) if it reads or writes files. Any other
+        function's name starts with _.
+      - It returns an instance of a TypedDict class defined in the file with class syntax
+        (`from typing import TypedDict`), whose fields are the plan's result fields, and its return
+        annotation is that class.
+      - Its docstring's first line says in one sentence what it does (models read it when choosing a
+        tool); the next lines describe each parameter and the result.
+      - A file path parameter is relative to the workspace and may not leave it: resolve
+        Path(workspace, path) and raise ValueError if the result is not inside Path(workspace).resolve().
+      - A library outside the standard library is imported only inside the function, with
+        `from orchestrator._lazy import lazy_import` and
+        `module = lazy_import(module_name: str, extra: str, purpose: str)`, which returns the imported
+        module, installing orchestrator's `extra` if allowed, and raises an error saying how to
+        install it otherwise. For example: `pd = lazy_import("pandas", "stats", "reading tables")`.
+        Only these extras (and their libraries) exist:
+        {{libraries}}
+      {{rules}}
+
+      Rules for test_{{name}}.py:
+      - It does `from {{name}} import {{name}}`.
+      - It carries out every test in the plan's test_plan. A test of a failure case calls
+        `{{name}}` inside `pytest.raises(...)`.
+      - The workspace of a test is a tempfile.TemporaryDirectory(); pass it as `workspace`.
+    inputs:
+      description: $inputs.description
+      plan: $plan
+      name: $plan.name
+      libraries: $libraries
+      rules: $rules
+    output:
+      code: {type: string, description: "the complete source of the function's file"}
+      tests: {type: string, description: "the complete source of the tests file"}
+    check:
+      - function: orchestrator.drafting:tool_problems
+        inputs: {name: $plan.name}
+      - function: orchestrator.drafting:tool_passes_tests
+        inputs: {name: $plan.name, run: $inputs.test_tool, model: $inputs.model}
+      - review:
+          instruction: |
+            Review a Python tool and its tests against the task and the plan they were written from.
+            Approve only if:
+            - the function does what the task asks, for every case in the plan;
+            - its parameters (with their defaults) and result fields are the plan's. A final
+              `workspace: str` parameter is not in the plan on purpose: the run fills it in for a
+              function that reads or writes files;
+            - each failure case raises an exception with a clear message, or is handled as the plan
+              says; nothing returns an empty or partial result as if it were complete;
+            - the tests build real inputs, assert exact results, cover the plan's test_plan, and use
+              no mocks.
+            Ignore style.
+            The task: {{description}}
+            The plan: {{plan}}
+            The function:
+            {{output.code}}
+            The tests:
+            {{output.tests}}
+          inputs: {description: $inputs.description, plan: $plan}
+    max_attempts: 4
+
+  - id: save
+    function: orchestrator.drafting:save_tool
+    inputs: {name: $plan.name, code: $write.code, tests: $write.tests, folder: $inputs.folder}
+    output: {code: string, tests: string}
+
+outputs:
+  name: $plan.name
+  code: $save.code
+  tests: $save.tests

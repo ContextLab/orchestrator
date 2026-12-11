@@ -331,12 +331,24 @@ run's `ToolContext` (`run_id`, `step_path`, `pipeline_name`, `workspace`, `data_
 to the model. Function steps can ask for `workspace` the same way. A `TypedDict` return annotation
 becomes the tool's result type, so later steps can refer to its fields; `str`, `int`, `float`, `bool`,
 `list[...]` and optional returns map to the matching type, and anything else is `any`.
+A parameter with a default may be left out of a tool step's `args`. Models see it as nullable and
+pass `null` for it, which also means the default.
 
 A tool name is looked up in this order: built-in tools, the pipeline's `tools:` map, a saved tool
 `tools/<name>.py` beside the pipeline file, then `~/.config/orchestrator/tools/<name>.py`. A saved tool
 needs no `tools:` entry: steps use it by bare name, and its file defines a function with the same name
 as the file (otherwise the tool is refused, saying so). A custom tool may not take a built-in's name.
 Every tool that is not built in counts as code that runs on your machine.
+
+### Building a tool
+
+`orchestrator tool new "<what it should do>" --name <name>` has a model write a saved tool and its
+tests into `tools/` (see [the command line](cli.md#tool-new)). The function has typed parameters and
+a docstring, and returns a `TypedDict`, so steps can refer to its result fields. A library outside
+the standard library is imported inside the function with
+`orchestrator._lazy.lazy_import(module, extra, purpose)`, which installs orchestrator's optional
+`extra` when allowed. `orchestrator tool list` shows the tools a pipeline in the current folder can
+use by name.
 
 ### MCP servers
 

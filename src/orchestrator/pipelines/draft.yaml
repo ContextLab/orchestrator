@@ -42,6 +42,11 @@ steps:
     function: orchestrator.drafting:syntax_reference
     output: string
 
+  - id: rules
+    description: the rules for drafted Python, shared with the tool builder (pipelines/tool.yaml)
+    function: orchestrator.drafting:code_rules
+    output: string
+
   - id: plan
     system: You design orchestrator pipelines. You are precise about data flow and types.
     instruction: |
@@ -185,21 +190,9 @@ steps:
         arguments) and an `output:` type matching what the function returns.
 
       Helper rules (helpers.py; leave helpers and tests empty if no step is a function step):
-      - Standard library only (urllib.request, json, csv, xml.etree.ElementTree, statistics, re,
-        datetime ...) unless the notes name other packages. Type hints and a docstring on every
-        function.
-      - Arguments and return values are plain JSON-like data (str, int, float, bool, list, dict).
-      - A function that reads or writes files takes a `workspace: str` argument (the run fills it
-        in) and resolves relative paths inside it.
-      - Raise an exception with a clear message on failure (network error, bad response, nothing
-        parsed from a non-empty response); never return an empty or partial result as if it were
-        complete. Web requests set a User-Agent and a timeout, and retry once on a transient error.
-      - test_helpers.py does `from helpers import ...` and has a test function (no arguments; use
-        tempfile for files) for every helper. Tests make real calls (real network, real files),
-        assert specific properties of the real results, and print what they got. No mocks.
-      - Helpers do not call models (that is what instruction steps are for). If a test must call a
-        model anyway, it reads the model name ("provider:model") from the ORCHESTRATOR_TEST_MODEL
-        environment variable.
+      {{rules}}
+      - Other packages only if the notes name them.
+      - test_helpers.py does `from helpers import ...`.
 
       The syntax reference:
       {{reference}}
@@ -208,6 +201,7 @@ steps:
       name: $inputs.name
       model: $inputs.model
       reference: $reference
+      rules: $rules
     output:
       yaml: {type: string, description: the complete pipeline file}
       helpers: {type: string, description: "helpers.py source, or empty"}

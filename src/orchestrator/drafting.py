@@ -1,24 +1,28 @@
-"""Helpers for the built-in ``draft`` pipeline, which turns an outline into a pipeline.
+"""Helpers for the built-in ``draft`` pipeline, which turns an outline into a pipeline, and the
+``tool`` pipeline, which turns a description into a saved tool.
 
-The pipeline itself is ``pipelines/draft.yaml`` next to this file; ``orchestrator draft`` runs it.
-These functions are its code steps and checks: they split the outline into numbered items, make
-sure the plan covers every item, and validate the YAML that the author writes.
+The pipelines themselves are ``pipelines/draft.yaml`` and ``pipelines/tool.yaml`` next to this file;
+``orchestrator draft`` and ``orchestrator tool new`` run them. These functions are their code steps
+and checks: they split the outline into numbered items, make sure the plan covers every item,
+validate the YAML that the author writes, check a tool's interface, and run the written tests.
 """
 
 from __future__ import annotations
 
 import ast
+import keyword
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from importlib import resources
+from importlib import metadata, resources
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from .tools import BUILTIN_TOOLS
 from .validate import problems
 
 DRAFT_PIPELINE = Path(__file__).parent / "pipelines" / "draft.yaml"
@@ -113,37 +117,54 @@ def helpers_pass_tests(output: dict[str, Any], run: bool = True, model: str = ""
     helpers, tests = output.get("helpers", "").strip(), output.get("tests", "").strip()
     if not helpers:
         return ["test_helpers.py was written but helpers.py is empty"] if tests else []
+    return _module_passes_tests("helpers", helpers, tests, run, model, {"pipeline.yaml": output["yaml"]})
+
+
+def tool_passes_tests(output: dict[str, Any], name: str, run: bool = True, model: str = "") -> list[str]:
+    """Check: as :func:`helpers_pass_tests`, for a tool written as ``<name>.py`` (``output['code']``)
+    with its tests in ``test_<name>.py`` (``output['tests']``)."""
+    if not output["code"].strip():
+        return [f"{name}.py is empty"]
+    return _module_passes_tests(name, output["code"].strip(), output["tests"].strip(), run, model)
+
+
+def _module_passes_tests(module: str, code: str, tests: str, run: bool, model: str,
+                         extra_files: dict[str, str] | None = None) -> list[str]:
+    """Syntax, a test calling every public function of ``<module>.py``, and (if ``run``) the tests in
+    ``test_<module>.py`` passing in a throwaway home folder, beside ``extra_files``."""
     found = []
-    for name, source in (("helpers.py", helpers), ("test_helpers.py", tests)):
+    for name, source in ((f"{module}.py", code), (f"test_{module}.py", tests)):
         try:
             ast.parse(source)
         except SyntaxError as exc:
             found.append(f"{name} line {exc.lineno}: {exc.msg}")
     if found:
         return found
-    untested = [f for f in _public_functions(helpers) if not re.search(rf"\b{f}\(", tests)]
+    untested = [f for f in _public_functions(code) if not re.search(rf"\b{f}\(", tests)]
     if untested:
-        return [f"no test calls {', '.join(untested)} in test_helpers.py"]
+        return [f"no test calls {', '.join(untested)} in test_{module}.py"]
     if not run:
         return []
     with tempfile.TemporaryDirectory() as tmp:
-        _stage(output, Path(tmp))
+        files = {**(extra_files or {}), f"{module}.py": code, f"test_{module}.py": tests}
+        for name, text in files.items():
+            (Path(tmp) / name).write_text(text)
         try:
-            proc = subprocess.run([sys.executable, "-c", _RUN_TESTS], cwd=tmp, capture_output=True,
-                                  text=True, timeout=600, env=_test_env(tmp, model))
+            proc = subprocess.run([sys.executable, "-c", _RUN_TESTS, f"test_{module}"], cwd=tmp,
+                                  capture_output=True, text=True, timeout=600, env=_test_env(tmp, model))
         except subprocess.TimeoutExpired:
-            return ["the helper tests did not finish within 10 minutes"]
+            return [f"the tests in test_{module}.py did not finish within 10 minutes"]
     if proc.returncode != 0:
         tail = (proc.stdout + proc.stderr).strip()[-3000:]
-        return [f"helper tests failed:\n{tail}"]
+        return [f"the tests in test_{module}.py failed:\n{tail}"]
     return []
 
 
 _RUN_TESTS = """
-import sys, traceback
+import importlib, sys, traceback
 sys.path.insert(0, '.')
-import test_helpers
-tests = [(n, f) for n, f in vars(test_helpers).items() if n.startswith('test_') and callable(f)]
+module = importlib.import_module(sys.argv[1])
+tests = [(n, f) for n, f in vars(module).items() if n.startswith('test_') and callable(f)]
 failed = 0
 for name, fn in tests:
     try:
@@ -154,7 +175,7 @@ for name, fn in tests:
         print('FAILED', name)
         traceback.print_exc(limit=4, file=sys.stdout)
 if not tests:
-    print('test_helpers.py defines no test_ functions')
+    print(sys.argv[1] + '.py defines no test_ functions')
 sys.exit(1 if failed or not tests else 0)
 """
 
@@ -254,3 +275,113 @@ def _ids(steps: list[Any]) -> list[str]:
 
 def _item_key(item_id: str) -> list[int]:
     return [int(part) for part in item_id.split(".")]
+
+
+def code_rules() -> str:
+    """The rules for the Python that the ``draft`` and ``tool`` pipelines have a model write."""
+    return """\
+- Standard library first (urllib.request, json, csv, xml.etree.ElementTree, statistics, re,
+  datetime ...). Type hints and a docstring on every function.
+- Arguments and return values are plain JSON-like data (str, int, float, bool, list, dict).
+- A function that reads or writes files takes a `workspace: str` argument (the run fills it in) and
+  resolves relative paths inside it.
+- Raise an exception with a clear message on failure (network error, bad response, nothing parsed
+  from a non-empty response); never return an empty or partial result as if it were complete. Web
+  requests set a User-Agent and a timeout, and retry once on a transient error.
+- The tests file has a test function (no arguments; use tempfile for files) for every public
+  function. Tests make real calls (real network, real files), assert specific properties of the
+  real results, and print what they got. No mocks.
+- Functions do not call models (that is what instruction steps are for). If a test must call a
+  model anyway, it reads the model name ("provider:model") from the ORCHESTRATOR_TEST_MODEL
+  environment variable."""
+
+
+# ------------------------------------------------------------------ the tool builder (tool.yaml)
+TOOL_PIPELINE = Path(__file__).parent / "pipelines" / "tool.yaml"
+
+_NOT_TOOL_EXTRAS = {"all", "dev", "docs", "examples"}  # extras that hold no tool libraries
+
+
+def optional_libraries() -> str:
+    """Orchestrator's optional extras and the libraries in each, one ``extra: lib, lib`` line per
+    extra, for a tool writer that must import them through ``lazy_import``."""
+    by_extra: dict[str, list[str]] = {}
+    for req in metadata.requires("orchestrator") or []:
+        extra = re.search(r"""extra\s*==\s*["']([^"']+)["']""", req)
+        if extra and extra[1] not in _NOT_TOOL_EXTRAS:
+            by_extra.setdefault(extra[1], []).append(re.match(r"[A-Za-z0-9_.\-]+", req)[0])
+    return "\n".join(f"{extra}: {', '.join(libs)}" for extra, libs in sorted(by_extra.items()))
+
+
+def tool_name_refused(name: str, folder: str | Path) -> str | None:
+    """Why ``name`` cannot be a new saved tool in ``folder``, or None if it can."""
+    if not name.isidentifier() or keyword.iskeyword(name):
+        return f"'{name}' is not a Python identifier (use snake_case letters, digits and _)"
+    if name in BUILTIN_TOOLS:
+        return f"'{name}' is a built-in tool"
+    if name in sys.stdlib_module_names:
+        return f"'{name}' is a standard library module, which the tool file would hide"
+    if (Path(folder) / f"{name}.py").exists():
+        return f"{Path(folder) / f'{name}.py'} already exists"
+    return None
+
+
+def tool_plan_problems(output: dict[str, Any], name: str, folder: str) -> list[str]:
+    """Check: the planned tool has the requested name (if one was given), and that name is free."""
+    if name and output["name"] != name:
+        return [f"the tool must be named '{name}', as requested (the plan says '{output['name']}')"]
+    refused = tool_name_refused(output["name"], folder)
+    return [f"choose another name: {refused}"] if refused else []
+
+
+def tool_problems(output: dict[str, Any], name: str) -> list[str]:
+    """Check: ``output['code']`` defines exactly one public function, ``name``, with typed parameters,
+    a docstring and a TypedDict class from the same file as its return annotation, and imports only
+    the standard library and orchestrator (other libraries go through ``lazy_import``)."""
+    try:
+        tree = ast.parse(output["code"])
+    except SyntaxError:
+        return []  # reported by tool_passes_tests
+    found = []
+    public = _public_functions(output["code"])
+    if public != [name]:
+        found.append(f"{name}.py must define exactly one public function, '{name}' (it defines: "
+                     f"{', '.join(public) or 'none'}); start the names of other functions with _")
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+               and n.name == name), None)
+    if fn is not None:
+        args = fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+        untyped = [a.arg for a in args if a.annotation is None]
+        if untyped:
+            found.append(f"parameters without a type annotation: {', '.join(untyped)}")
+        if fn.args.vararg or fn.args.kwarg:
+            found.append(f"'{name}' may not take *args or **kwargs; name every parameter")
+        typeddicts = {n.name for n in tree.body if isinstance(n, ast.ClassDef)
+                      and any(ast.unparse(b).rpartition(".")[2] == "TypedDict" for b in n.bases)}
+        if not (isinstance(fn.returns, ast.Name) and fn.returns.id in typeddicts):
+            got = ast.unparse(fn.returns) if fn.returns else "no return annotation"
+            found.append(f"'{name}' must be annotated to return a TypedDict class defined in {name}.py "
+                         f"(class Result(TypedDict): ...), not {got}")
+        if not ast.get_docstring(fn):
+            found.append(f"'{name}' needs a docstring: its first line is what models see")
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name.partition(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imported.add(node.module.partition(".")[0])
+    outside = sorted(imported - sys.stdlib_module_names - {"orchestrator"})
+    if outside:
+        found.append(f"import {', '.join(outside)} with orchestrator._lazy.lazy_import inside the "
+                     "function, not an import statement")
+    return found
+
+
+def save_tool(name: str, code: str, tests: str, folder: str) -> dict[str, str]:
+    """Write ``<folder>/<name>.py`` and ``<folder>/test_<name>.py``; return their paths."""
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = {"code": out / f"{name}.py", "tests": out / f"test_{name}.py"}
+    paths["code"].write_text(code.rstrip() + "\n")
+    paths["tests"].write_text(tests.rstrip() + "\n")
+    return {key: str(path) for key, path in paths.items()}

@@ -6,6 +6,8 @@ orchestrator validate PIPELINE...       check pipelines without running them
 orchestrator show PIPELINE              print a pipeline's steps and their types
 orchestrator plot PIPELINE [-o FILE]    draw a pipeline as a clickable HTML flow chart
 orchestrator draft OUTLINE [options]    turn numbered steps or bullets into a pipeline
+orchestrator tool new DESCRIPTION [options]  write a saved tool and its tests from a description
+orchestrator tool list                  print the built-in tools and the saved tools
 ```
 
 ## run
@@ -98,3 +100,41 @@ orchestrator validate profiles.yaml && orchestrator run profiles.yaml -i 'compan
 - `--notes`: anything else the author should know, such as tools, constraints or pipeline files to reuse.
 - `--no-test`: do not run the drafted helpers' tests.
 - `-m`: the model used for drafting itself, as with `run`.
+
+## tool new
+
+`orchestrator tool new "count the words in a text file in the workspace" --name word_count` writes a
+saved tool: `tools/word_count.py`, which defines the function `word_count`, and
+`tools/test_word_count.py`, its tests. Pipelines beside the `tools/` folder can then use
+`word_count` by name (see [Tools](pipelines.md#building-a-tool)). It runs a built-in pipeline:
+
+1. An agent plans the function: its name, parameters, result fields, failure cases and tests.
+   A code check refuses a name that is a built-in tool, a standard library module, or the name of a
+   file that already exists in the folder.
+2. Another agent writes the function and its tests. Three checks must accept them:
+   - a code check of the function: it is the file's only public function and has typed
+     parameters and a docstring. It returns a `TypedDict` class defined in the file, and it imports
+     libraries outside the standard library only through `orchestrator._lazy.lazy_import`;
+   - the tests, which run as `draft` runs a pipeline's helper tests: in a temporary folder that is
+     also their home folder, with your environment, making real calls;
+   - an independent reviewer, which compares the code and tests with the description and the plan.
+3. Code saves both files.
+
+- `--name`: the tool's name, a Python identifier. Without it, the planner chooses one. A name that
+  cannot be used is refused before anything runs.
+- `--to`: the folder to save the files in (default `tools/`).
+- `--model`: the model that plans, writes and reviews the tool. Without it, a model that a local
+  [LM Studio](models.md) server is serving is used when there is one (a loaded model first), and
+  otherwise `anthropic:claude-sonnet-5-5`. A test that must call a model finds the same name in
+  `ORCHESTRATOR_TEST_MODEL`.
+- `--no-test`: do not run the tests. They are still checked for syntax and for a call to the tool.
+- `--runs-dir`, `--quiet`: as with `run`.
+
+Run the saved tests yourself with `pytest tools/test_word_count.py`.
+
+## tool list
+
+`orchestrator tool list` prints the built-in tools, then the saved tools in `./tools` and
+`~/.config/orchestrator/tools`. Each saved tool is shown with the first line of its docstring, and
+each built-in with the first sentence of its description. A saved tool is a
+`<name>.py` file that defines a function `<name>`. The files are read, not run.

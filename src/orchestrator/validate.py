@@ -297,7 +297,7 @@ class Validator:
             return ANY
         expected = set(spec.parameters["properties"])
         given = set(step.args)
-        if missing := set(spec.parameters.get("required", expected)) - given:
+        if missing := set(spec.parameters.get("required", expected)) - given - spec.optional:
             self.error(where, f"tool '{step.tool}' needs args: {', '.join(sorted(missing))}")
         if extra := given - expected:
             self.error(where, f"tool '{step.tool}' has no args: {', '.join(sorted(extra))}")

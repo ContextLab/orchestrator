@@ -1,4 +1,4 @@
-"""Command line: ``orchestrator run``, ``validate``, ``show``, ``plot`` and ``draft``."""
+"""Command line: ``orchestrator run``, ``validate``, ``show``, ``plot``, ``draft`` and ``tool``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from .drafting import DRAFT_PIPELINE
+from .drafting import DRAFT_PIPELINE, TOOL_PIPELINE, tool_name_refused
 from .plot import plot_file
 from .providers import local_model
 from .report import ReportError
@@ -28,6 +28,7 @@ from .spec import (
     ValueStep,
     load_pipeline_file,
 )
+from .tools import BUILTIN_TOOLS, saved_tools
 from .validate import validate
 
 
@@ -144,6 +145,23 @@ def main(argv: list[str] | None = None) -> int:
                          help="do not run the drafted helpers' tests (they make real calls on this machine)")
     p_draft.add_argument("--quiet", action="store_true", help="no progress output")
 
+    p_tool = sub.add_parser("tool", help="build a saved tool from a description, or list tools")
+    tool_sub = p_tool.add_subparsers(dest="tool_command", required=True)
+    p_new = tool_sub.add_parser("new", help="write a tool (a typed Python function) and its tests")
+    p_new.add_argument("description", help="what the tool should do")
+    p_new.add_argument("--name", default="", help="the tool's name (default: the planner chooses one)")
+    p_new.add_argument("--to", default="tools", help="folder to save <name>.py and test_<name>.py in "
+                                                     "(default: tools/)")
+    p_new.add_argument("--model", default=None,
+                       help="model that writes the tool (default: a local LM Studio model if one is "
+                            "served, else anthropic:claude-sonnet-5-5)")
+    p_new.add_argument("--runs-dir", default="runs", help="where run records go (default: runs/)")
+    p_new.add_argument("--no-test", action="store_true",
+                       help="do not run the written tests (they make real calls on this machine)")
+    p_new.add_argument("--quiet", action="store_true", help="no progress output")
+    tool_sub.add_parser("list", help="print the built-in tools and the saved tools in ./tools and "
+                                     "~/.config/orchestrator/tools")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
@@ -179,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "draft":
             return _draft(args)
+        if args.command == "tool":
+            return _tool_new(args) if args.tool_command == "new" else _tool_list()
         result = run(
             args.pipeline, _inputs(args), models=_models(args.model), runs_dir=args.runs_dir,
             workspace=args.workspace, resume=args.resume, echo=None if args.quiet else sys.stderr,
@@ -226,6 +246,43 @@ def _draft(args: argparse.Namespace) -> int:
         for item in assumptions:
             print(f"  - {item}", file=sys.stderr)
     return 0
+
+
+def _tool_new(args: argparse.Namespace) -> int:
+    if args.name and (refused := tool_name_refused(args.name, args.to)):
+        print(f"error: {refused}; choose another --name", file=sys.stderr)
+        return 2
+    inputs = {"description": args.description, "name": args.name, "folder": str(Path(args.to).resolve()),
+              "test_tool": not args.no_test}
+    model = args.model or local_model()
+    models = {}
+    if model:
+        inputs["model"] = model
+        models["*"] = model
+        if not args.quiet:
+            print(f"{model} writes the tool"
+                  + ("" if args.model else " (a local LM Studio model; --model to choose another)"),
+                  file=sys.stderr)
+    result = run(TOOL_PIPELINE, inputs, models=models, runs_dir=args.runs_dir,
+                 echo=None if args.quiet else sys.stderr)
+    for key in ("code", "tests"):
+        print(f"wrote {result.outputs[key]}", file=sys.stderr)
+    return 0
+
+
+def _tool_list() -> int:
+    for name, spec in sorted(BUILTIN_TOOLS.items()):
+        print(f"{name:<20} built-in  {_first_sentence(spec.description)}")
+    for name, path, summary in saved_tools(Path(".")):
+        print(f"{name:<20} {path}  {summary}")
+    return 0
+
+
+def _first_sentence(text: str) -> str:
+    """The first sentence of a description that may wrap over several lines."""
+    flat = " ".join(text.split("\n\n")[0].split())
+    head, dot, _ = flat.partition(". ")
+    return head + dot.strip()
 
 
 if __name__ == "__main__":  # pragma: no cover

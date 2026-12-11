@@ -69,6 +69,9 @@ class ToolSpec:
     result_type: Type
     fn: Callable[..., Awaitable[Any]]  # async fn(ctx, **args)
     strict: bool = True  # whether ``parameters`` is in the strict subset (MCP servers' schemas are not)
+    # parameters a tool step may leave out (they have defaults); models pass null for them instead,
+    # since strict schemas list every parameter as required
+    optional: frozenset[str] = frozenset()
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
@@ -164,6 +167,7 @@ def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type |
                        description: str | None = None) -> ToolSpec:
     """Wrap a typed Python function as a tool. A parameter named ``workspace`` receives the run's
     workspace path and one named ``context`` the :class:`ToolContext`; neither is shown to the model.
+    A parameter with a default may be null (the default is then used) or left out of a tool step.
     The docstring is the description unless given. The result type is ``result_type``, else the
     return annotation when it maps to a type (e.g. a TypedDict), else ``any``."""
     sig = inspect.signature(fn)
@@ -175,12 +179,17 @@ def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type |
         if pname not in hints:
             raise TypeError(f"tool '{name}': parameter '{pname}' needs a type annotation")
         props[pname] = _annotation_schema(hints[pname], f"tool '{name}'")
+    optional = frozenset(p for p in props if sig.parameters[p].default is not inspect.Parameter.empty)
+    for pname in optional:
+        if "null" not in props[pname]["type"]:
+            props[pname]["type"] = [props[pname]["type"], "null"]
     wants_workspace = "workspace" in sig.parameters
     wants_context = "context" in sig.parameters
 
     async def run(ctx: ToolContext, **kwargs: Any) -> Any:
         from ..functions import call_function
 
+        kwargs = {k: v for k, v in kwargs.items() if not (v is None and k in optional)}  # the default
         if wants_workspace:
             kwargs["workspace"] = ctx.workspace
         if wants_context:
@@ -190,7 +199,8 @@ def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type |
     params = {"type": "object", "properties": props, "required": list(props),
               "additionalProperties": False}
     description = description or inspect.getdoc(fn) or f"Custom tool {name}."
-    return ToolSpec(name, description, params, result_type or from_annotation(hints.get("return")), run)
+    return ToolSpec(name, description, params, result_type or from_annotation(hints.get("return")), run,
+                    optional=optional)
 
 
 def system_program(name: str, *, brew: str, apt: str, conda: str) -> str:

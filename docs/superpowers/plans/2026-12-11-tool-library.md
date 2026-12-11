@@ -31,7 +31,7 @@
 ## Build routing (the user's experiment)
 
 - Each tool task below is tagged E, C or O:
-  - **E** is built by local `lmstudio:qwen/qwen4-35b-a3b`, through `orchestrator tool new` once Task 8 lands.
+  - **E** is built by local `lmstudio:qwen/qwen4-35b-a3b`, through `orchestrator tool new` once Task 8 lands. Each E task is `orchestrator tool new "<the task's interface line>" --name <tool> --to build/E/ --model lmstudio:qwen/qwen4-35b-a3b`; its run record under `runs/` gives the seconds and tokens for the log. The lead moves the accepted function into its category module and registers it.
   - **C** is built by a Sonnet subagent.
   - **O** is built by the lead.
 - Every E or C result is reviewed by an Opus subagent before acceptance. The reviewer runs the tests, reads the code against this plan and the spec, and replies `ACCEPT` or `REJECT: <fixes>`.
