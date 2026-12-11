@@ -298,6 +298,27 @@ def _generation_provider(model: str | None) -> tuple[str, str, str]:
     return "hf", model, hf
 
 
+def hf_inference_error(exc: Exception, what: str, timeout: float, credits_hint: str = "") -> ToolError:
+    """The ToolError for a failed Hugging Face Inference call (``what`` is "image generation" ...);
+    nothing of ``exc`` but its HTTP status or a redacted message is shown. ``credits_hint`` is added
+    to the HTTP 402 advice."""
+    from huggingface_hub import errors
+
+    if isinstance(exc, errors.HfHubHTTPError):
+        status = exc.response.status_code if exc.response is not None else 0
+        fixes = {401: "check HF_TOKEN", 402: "the account is out of Inference credits: add credits"
+                 + credits_hint, 403: "the token may not call this model",
+                 404: "no such model, or no provider serves it: pick another model",
+                 429: "rate limited: wait and retry"}
+        return ToolError(f"Hugging Face {what} failed (HTTP {status}): "
+                         f"{fixes.get(status, 'try again later')}")
+    if isinstance(exc, errors.InferenceTimeoutError | TimeoutError):
+        return ToolError(f"Hugging Face {what} timed out after {timeout:g} s: try again or "
+                         "use a faster model")
+    return ToolError(f"Hugging Face {what} failed: {redact(str(exc), secrets_in_environment())}"
+                     ": check the model name")
+
+
 def _hf_generate(prompt: str, model: str, token: str, width: int, height: int, timeout: float):
     hub = lazy_import("huggingface_hub", "images", "generating images")
     from huggingface_hub import errors
@@ -305,20 +326,9 @@ def _hf_generate(prompt: str, model: str, token: str, width: int, height: int, t
     client = hub.InferenceClient(token=token, timeout=timeout)
     try:
         return client.text_to_image(prompt, model=model, width=width, height=height)
-    except errors.HfHubHTTPError as exc:
-        status = exc.response.status_code if exc.response is not None else 0
-        fixes = {401: "check HF_TOKEN", 402: "the account is out of Inference credits: add credits "
-                 "or use an OPENAI_API_KEY model", 403: "the token may not call this model",
-                 404: "no such model, or no provider serves it: pick another model",
-                 429: "rate limited: wait and retry"}
-        raise ToolError(f"Hugging Face image generation failed (HTTP {status}): "
-                        f"{fixes.get(status, 'try again later')}") from None
-    except (errors.InferenceTimeoutError, TimeoutError):
-        raise ToolError(f"Hugging Face image generation timed out after {timeout:g} s: try again or "
-                        "use a faster model") from None
-    except (ValueError, OSError) as exc:
-        raise ToolError(f"Hugging Face image generation failed: {redact(str(exc), secrets_in_environment())}"
-                        ": check the model name") from None
+    except (errors.HfHubHTTPError, errors.InferenceTimeoutError, TimeoutError, ValueError, OSError) as exc:
+        raise hf_inference_error(exc, "image generation", timeout,
+                                 " or use an OPENAI_API_KEY model") from None
 
 
 async def _openai_generate(context: ToolContext, prompt: str, model: str, token: str, size: str) -> bytes:

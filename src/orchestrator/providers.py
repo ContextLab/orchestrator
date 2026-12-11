@@ -25,6 +25,7 @@ import dataclasses
 import json
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -265,7 +266,8 @@ class Session(ABC):
         return self.config.tools_with_schema
 
     @abstractmethod
-    def add_user(self, text: str) -> None: ...
+    def add_user(self, text: str, images: Sequence[Path] = ()) -> None:
+        """Add a user message, with ``images`` (files) shown after the text."""
 
     @abstractmethod
     def add_tool_results(self, results: list[ToolResult]) -> None:
@@ -280,13 +282,20 @@ class Session(ABC):
         """The conversation so far as JSON-serializable dicts (for the run log)."""
 
 
+def _image_blocks(paths: Sequence[Path], image_block: Any, label: str) -> list[dict[str, Any]]:
+    """Each image as a line of text naming it (``label`` says where it came from) and the image.
+    ``image_block(media_type, base64_data)`` is the provider's format."""
+    blocks: list[dict[str, Any]] = []
+    for path in paths:
+        blocks += [{"type": "text", "text": f"Image {path.name} ({label}):"},
+                   image_block(*encoded_image(path))]
+    return blocks
+
+
 def _images_message(results: list[ToolResult], image_block: Any) -> dict[str, Any] | None:
     """A user message showing every image the results attached, in order, each after a line naming
-    it; None if there are none. ``image_block(media_type, base64_data)`` is the provider's format."""
-    blocks = []
-    for path in (p for r in results for p in r.images):
-        blocks += [{"type": "text", "text": f"Image {path.name} (attached by a tool above):"},
-                   image_block(*encoded_image(path))]
+    it; None if there are none."""
+    blocks = _image_blocks([p for r in results for p in r.images], image_block, "attached by a tool above")
     return {"role": "user", "content": blocks} if blocks else None
 
 
@@ -379,8 +388,13 @@ class AnthropicSession(Session):
         super().__init__(*args, **kwargs)
         self.messages: list[dict[str, Any]] = []
 
-    def add_user(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
+    def add_user(self, text: str, images: Sequence[Path] = ()) -> None:
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": text}, *_image_blocks(
+            images, self._image_block, "attached")] if images else text})
+
+    @staticmethod
+    def _image_block(media_type: str, data: str) -> dict[str, Any]:
+        return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
         self.messages.append({
@@ -388,8 +402,7 @@ class AnthropicSession(Session):
             "content": [{"type": "tool_result", "tool_use_id": r.call.id, "content": r.content,
                          **({"is_error": True} if r.is_error else {})} for r in results],
         })
-        images = _images_message(results, lambda media_type, data: {
-            "type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
+        images = _images_message(results, self._image_block)
         if images:
             self.messages.append(images)
 
@@ -442,15 +455,19 @@ class OpenAISession(Session):
         super().__init__(*args, **kwargs)
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": self.system}]
 
-    def add_user(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
+    def add_user(self, text: str, images: Sequence[Path] = ()) -> None:
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": text}, *_image_blocks(
+            images, self._image_block, "attached")] if images else text})
+
+    @staticmethod
+    def _image_block(media_type: str, data: str) -> dict[str, Any]:
+        return {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{data}"}}
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
         for r in results:
             self.messages.append({"role": "tool", "tool_call_id": r.call.id,
                                   "content": ("ERROR: " if r.is_error else "") + r.content})
-        images = _images_message(results, lambda media_type, data: {
-            "type": "image_url", "image_url": {"url": f"data:{media_type};base64,{data}"}})
+        images = _images_message(results, self._image_block)
         if images:
             self.messages.append(images)
 
@@ -503,15 +520,20 @@ class OpenAIResponsesSession(Session):
         super().__init__(*args, **kwargs)
         self.items: list[dict[str, Any]] = []
 
-    def add_user(self, text: str) -> None:
-        self.items.append({"role": "user", "content": text})
+    def add_user(self, text: str, images: Sequence[Path] = ()) -> None:
+        self.items.append({"role": "user", "content": [{"type": "input_text", "text": text}, *(
+            {**b, "type": "input_text"} if b["type"] == "text" else b
+            for b in _image_blocks(images, self._image_block, "attached"))] if images else text})
+
+    @staticmethod
+    def _image_block(media_type: str, data: str) -> dict[str, Any]:
+        return {"type": "input_image", "image_url": f"data:{media_type};base64,{data}", "detail": "auto"}
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
         for r in results:
             self.items.append({"type": "function_call_output", "call_id": r.call.id,
                                "output": ("ERROR: " if r.is_error else "") + r.content})
-        images = _images_message(results, lambda media_type, data: {
-            "type": "input_image", "image_url": f"data:{media_type};base64,{data}", "detail": "auto"})
+        images = _images_message(results, self._image_block)
         if images:
             images["content"] = [{**b, "type": "input_text"} if b["type"] == "text" else b
                                  for b in images["content"]]
