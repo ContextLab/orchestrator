@@ -6,8 +6,6 @@ from types import ModuleType
 
 import snoozy
 
-from .tools.core import ToolError
-
 _LAZY = snoozy.LazyImporter(
     "orchestrator",
     env_var="ORCHESTRATOR_AUTO_INSTALL",
@@ -22,4 +20,6 @@ def lazy_import(module: str, extra: str, purpose: str) -> ModuleType:
     try:
         return _LAZY.lazy_import(module, extra, purpose)
     except ImportError as exc:
+        from .tools.core import ToolError  # not at the top: the tools package imports this module
+
         raise ToolError(str(exc)) from exc

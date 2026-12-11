@@ -1,0 +1,405 @@
+"""Document tools: real PDFs, docx, HTML, tables, pandoc and LaTeX runs in a temporary workspace."""
+
+import asyncio
+import datetime
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from orchestrator.report import report_pdf
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+from orchestrator.tools.core import MAX_OUTPUT_CHARS
+
+NEEDS_PANDOC = "pandoc is not installed: brew install pandoc"
+NEEDS_TEX = "pdflatex is not installed: brew install --cask mactex-no-gui"
+
+
+def call(ctx: ToolContext, name: str, **args):
+    return asyncio.run(BUILTIN_TOOLS[name].fn(ctx, **args))
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    (tmp_path / "ws").mkdir()
+    return ToolContext(tmp_path / "ws")
+
+
+def need(program: str, hint: str) -> None:
+    if shutil.which(program) is None:
+        pytest.skip(hint)
+
+
+def make_pdf(ctx: ToolContext, name: str, markdown: str) -> Path:
+    need("pandoc", NEEDS_PANDOC)
+    need("pdflatex", NEEDS_TEX)
+    md = ctx.workspace / f"{name}.md"
+    md.write_text(markdown)
+    return report_pdf(md, ctx.workspace)
+
+
+def pdftotext(pdf: Path) -> str:
+    need("pdftotext", "pdftotext is not installed: brew install poppler")
+    return subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
+
+
+# --------------------------------------------------------------------------- registry
+def test_registered_and_code_membership():
+    names = {"read_pdf", "read_docx", "html_to_markdown", "convert_document", "markdown_to_pdf",
+             "read_table", "write_table", "compile_latex"}
+    assert names <= set(BUILTIN_TOOLS)
+    assert {"convert_document", "markdown_to_pdf", "compile_latex"} <= CODE_TOOLS
+    assert not ({"read_pdf", "read_docx", "html_to_markdown", "read_table", "write_table"} & CODE_TOOLS)
+
+
+def test_write_table_schema_takes_mixed_cells():
+    items = BUILTIN_TOOLS["write_table"].parameters["properties"]["rows"]["items"]["items"]
+    assert {"type": "number"} in items["anyOf"] and {"type": "string"} in items["anyOf"]
+
+
+# --------------------------------------------------------------------------- read_pdf
+def test_read_pdf_returns_text_of_report_pdf(ctx):
+    pdf = make_pdf(ctx, "doc", "# Findings\n\nThe quick brown fox jumps over the lazy dog.\n")
+    out = call(ctx, "read_pdf", path=pdf.name)
+    assert out["total_pages"] == 1
+    assert out["pages"][0]["page"] == 1
+    assert "quick brown fox" in out["pages"][0]["text"]
+
+
+def test_read_pdf_page_range_of_a_600_page_pdf(ctx):
+    from pypdf import PdfReader, PdfWriter
+
+    one = make_pdf(ctx, "one", "page text " * 50)
+    writer = PdfWriter()
+    for _ in range(600):
+        writer.append(PdfReader(str(one)))
+    with open(ctx.workspace / "big.pdf", "wb") as f:
+        writer.write(f)
+    first = call(ctx, "read_pdf", path="big.pdf", last_page=2)
+    assert first["total_pages"] == 600
+    assert [p["page"] for p in first["pages"]] == [1, 2]
+    last = call(ctx, "read_pdf", path="big.pdf", first_page=599, last_page=600)
+    assert [p["page"] for p in last["pages"]] == [599, 600]
+    whole = call(ctx, "read_pdf", path="big.pdf")  # the whole document is capped, and says so
+    assert whole["truncated"] and 0 < len(whole["pages"]) < 600
+    assert sum(len(p["text"]) for p in whole["pages"]) <= MAX_OUTPUT_CHARS
+
+
+def test_read_pdf_bad_ranges_and_files(ctx):
+    pdf = make_pdf(ctx, "doc", "hello")
+    with pytest.raises(ToolError, match="first_page"):
+        call(ctx, "read_pdf", path=pdf.name, first_page=0)
+    with pytest.raises(ToolError, match="past the end"):
+        call(ctx, "read_pdf", path=pdf.name, first_page=5)
+    with pytest.raises(ToolError, match="last_page"):
+        call(ctx, "read_pdf", path=pdf.name, first_page=1, last_page=0)
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "read_pdf", path="missing.pdf")
+    (ctx.workspace / "fake.pdf").write_text("not a pdf")
+    with pytest.raises(ToolError, match="not a readable PDF"):
+        call(ctx, "read_pdf", path="fake.pdf")
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "read_pdf", path="../x.pdf")
+
+
+# --------------------------------------------------------------------------- read_docx
+def test_read_docx_paragraphs_and_tables(ctx):
+    import docx
+
+    d = docx.Document()
+    d.add_heading("Title", 1)
+    d.add_paragraph("First paragraph.")
+    table = d.add_table(rows=2, cols=2)
+    for i, cell in enumerate(table.rows[0].cells):
+        cell.text = f"h{i}"
+    for i, cell in enumerate(table.rows[1].cells):
+        cell.text = f"v{i}"
+    d.add_paragraph("After the table.")
+    d.save(ctx.workspace / "a.docx")
+    out = call(ctx, "read_docx", path="a.docx")
+    assert out["paragraphs"] == 3  # the body's paragraphs; table cells are not counted
+    assert out["text"].splitlines() == ["Title", "First paragraph.", "h0\th1", "v0\tv1", "After the table."]
+
+
+def test_read_docx_errors_and_cap(ctx):
+    import docx
+
+    (ctx.workspace / "bad.docx").write_text("not a docx")
+    with pytest.raises(ToolError, match="not a readable .docx"):
+        call(ctx, "read_docx", path="bad.docx")
+    d = docx.Document()
+    for _ in range(3000):
+        d.add_paragraph("long paragraph of text " * 3)
+    d.save(ctx.workspace / "long.docx")
+    out = call(ctx, "read_docx", path="long.docx")
+    assert out["paragraphs"] == 3000
+    assert "characters omitted" in out["text"] and len(out["text"]) < MAX_OUTPUT_CHARS + 100
+
+
+# --------------------------------------------------------------------------- html_to_markdown
+def test_html_to_markdown_from_string_and_path(ctx):
+    html = ("<html><head><style>p{}</style></head><body><h1>Head</h1><p>Some <b>bold</b> and "
+            "<a href='https://x.org'>a link</a>.</p><script>alert(1)</script><ul><li>one</li></ul>"
+            "</body></html>")
+    md = call(ctx, "html_to_markdown", html=html)["markdown"]
+    assert "# Head" in md and "**bold**" in md and "[a link](https://x.org)" in md and "* one" in md
+    assert "alert" not in md and "p{}" not in md
+    (ctx.workspace / "p.html").write_text(html)
+    assert call(ctx, "html_to_markdown", path="p.html")["markdown"] == md
+
+
+def test_html_to_markdown_needs_exactly_one_source(ctx):
+    with pytest.raises(ToolError, match="exactly one"):
+        call(ctx, "html_to_markdown")
+    with pytest.raises(ToolError, match="exactly one"):
+        call(ctx, "html_to_markdown", html="<p>x</p>", path="p.html")
+
+
+# --------------------------------------------------------------------------- convert_document
+def test_convert_document_markdown_to_docx_and_back(ctx):
+    need("pandoc", NEEDS_PANDOC)
+    (ctx.workspace / "in.md").write_text("# Title\n\nHello **world**.\n")
+    out = call(ctx, "convert_document", path="in.md", to="docx", output="out/x.docx")
+    assert out == {"output": "out/x.docx"}
+    assert "Hello world." in call(ctx, "read_docx", path="out/x.docx")["text"]
+    call(ctx, "convert_document", path="out/x.docx", to="md", output="back.md")
+    assert "Hello **world**." in (ctx.workspace / "back.md").read_text()
+
+
+def test_convert_document_errors(ctx):
+    need("pandoc", NEEDS_PANDOC)
+    (ctx.workspace / "in.md").write_text("hi")
+    with pytest.raises(ToolError, match="markdown_to_pdf"):
+        call(ctx, "convert_document", path="in.md", to="pdf", output="o.pdf")
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "convert_document", path="nope.md", to="html", output="o.html")
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "convert_document", path="in.md", to="html", output="../o.html")
+    with pytest.raises(ToolError, match="pandoc could not convert"):
+        call(ctx, "convert_document", path="in.md", to="nosuchformat", output="o.x")
+
+
+def test_convert_document_does_not_read_files_outside_the_input(ctx, tmp_path):
+    need("pandoc", NEEDS_PANDOC)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP-SECRET")
+    (ctx.workspace / "in.md").write_text(f"```{{.include}}\n{secret}\n```\n\n![x]({secret})\n")
+    try:
+        call(ctx, "convert_document", path="in.md", to="html", output="o.html")
+    except ToolError:
+        pass
+    out = ctx.workspace / "o.html"
+    assert "TOP-SECRET" not in (out.read_text() if out.exists() else "")
+
+
+def test_missing_pandoc_names_every_installer(ctx, monkeypatch, tmp_path):
+    (ctx.workspace / "in.md").write_text("hi")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ToolError) as e:
+        call(ctx, "convert_document", path="in.md", to="html", output="o.html")
+    for hint in ("brew install", "apt-get install", "conda install"):
+        assert hint in str(e.value)
+
+
+# --------------------------------------------------------------------------- markdown_to_pdf
+def test_markdown_to_pdf(ctx):
+    need("pandoc", NEEDS_PANDOC)
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "r.md").write_text("# Report\n\nCrimson pelicans glide.\n")
+    out = call(ctx, "markdown_to_pdf", path="r.md", output="pdfs/final.pdf")
+    assert out == {"output": "pdfs/final.pdf"}
+    assert "Crimson pelicans" in pdftotext(ctx.workspace / "pdfs/final.pdf")
+    assert not (ctx.workspace / "r.pdf").exists()
+
+
+def test_markdown_to_pdf_does_not_overwrite_a_neighbour_and_reads_no_raw_latex(ctx, tmp_path):
+    need("pandoc", NEEDS_PANDOC)
+    need("pdflatex", NEEDS_TEX)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP-SECRET-LATEX")
+    (ctx.workspace / "r.md").write_text(f"hello\n\n\\input{{{secret}}}\n")
+    (ctx.workspace / "r.pdf").write_bytes(b"precious")
+    with pytest.raises(ToolError, match="already exists"):
+        call(ctx, "markdown_to_pdf", path="r.md", output="other.pdf")
+    assert (ctx.workspace / "r.pdf").read_bytes() == b"precious"
+    call(ctx, "markdown_to_pdf", path="r.md", output="r.pdf")  # same name: overwritten, as asked
+    assert "TOP-SECRET-LATEX" not in pdftotext(ctx.workspace / "r.pdf")
+
+
+# --------------------------------------------------------------------------- tables
+ROWS = [["ada", 36, 1.5, True], ["bob", 41, 2.25, False]]
+COLS = ["name", "age", "score", "ok"]
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx", "parquet"])
+def test_table_round_trip(ctx, ext):
+    out = call(ctx, "write_table", path=f"d/t.{ext}", columns=COLS, rows=ROWS)
+    assert out == {"path": f"d/t.{ext}", "rows": 2}
+    back = call(ctx, "read_table", path=f"d/t.{ext}")
+    assert back["columns"] == COLS and back["total_rows"] == 2 and back["truncated"] is False
+    if ext in ("csv", "tsv"):  # text formats give text back
+        assert back["rows"] == [[str(c) for c in row] for row in ROWS]
+    else:
+        assert back["rows"] == ROWS
+
+
+def test_table_commas_quotes_and_newlines_survive_csv(ctx):
+    rows = [["a,b", 'say "hi"', "two\nlines"]]
+    call(ctx, "write_table", path="t.csv", columns=["x", "y", "z"], rows=rows)
+    assert call(ctx, "read_table", path="t.csv")["rows"] == rows
+
+
+def test_read_table_limit_and_total(ctx):
+    rows = [[i, f"n{i}"] for i in range(50)]
+    for ext in ("csv", "xlsx", "parquet"):
+        call(ctx, "write_table", path=f"t.{ext}", columns=["i", "n"], rows=rows)
+        out = call(ctx, "read_table", path=f"t.{ext}", limit=7)
+        assert len(out["rows"]) == 7 and out["total_rows"] == 50, ext
+        assert out["truncated"] is False  # `limit` is not the output cap
+
+
+def test_read_table_output_cap(ctx):
+    rows = [[i, "x" * 200] for i in range(1000)]
+    call(ctx, "write_table", path="t.csv", columns=["i", "n"], rows=rows)
+    out = call(ctx, "read_table", path="t.csv")
+    assert out["truncated"] is True and out["total_rows"] == 1000
+    assert 0 < len(out["rows"]) < 1000
+    assert sum(len(str(r)) for r in out["rows"]) <= MAX_OUTPUT_CHARS
+
+
+def test_read_table_xlsx_sheets_and_dates(ctx):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "first"
+    wb.active.append(["when", "v"])
+    wb.active.append([datetime.datetime(2026, 12, 11, 9, 30), 1])
+    second = wb.create_sheet("second")
+    second.append(["k"])
+    second.append(["only"])
+    wb.save(ctx.workspace / "w.xlsx")
+    assert call(ctx, "read_table", path="w.xlsx")["rows"] == [["2026-12-11T09:30:00", 1]]
+    assert call(ctx, "read_table", path="w.xlsx", sheet="second") == {
+        "columns": ["k"], "rows": [["only"]], "total_rows": 1, "truncated": False}
+    with pytest.raises(ToolError, match="first, second"):
+        call(ctx, "read_table", path="w.xlsx", sheet="nope")
+    (ctx.workspace / "t.csv").write_text("a\n1\n")
+    with pytest.raises(ToolError, match="only applies to .xlsx"):
+        call(ctx, "read_table", path="t.csv", sheet="x")
+
+
+def test_read_table_empty_and_header_only(ctx):
+    (ctx.workspace / "h.csv").write_text("a,b\n")
+    assert call(ctx, "read_table", path="h.csv") == {"columns": ["a", "b"], "rows": [], "total_rows": 0,
+                                                     "truncated": False}
+    (ctx.workspace / "e.csv").write_text("")
+    assert call(ctx, "read_table", path="e.csv")["columns"] == []
+
+
+def test_table_errors(ctx):
+    with pytest.raises(ToolError, match="unsupported table format"):
+        call(ctx, "read_table", path="x.json")
+    with pytest.raises(ToolError, match="unsupported table format"):
+        call(ctx, "write_table", path="x.json", columns=["a"], rows=[])
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "read_table", path="x.csv")
+    with pytest.raises(ToolError, match="row 2 has 1 cells"):
+        call(ctx, "write_table", path="x.csv", columns=["a", "b"], rows=[[1, 2], [3]])
+    (ctx.workspace / "x.csv").write_text("a\n1\n")
+    with pytest.raises(ToolError, match="limit"):
+        call(ctx, "read_table", path="x.csv", limit=0)
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "write_table", path="../x.csv", columns=["a"], rows=[])
+    (ctx.workspace / "bad.parquet").write_text("nope")
+    with pytest.raises(ToolError, match="cannot read"):
+        call(ctx, "read_table", path="bad.parquet")
+    with pytest.raises(ToolError, match="cannot write"):
+        call(ctx, "write_table", path="m.parquet", columns=["a"], rows=[[1], ["text"]])
+
+
+# --------------------------------------------------------------------------- compile_latex
+CITED = ("\\documentclass{article}\n\\begin{document}\nKnown result~\\cite{knuth84}.\n"
+         "\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n")
+BIB = "@book{knuth84,\n  author={Donald Knuth},\n  title={The TeXbook},\n  year={1984},\n  publisher={AW}}\n"
+
+
+def test_compile_latex_resolves_citations(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "paper.tex").write_text(CITED)
+    (ctx.workspace / "refs.bib").write_text(BIB)
+    out = call(ctx, "compile_latex", path="paper.tex")
+    assert out["pdf"] == "paper.pdf" and out["errors"] == []
+    text = pdftotext(ctx.workspace / "paper.pdf")
+    assert "[?]" not in text and "Knuth" in text
+
+
+def test_compile_latex_without_latexmk(ctx, tmp_path, monkeypatch):
+    """The engine + bibtex + engine x2 path, with only those programs on PATH."""
+    for prog in ("pdflatex", "bibtex"):
+        need(prog, NEEDS_TEX)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for prog in ("pdflatex", "bibtex"):
+        (bin_dir / prog).symlink_to(shutil.which(prog))
+    (ctx.workspace / "paper.tex").write_text(CITED)
+    (ctx.workspace / "refs.bib").write_text(BIB)
+    with monkeypatch.context() as m:
+        m.setenv("PATH", str(bin_dir))
+        assert shutil.which("latexmk") is None
+        out = call(ctx, "compile_latex", path="paper.tex")
+    assert out["errors"] == []
+    assert "[?]" not in pdftotext(ctx.workspace / "paper.pdf")
+
+
+def test_compile_latex_reports_error_line(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "bad.tex").write_text("\\documentclass{article}\n\\begin{document}\nfine\n"
+                                           "\\badcommand\nmore\n\\end{document}\n")
+    out = call(ctx, "compile_latex", path="bad.tex")
+    assert len(out["errors"]) == 1
+    err = out["errors"][0]
+    assert (err["file"], err["line"]) == ("bad.tex", 4)
+    assert "Undefined control sequence" in err["message"]
+
+
+def test_compile_latex_shell_escape_is_off(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "e.tex").write_text("\\documentclass{article}\n\\begin{document}\n"
+                                         "\\immediate\\write18{touch pwned}\nx\n\\end{document}\n")
+    call(ctx, "compile_latex", path="e.tex")
+    assert not (ctx.workspace / "pwned").exists()
+
+
+def test_compile_latex_cannot_write_outside_the_workspace(ctx, tmp_path):
+    need("pdflatex", NEEDS_TEX)
+    target = tmp_path / "written.txt"
+    (ctx.workspace / "w.tex").write_text(
+        f"\\documentclass{{article}}\n\\begin{{document}}\n\\newwrite\\f\n"
+        f"\\immediate\\openout\\f={target}\n\\immediate\\write\\f{{x}}\nx\n\\end{{document}}\n")
+    with pytest.raises(ToolError, match="write on file"):
+        call(ctx, "compile_latex", path="w.tex")
+    assert not target.exists()
+
+
+def test_compile_latex_errors(ctx):
+    need("pdflatex", NEEDS_TEX)
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "compile_latex", path="none.tex")
+    (ctx.workspace / "a.tex").write_text("x")
+    with pytest.raises(ToolError, match="engine"):
+        call(ctx, "compile_latex", path="a.tex", engine="rm")
+    with pytest.raises(ToolError, match="bibliography"):
+        call(ctx, "compile_latex", path="a.tex", bibliography="zotero")
+    (ctx.workspace / "empty.tex").write_text("\\documentclass{article}\n\\usepackage{nosuchpackage}\n")
+    with pytest.raises(ToolError, match="no PDF"):
+        call(ctx, "compile_latex", path="empty.tex")
+
+
+def test_missing_latex_names_every_installer(ctx, monkeypatch, tmp_path):
+    (ctx.workspace / "a.tex").write_text("x")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="a.tex")
+    for hint in ("brew install", "apt-get install", "conda install"):
+        assert hint in str(e.value)

@@ -113,13 +113,13 @@ def _process_env() -> dict[str, str]:
     return env
 
 
-async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | None = None
-                      ) -> dict[str, Any]:
-    """Run a process; kill its whole process group on timeout."""
+async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | None = None,
+                      env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run a process (``env`` adds to its environment); kill its whole process group on timeout."""
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
-        env=_process_env(),
+        env=_process_env() | (env or {}),
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
