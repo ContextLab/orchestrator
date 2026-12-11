@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
             failed = 0
             for path in args.pipelines:
                 try:
-                    validate(load_pipeline_file(path))
+                    validate(load_pipeline_file(path), start_servers=True)
                     print(f"ok    {path}")
                 except PipelineError as exc:
                     failed += 1

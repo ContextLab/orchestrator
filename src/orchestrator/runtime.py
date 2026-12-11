@@ -300,7 +300,8 @@ class Runner:
             if refused:
                 raise StepFailed("a pipeline written during the run may not run code; it uses "
                                  + ", ".join(refused))
-        validate(child)
+        # a thread: starting the child's servers must not stall the other steps running now
+        await asyncio.to_thread(validate, child, start_servers=True)
         child = child.model_copy(update={"models": {**self.p.models, **child.models}})
         inputs = resolve_inputs(child, {k: b.resolve(scope) for k, b in step.inputs.items()})
         self.log.say(f"{'  ' * self._indent(path)}* {path}: running pipeline '{child.name}'")
@@ -359,7 +360,7 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
     """Validate and run a pipeline. Raises :class:`PipelineError` (invalid pipeline or inputs) or
     :class:`RunFailed` (a step failed; the run record says why). Every run writes a readable
     ``report.md`` in its run directory; ``pdf=True`` also converts it to ``report.pdf`` (needs pandoc)."""
-    validate(pipeline)
+    validate(pipeline, start_servers=True)
     values = resolve_inputs(pipeline, inputs or {})
     completed: dict[str, tuple[str, Any]] = {}
     if resume is not None:

@@ -50,8 +50,12 @@ Scope = dict[str, Type]
 
 
 class Validator:
-    def __init__(self, pipeline: Pipeline, visiting: frozenset[Path] = frozenset()):
+    def __init__(self, pipeline: Pipeline, visiting: frozenset[Path] = frozenset(), *,
+                 start_servers: bool = False):
         self.p = pipeline
+        # start the servers under mcp: to list their tools; when false, <server>.<tool> is checked
+        # by server name only (model-written YAML is validated this way: nothing is started)
+        self.start_servers = start_servers
         source = Path(pipeline.source) if pipeline.source else None
         self.visiting = visiting | ({source.resolve()} if source and source.is_file() else set())
         self.problems: list[str] = []
@@ -107,21 +111,41 @@ class Validator:
         self.error(where, f"model '{model}' is neither an alias in 'models:' nor provider:model")
 
     def _list_mcp_tools(self) -> None:
-        """Start each server once (up to 20 s) to learn its tools; a failure is a problem."""
+        """Start each server once (up to START_TIMEOUT) to learn its tools; a failure is a problem.
+        Every tool's model-facing name must be its own: not another server tool's, and not the name
+        of a built-in, mapped or saved tool."""
+        if not self.start_servers:
+            return
         for name, server in self.p.mcp.items():
             try:
-                self.mcp_tools.update(list_mcp_tools(name, server, self.p.base_dir))
+                listed = list_mcp_tools(name, server, self.p.base_dir)
             except ToolError as exc:
                 self.mcp_failed.add(name)
                 self.error(f"mcp.{name}", str(exc))
+                continue
+            for full, spec in listed.items():
+                clash = next((other for other, s in self.mcp_tools.items() if s.name == spec.name), None)
+                if clash is None:
+                    try:
+                        resolve_tool(spec.name, self.p)
+                        clash = f"the tool '{spec.name}'"
+                    except (FunctionLoadError, TypeError, ValueError):
+                        pass
+                else:
+                    clash = f"'{clash}'"
+                if clash:
+                    self.error(f"mcp.{name}", f"'{full}' and {clash} have the same name for models "
+                               f"('{spec.name}'); rename one")
+                self.mcp_tools[full] = spec
 
     def _load_custom_tools(self) -> None:
         for name in self.p.tools:
             self._tool(name, f"tools.{name}")
 
     def _tool(self, name: str, where: str) -> ToolSpec | None:
-        if name.partition(".")[0] in self.mcp_failed:
-            return None
+        server, dot, _ = name.partition(".")
+        if dot and server in self.p.mcp and (server in self.mcp_failed or not self.start_servers):
+            return None  # failure reported at mcp.<server>; or not started, so the name is all we know
         if name not in self.tool_specs:
             try:
                 self.tool_specs[name] = resolve_tool(name, self.p, self.mcp_tools)
@@ -340,7 +364,7 @@ class Validator:
             return ANY
         try:
             child = load_pipeline_file(path)
-            child_types = Validator(child, self.visiting | {path})
+            child_types = Validator(child, self.visiting | {path}, start_servers=self.start_servers)
             child_types.run()
             for problem in child_types.problems:
                 self.error(where, f"in {ref}: {problem}")
@@ -382,9 +406,12 @@ def _flat(steps: list[StepBase]) -> list[StepBase]:
     return out
 
 
-def validate(pipeline: Pipeline) -> dict[str, Type]:
-    """Validate a pipeline; return the inferred type of every step. Raises :class:`PipelineError`."""
-    v = Validator(pipeline)
+def validate(pipeline: Pipeline, *, start_servers: bool = False) -> dict[str, Type]:
+    """Validate a pipeline; return the inferred type of every step. Raises :class:`PipelineError`.
+    ``start_servers`` starts the servers under ``mcp:`` to check their tools' names and arguments
+    (for pipelines about to run, or that you asked to validate); otherwise only the server names
+    are checked, and nothing is started."""
+    v = Validator(pipeline, start_servers=start_servers)
     types = v.run()
     if v.problems:
         raise PipelineError(v.problems, pipeline.source)
@@ -442,14 +469,15 @@ def step_runs_code(step: StepBase) -> list[str]:
 
 
 def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> list[str]:
-    """Every way a pipeline could run code on this machine: custom tools, MCP servers started by a
-    command, function steps and checks,
+    """Every way a pipeline could run code on this machine: custom tools, MCP servers (a command runs
+    here; a URL server is reached from here), function steps and checks,
     the shell/run_python tools (as tool steps or given to agents and reviewers), and sub-pipeline files
     that do any of these or cannot be read yet. Pipelines written by a model must have none. (This is
     the early, whole-pipeline check; the runtime also refuses each such step as it is reached.)"""
     found = [f"custom tool '{name}' ({ref})" for name, ref in pipeline.tools.items()]
-    found += [f"MCP server '{name}' (command {' '.join(server.command)})"
-              for name, server in pipeline.mcp.items() if server.command is not None]
+    found += [f"MCP server '{name}' ("
+              + (f"command {' '.join(server.command)}" if server.command is not None else f"url {server.url}")
+              + ")" for name, server in pipeline.mcp.items()]
 
     def walk(steps: list[StepBase]) -> None:
         for step in steps:
@@ -476,7 +504,7 @@ def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> l
 def problems(pipeline_yaml: str, base_dir: Path | None = None) -> list[str]:
     """Validation problems for pipeline YAML text (empty list when valid). Useful as a check function
     for steps that write pipelines. Relative file references resolve in ``base_dir`` (default: the
-    current directory)."""
+    current directory). MCP servers are never started here: their tools are checked by server name."""
     from .spec import load_yaml_text, parse_pipeline
 
     try:

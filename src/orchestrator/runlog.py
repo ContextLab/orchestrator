@@ -1,5 +1,8 @@
 """The run record: every event of a run, appended to ``<run_dir>/events.jsonl``.
 
+Values of environment variables named ``*_KEY``, ``*_TOKEN`` or ``*_SECRET`` (8 or more characters)
+never reach the record: wherever one appears it is written as ``[redacted:NAME]``.
+
 The record is also what makes resuming possible: a finished leaf step whose path and input
 fingerprint match an earlier run's ``step_done`` event is not executed again.
 """
@@ -8,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -18,6 +22,33 @@ from typing import Any, TextIO
 def fingerprint(*parts: Any) -> str:
     data = json.dumps(parts, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET")
+MIN_SECRET_CHARS = 8  # shorter values are too likely to match ordinary text
+
+
+def secrets_in_environment() -> list[tuple[str, str]]:
+    """(name, value) of each environment variable whose name ends in _KEY, _TOKEN or _SECRET and
+    whose value has at least 8 characters; longest values first, so a value that contains another
+    is replaced whole."""
+    found = [(k, v) for k, v in os.environ.items()
+             if k.upper().endswith(SECRET_SUFFIXES) and len(v) >= MIN_SECRET_CHARS]
+    return sorted(found, key=lambda kv: -len(kv[1]))
+
+
+def redact(value: Any, secrets: list[tuple[str, str]]) -> Any:
+    """``value`` (JSON data) with every occurrence of a secret's value replaced by [redacted:NAME]."""
+    if isinstance(value, str):
+        for name, secret in secrets:
+            if secret in value:
+                value = value.replace(secret, f"[redacted:{name}]")
+        return value
+    if isinstance(value, list):
+        return [redact(v, secrets) for v in value]
+    if isinstance(value, dict):
+        return {redact(k, secrets): redact(v, secrets) for k, v in value.items()}
+    return value
 
 
 class RunLog:
@@ -32,6 +63,9 @@ class RunLog:
 
     def event(self, name: str, /, **data: Any) -> None:
         record = {"t": round(time.time() - self.started, 3), "event": name, **data}
+        secrets = secrets_in_environment()  # read now: the environment can change during a run
+        if secrets:  # through JSON first, so values written with default=str are redacted too
+            record = redact(json.loads(json.dumps(record, default=str, ensure_ascii=False)), secrets)
         line = json.dumps(record, default=str, ensure_ascii=False)
         with self._lock:
             self._file.write(line + "\n")

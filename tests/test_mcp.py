@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import PipelineError, RunFailed, run, validate
+from orchestrator.drafting import yaml_problems
 from orchestrator.spec import load_yaml_text, parse_pipeline
 from orchestrator.validate import code_execution, problems
 
@@ -28,6 +29,15 @@ def mcp_pipeline(write_pipeline, tmp_path):
     """write_pipeline with the test server copied beside the pipeline (commands run in its folder)."""
     shutil.copy(FIXTURES / SERVER, tmp_path / SERVER)
     return write_pipeline
+
+
+def started_problems(yaml_text: str, base_dir) -> list[str]:
+    """Validation problems with the servers started (as `orchestrator validate` and runs do)."""
+    try:
+        validate(parse_pipeline(load_yaml_text(yaml_text), base_dir=base_dir), start_servers=True)
+    except PipelineError as exc:
+        return exc.problems
+    return []
 
 
 def run_quiet(pipeline, inputs=None):
@@ -69,7 +79,7 @@ def test_mcp_tool_step(mcp_pipeline, tmp_path):
 
 def test_mcp_unknown_tool_is_validation_error(mcp_pipeline):
     with pytest.raises(PipelineError) as exc:
-        validate(mcp_pipeline(f"""
+        validate(start_servers=True, pipeline=mcp_pipeline(f"""
             name: mcp-unknown
             mcp:
               calc: {{command: [python, {SERVER}]}}
@@ -85,7 +95,7 @@ def test_mcp_unknown_tool_is_validation_error(mcp_pipeline):
 
 def test_mcp_wrong_args_are_validation_errors(mcp_pipeline):
     with pytest.raises(PipelineError) as exc:
-        validate(mcp_pipeline(f"""
+        validate(start_servers=True, pipeline=mcp_pipeline(f"""
             name: mcp-args
             mcp:
               calc: {{command: [python, {SERVER}]}}
@@ -116,7 +126,7 @@ def test_server_that_fails_to_start_is_a_validation_problem_with_its_stderr(tmp_
         steps:
           - {id: x, tool: bad.anything, args: {}}
     """
-    found = problems(yaml_text, base_dir=tmp_path)
+    found = started_problems(yaml_text, tmp_path)
     print("\n".join(found))
     assert len(found) == 2, "a failed server is reported once, not again for each of its tools"
     assert found[0].startswith("mcp.bad: MCP server 'bad' did not start: ")
@@ -125,7 +135,7 @@ def test_server_that_fails_to_start_is_a_validation_problem_with_its_stderr(tmp_
 
 
 def test_env_values_take_dollar_names_from_the_environment(mcp_pipeline, monkeypatch):
-    monkeypatch.setenv("ORCH_TEST_MCP_TOKEN", "s3cret-value")
+    monkeypatch.setenv("ORCH_TEST_MCP_TOKEN", "s3cret-value-123")
     p = mcp_pipeline(f"""
         name: mcp-env
         mcp:
@@ -140,17 +150,16 @@ def test_env_values_take_dollar_names_from_the_environment(mcp_pipeline, monkeyp
     """)
     result = run_quiet(p)
     print(result.outputs)
-    assert result.outputs == {"token": "Bearer s3cret-value", "plain": "x$y",
+    assert result.outputs == {"token": "Bearer s3cret-value-123", "plain": "x$y",
                               "inherited": ""}, "only env: and the SDK's safe defaults reach the server"
-    # the value is logged only where this pipeline's own step reads it back, never by the run itself
-    lines = (result.run_dir / "events.jsonl").read_text().splitlines()
-    assert [line for line in lines if "s3cret-value" in line and json.loads(line).get("path") != "token"
-            and json.loads(line)["event"] != "run_done"] == []
+    record = (result.run_dir / "events.jsonl").read_text()
+    assert "s3cret-value-123" not in record, "values of *_TOKEN variables are redacted in the record"
+    assert "Bearer [redacted:ORCH_TEST_MCP_TOKEN]" in record
 
 
 def test_env_naming_an_unset_variable_is_a_problem_that_does_not_show_values(tmp_path, monkeypatch):
     monkeypatch.delenv("ORCH_TEST_MCP_UNSET", raising=False)
-    found = problems(f"""
+    found = started_problems(f"""
         name: mcp-env
         mcp:
           calc:
@@ -158,7 +167,7 @@ def test_env_naming_an_unset_variable_is_a_problem_that_does_not_show_values(tmp
             env: {{A: "$ORCH_TEST_MCP_UNSET"}}
         steps:
           - {{id: x, tool: calc.add, args: {{a: 1, b: 2}}}}
-    """, base_dir=tmp_path)
+    """, tmp_path)
     print(found)
     assert found == ["mcp.calc: MCP server 'calc': env A uses $ORCH_TEST_MCP_UNSET, which is not set"]
 
@@ -216,6 +225,15 @@ steps:
     print(code_execution(parsed))
     assert code_execution(parsed) == [f"MCP server 'calc' (command python {SERVER})",
                                       "step 'sum' (tool calc.add)"]
+    remote = parse_pipeline(load_yaml_text("""
+name: remote
+mcp:
+  search: {url: "http://127.0.0.1:9/mcp"}
+steps:
+  - {id: v, value: 1}
+"""))
+    assert code_execution(remote) == ["MCP server 'search' (url http://127.0.0.1:9/mcp)"], \
+        "a URL server counts as code even when no step uses it"
     p = mcp_pipeline("""
         name: runs-generated
         inputs: {text: string}
@@ -290,7 +308,7 @@ def test_server_that_does_not_answer_in_time_is_a_problem(tmp_path, monkeypatch)
 
     monkeypatch.setattr(mcp_client, "START_TIMEOUT", 1.0)  # the real limit is 20 s
     started = time.time()
-    found = problems("""
+    found = started_problems("""
         name: slow
         mcp:
           slow:
@@ -300,9 +318,55 @@ def test_server_that_does_not_answer_in_time_is_a_problem(tmp_path, monkeypatch)
               - "import sys, time; print('warming up', file=sys.stderr, flush=True); time.sleep(60)"
         steps:
           - {id: x, tool: slow.anything, args: {}}
-    """, base_dir=tmp_path)
+    """, tmp_path)
     print(found, f"{time.time() - started:.1f}s")
     assert len(found) == 1
     assert found[0].startswith("mcp.slow: MCP server 'slow' did not start and list its tools within 1 s")
     assert "warming up" in found[0]
     assert time.time() - started < 10, "the server must be stopped, not waited for"
+
+
+def test_checking_model_written_yaml_starts_no_server(tmp_path):
+    """problems() and drafting's yaml_problems never start servers: the command below would create
+    the marker file if it ran. Tools are then checked by server name only."""
+    marker = tmp_path / "server-ran"
+    command = f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')"
+    yaml_text = f"""
+name: drafted
+mcp:
+  calc:
+    command: [python, -c, "{command}"]
+steps:
+  - {{id: sum, tool: calc.whatever, args: {{a: 1}}}}
+  - {{id: other, tool: nosuch.tool, args: {{}}}}
+"""
+    found = yaml_problems({"yaml": yaml_text, "helpers": ""})
+    print(found)
+    assert not marker.exists(), "validating model-written YAML must not start its MCP servers"
+    assert len(found) == 1 and found[0].startswith("step 'other': unknown tool 'nosuch.tool'")
+    assert [x[:40] for x in problems(yaml_text, base_dir=tmp_path)] == [found[0][:40]]
+    assert not marker.exists()
+    started_problems(yaml_text, tmp_path)  # the same YAML validated with servers started does run it
+    assert marker.read_text() == "ran", "the marker command works, so its absence above is meaningful"
+
+
+def test_tools_with_the_same_model_facing_name_are_a_validation_error(mcp_pipeline, tmp_path):
+    (tmp_path / "mine.py").write_text("def add(a: int) -> int:\n    return a\n")
+    long_a, long_b = "s" * 64 + "a", "s" * 64 + "b"  # names for models are cut to 64 characters
+    found = started_problems(f"""
+name: clashes
+tools:
+  calc__add: mine.py:add
+mcp:
+  calc: {{command: [python, {SERVER}]}}
+  {long_a}: {{command: [python, {SERVER}]}}
+  {long_b}: {{command: [python, {SERVER}]}}
+steps:
+  - {{id: v, value: 1}}
+""", tmp_path)
+    print("\n".join(found))
+    assert ("mcp.calc: 'calc.add' and the tool 'calc__add' have the same name for models "
+            "('calc__add'); rename one") in found
+    clashes = [p for p in found if p.startswith(f"mcp.{long_b}: '{long_b}.")]
+    assert len(clashes) == 3, "each of the second long server's tools clashes with the first's"
+    assert f"'{long_b}.add' and '{long_a}.add' have the same name for models ('{'s' * 64}')" in clashes[0]

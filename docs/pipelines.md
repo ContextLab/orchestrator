@@ -368,11 +368,15 @@ safe variables from your environment (such as `HOME` and `PATH`), and this Pytho
 first on its `PATH`, so `python` is the Python that runs orchestrator. Write `$$` for a literal `$` in
 an `env:` value. The values are never logged.
 
-Validation starts each server once and lists its tools, so a misspelled tool name, or missing or
-unknown `args` on a tool step, fails before the run. A server that does not start, or does not list
-its tools within 20 seconds, is a validation problem, and the message ends with the server's last
-lines of stderr. A run starts its servers before the first step and stops them when it ends, whether
-it succeeds or fails. A sub-pipeline starts its own servers.
+`orchestrator validate` and every run start each server once and list its tools, so a misspelled tool
+name, or missing or unknown `args` on a tool step, fails before the run. A server that does not start,
+or does not list its tools within 20 seconds, is a validation problem, and the message ends with the
+server's last lines of stderr. Two tools that models would see under the same name (two servers'
+tools, or a server's tool and a built-in or custom tool, such as `calc.add` and a tool named
+`calc__add`) are a validation problem too. Other checks start nothing: `validate.problems()`,
+`validate(pipeline)` without `start_servers=True`, and the checks `orchestrator draft` runs on what it
+writes only check that `<server>` is listed under `mcp:`. A run starts its servers before the first
+step and stops them when it ends, whether it succeeds or fails. A sub-pipeline starts its own servers.
 
 A tool returns the server's structured content (an object) when it sends some, and otherwise its text.
 Servers built with the Python SDK wrap a plain return value as `{result: ...}`, so `calc.add` above
@@ -381,8 +385,9 @@ with the server's message, and an agent sees the message as the tool's result. A
 by names such as `calc__add`, because models accept only letters, digits, `_` and `-`, and the run
 record shows that name for agent calls.
 
-Servers started by a command run as code on your machine, as custom tools do: a pipeline written during
-a run may not list them, and every MCP tool counts as code.
+Every MCP server counts as code, as custom tools do: a command runs on your machine, and a URL server
+is reached from it. So a pipeline written during a run may not list any server, and every MCP tool
+counts as code.
 
 ## Models
 
@@ -405,6 +410,11 @@ Each run writes `runs/<timestamp>-<name>-<id>/` containing:
 `orchestrator run ... --resume runs/<id>` reruns a pipeline in the same run directory. A step whose
 definition and resolved inputs match a step that already finished there is not run again: its
 recorded value is reused. Everything else runs.
+
+`events.jsonl` never holds the value of an environment variable whose name ends in `_KEY`, `_TOKEN` or
+`_SECRET` (values of 8 or more characters): wherever it appears, in tool calls, outputs or agent
+transcripts, it is written as `[redacted:NAME]`. A resumed run reuses recorded values as written, so
+a step whose output contained such a value is reused with the placeholder.
 
 ## Python API
 

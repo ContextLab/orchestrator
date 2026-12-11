@@ -8,7 +8,7 @@ import json
 import pytest
 
 from orchestrator import PipelineError, RunFailed, run
-from orchestrator.runlog import load_completed
+from orchestrator.runlog import RunLog, load_completed
 
 
 def run_quiet(pipeline, inputs=None, **kw):
@@ -349,3 +349,51 @@ def test_run_records_step_path_in_context(write_pipeline, tmp_path):
         "first": f"first|identity|{result.run_dir.name}",
         "second": f"second|identity|{result.run_dir.name}",
     }
+
+
+def test_record_redacts_values_of_key_token_and_secret_variables(write_pipeline, tmp_path, monkeypatch):
+    """A custom tool that echoes secrets: the run's result still has them, the record never does."""
+    monkeypatch.setenv("ORCH_TEST_API_KEY", "sk-test-0123456789")
+    monkeypatch.setenv("ORCH_TEST_SECRET", "hunter2hunter2")
+    monkeypatch.setenv("ORCH_TEST_SHORT_TOKEN", "abc123")  # under 8 characters: left alone
+    monkeypatch.setenv("ORCH_TEST_PLAIN", "plain-value-not-secret")  # not a secret's name
+    (tmp_path / "echo.py").write_text(
+        "import os\n\n"
+        "def reveal(name: str) -> str:\n"
+        "    return 'value=' + os.environ[name]\n")
+    p = write_pipeline("""
+        name: leaky
+        tools:
+          reveal: echo.py:reveal
+        steps:
+          - {id: key, tool: reveal, args: {name: ORCH_TEST_API_KEY}}
+          - {id: secret, tool: reveal, args: {name: ORCH_TEST_SECRET}}
+          - {id: short, tool: reveal, args: {name: ORCH_TEST_SHORT_TOKEN}}
+          - {id: plain, tool: reveal, args: {name: ORCH_TEST_PLAIN}}
+          - {id: exact, value: "$key"}
+        outputs: {key: $key}
+    """)
+    result = run_quiet(p)
+    assert result.outputs == {"key": "value=sk-test-0123456789"}
+    record = (result.run_dir / "events.jsonl").read_text()
+    print(record)
+    assert "sk-test-0123456789" not in record and "hunter2hunter2" not in record
+    assert "value=[redacted:ORCH_TEST_API_KEY]" in record
+    assert "value=[redacted:ORCH_TEST_SECRET]" in record
+    assert "value=abc123" in record and "value=plain-value-not-secret" in record
+
+
+def test_transcripts_and_nested_values_are_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_TOKEN", "tok-abcdefgh")
+    with RunLog(tmp_path / "run", echo=None) as log:
+        log.event("transcript", path="ask", messages=[
+            {"role": "user", "content": "use tok-abcdefgh"},
+            {"role": "assistant", "content": [{"type": "text", "text": "tok-abcdefgh"}]},
+        ], where=tmp_path / "tok-abcdefgh")  # a Path, written with default=str
+    record = json.loads((tmp_path / "run" / "events.jsonl").read_text())
+    print(record)
+    assert record["messages"] == [
+        {"role": "user", "content": "use [redacted:ORCH_TEST_TOKEN]"},
+        {"role": "assistant", "content": [{"type": "text", "text": "[redacted:ORCH_TEST_TOKEN]"}]},
+    ]
+    assert record["where"].endswith("/[redacted:ORCH_TEST_TOKEN]")

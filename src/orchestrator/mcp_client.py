@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from ._lazy import lazy_import
@@ -29,6 +30,11 @@ from .types import ANY
 
 START_TIMEOUT = 20.0  # seconds for a server to start and list its tools
 STDERR_TAIL = 2000  # characters of a failed server's stderr shown in the error
+
+
+def _mcp(module: str = "mcp") -> ModuleType:
+    """A module of the ``mcp`` SDK, installed on demand (the ``mcp`` extra)."""
+    return lazy_import(module, "mcp", "MCP servers")
 
 
 def _describe(exc: BaseException) -> str:
@@ -74,18 +80,18 @@ class _Server:
         return "\n  server stderr (last lines):\n" + "\n".join(f"    {line}" for line in tail.splitlines())
 
     def _transport(self) -> Any:
-        mcp = lazy_import("mcp", "mcp", "MCP servers")
+        mcp = _mcp()
         if self.server.command is not None:
             command, *args = self.server.command
             params = mcp.StdioServerParameters(command=command, args=args, env=_env(self.name, self.server),
                                                cwd=self.cwd)
             return mcp.stdio_client(params, errlog=self.stderr)
-        http = lazy_import("mcp.client.streamable_http", "mcp", "MCP servers")
+        http = _mcp("mcp.client.streamable_http")
         return http.streamable_http_client(self.server.url)
 
     async def _own(self) -> None:
         try:
-            mcp = lazy_import("mcp", "mcp", "MCP servers")
+            mcp = _mcp()
             async with self._transport() as streams, mcp.ClientSession(*streams) as session:
                 await session.initialize()
                 self.ready.set_result(session)
@@ -121,7 +127,7 @@ class _Server:
 
     async def tools(self, session: Any) -> dict[str, ToolSpec]:
         """Every tool the server lists, as ``<server>.<tool>`` (following pagination)."""
-        types = lazy_import("mcp.types", "mcp", "MCP servers")
+        types = _mcp("mcp.types")
         listed, cursor = [], None
         while True:
             page = await session.list_tools(
@@ -130,14 +136,7 @@ class _Server:
             cursor = page.next_cursor
             if not cursor:
                 break
-        specs: dict[str, ToolSpec] = {}
-        for tool in listed:
-            spec = self._spec(session, tool)
-            if any(s.name == spec.name for s in specs.values()):
-                raise ToolError(f"MCP server '{self.name}': tools {tool.name!r} and another tool would "
-                                f"have the same name for models ({spec.name})")
-            specs[f"{self.name}.{tool.name}"] = spec
-        return specs
+        return {f"{self.name}.{tool.name}": self._spec(session, tool) for tool in listed}
 
     def _spec(self, session: Any, tool: Any) -> ToolSpec:
         full = f"{self.name}.{tool.name}"
@@ -169,7 +168,7 @@ class _Server:
 async def open_mcp_tools(servers: dict[str, McpServer], cwd: Path) -> AsyncIterator[dict[str, ToolSpec]]:
     """Start (or connect to) every server and yield their tools by ``<server>.<tool>`` name; close
     every server on exit. Commands run in ``cwd``. A server that fails to start, or does not list its
-    tools within 20 s, raises ToolError (with the end of its stderr)."""
+    tools within START_TIMEOUT seconds, raises ToolError (with the end of its stderr)."""
     opened: list[_Server] = []
     try:
         tools: dict[str, ToolSpec] = {}
