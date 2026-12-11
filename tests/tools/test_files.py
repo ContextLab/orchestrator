@@ -1,6 +1,7 @@
 """read_file line ranges, edit_file replace_all and apply_patch: real files in a temporary workspace."""
 
 import asyncio
+import json
 import re
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+from orchestrator.tools.core import MAX_OUTPUT_CHARS
 
 
 def call(ctx: ToolContext, name: str, **args):
@@ -302,7 +304,8 @@ def test_search_files_caps_matches_and_truncates_long_lines(ctx):
     write(ctx, "big.txt", "hit\n" * 5000)
     result = call(ctx, "search_files", pattern="hit", max_matches=10)
     assert len(result["matches"]) == 10 and result["truncated"] is True
-    assert call(ctx, "search_files", pattern="hit", max_matches=5000)["truncated"] is False
+    write(ctx, "small.txt", "hit\n" * 100)
+    assert call(ctx, "search_files", pattern="hit", path="small.txt", max_matches=5000)["truncated"] is False
     write(ctx, "long.txt", "needle " + "x" * 1_000_000 + "\n")
     text = call(ctx, "search_files", pattern="needle", path="long.txt")["matches"][0]["text"]
     assert len(text) < 1000
@@ -323,8 +326,9 @@ def test_search_files_errors_and_symlinks(ctx, outside):
         call(ctx, "search_files", pattern="(")
     with pytest.raises(ToolError, match="max_matches"):
         call(ctx, "search_files", pattern="x", max_matches=0)
-    with pytest.raises(ToolError, match="context_lines"):
-        call(ctx, "search_files", pattern="x", context_lines=-1)
+    for bad in (-1, 21):
+        with pytest.raises(ToolError, match="context_lines"):
+            call(ctx, "search_files", pattern="x", context_lines=bad)
     with pytest.raises(ToolError, match="no such file or folder"):
         call(ctx, "search_files", pattern="x", path="missing")
     symlink(ctx.workspace / "linkdir", outside)
@@ -441,3 +445,30 @@ def test_single_file_reads_raise_tool_error_on_bad_utf8(ctx):
     patch = "--- a/latin.txt\n+++ b/latin.txt\n@@ -1 +1 @@\n-caf\n+x\n"
     with pytest.raises(ToolError, match="not UTF-8"):
         call(ctx, "apply_patch", patch=patch)
+
+
+def test_search_files_output_is_capped_in_total(ctx):
+    write(ctx, "wide.txt", "".join(f"hit {i} " + "y" * 480 + "\n" for i in range(3000)))
+    result = call(ctx, "search_files", pattern="hit", context_lines=20, max_matches=5000)
+    assert result["truncated"] is True and 1 <= len(result["matches"]) < 5000
+    assert len(json.dumps(result)) < 3 * MAX_OUTPUT_CHARS
+
+
+def test_find_files_output_is_capped_in_total(ctx):
+    for i in range(300):
+        write(ctx, f"{'d' * 90}/{i:03}_{'n' * 60}.txt", "")
+    result = call(ctx, "find_files", pattern="**/*.txt")
+    assert result["truncated"] is True and sum(map(len, result["files"])) <= MAX_OUTPUT_CHARS
+
+
+def test_glob_patterns_without_glob_translate(ctx):
+    for name in ("a.py", "ab.py", "d/x1.py", "d/e/x2.py", "d/e/y.txt", ".hid/z.py"):
+        write(ctx, name, "x")
+    find = lambda pat, path=".": call(ctx, "find_files", pattern=pat, path=path)["files"]  # noqa: E731
+    assert find("?.py") == ["a.py"]
+    assert find("d/*.py") == ["d/x1.py"]
+    assert find("d/**") == ["d/e/x2.py", "d/e/y.txt", "d/x1.py"]
+    assert find("**/x[12].py") == ["d/e/x2.py", "d/x1.py"]
+    assert find("**/x[!1].py") == ["d/e/x2.py"]
+    assert find("**/*.py") == [".hid/z.py", "a.py", "ab.py", "d/e/x2.py", "d/x1.py"]
+    assert find("a.py|b") == []

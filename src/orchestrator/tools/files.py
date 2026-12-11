@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import glob
 import mimetypes
 import os
 import re
@@ -14,7 +13,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from ..types import INTEGER, STRING, Type, list_of, obj
-from .core import ToolContext, ToolError, ToolSpec, _schema, _truncate, tool_from_function
+from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, ToolSpec, _schema, _truncate, tool_from_function
 
 
 class ReadFileResult(TypedDict):
@@ -70,6 +69,7 @@ class FileInfoResult(TypedDict):
 MAX_FOUND_FILES = 1000
 MAX_SEARCH_FILE_BYTES = 10_000_000  # larger files are not searched
 MAX_MATCH_TEXT_CHARS = 500  # a matching line is cut to this
+MAX_CONTEXT_LINES = 20
 _SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
 _WALK_SKIP_DIRS = _SKIP_DIRS | {".scratch"}
 
@@ -297,21 +297,47 @@ def _walk_files(context: ToolContext, root: Path) -> Iterator[tuple[Path, str]]:
             yield p, str(p.relative_to(base))
 
 
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """A glob as a regex on '/'-separated paths: ``*`` and ``?`` stay within a name, ``**`` spans folders,
+    ``[...]`` is a character class. (``glob.translate`` needs Python 3.13.)"""
+    out, i = "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif c == "*":
+            out, i = out + "[^/]*", i + 1
+        elif c == "?":
+            out, i = out + "[^/]", i + 1
+        elif c == "[" and (end := pattern.find("]", i + 2)) != -1:
+            body = pattern[i + 1:end]
+            body = "^" + body[1:] if body[0] in "!^" else body
+            out, i = out + "[" + body.replace("\\", "\\\\") + "]", end + 1
+        else:
+            out, i = out + re.escape(c), i + 1
+    return re.compile(out + r"\Z")
+
+
 def find_files(pattern: str, path: str = ".", *, context: ToolContext) -> FindFilesResult:
     """Find files by glob pattern, e.g. ``**/*.py``, under a workspace folder.
 
     The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
-    workspace-relative paths in sorted order (at most 1000; ``truncated`` says there were more)."""
+    workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
+    ``truncated`` says there were more)."""
     root = _existing_path(context, path)
     if not root.is_dir():
         raise ToolError(f"not a directory: {path}: give a folder to search in")
-    regex = re.compile(glob.translate(pattern, recursive=True, include_hidden=True))
+    regex = _glob_regex(pattern)
     files: list[str] = []
+    size = 0
     for p, name in _walk_files(context, root):
         if regex.match(p.relative_to(root).as_posix()):
-            if len(files) == MAX_FOUND_FILES:
+            if len(files) == MAX_FOUND_FILES or size + len(name) > MAX_OUTPUT_CHARS:
                 return {"files": files, "truncated": True}
             files.append(name)
+            size += len(name)
     return {"files": files, "truncated": False}
 
 
@@ -326,7 +352,8 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
 
     ``include`` is a glob on file names (e.g. ``*.py``). ``context_lines`` adds that many lines before
     and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
-    matches come back, and ``truncated`` says there were more. Binary, non-UTF-8 and over-10 MB
+    matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
+    says there were more. Binary, non-UTF-8 and over-10 MB
     files are skipped."""
     try:
         regex = re.compile(pattern)
@@ -334,10 +361,11 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
         raise ToolError(f"'{pattern}' is not a valid regular expression ({e}): fix the pattern") from None
     if max_matches < 1:
         raise ToolError(f"bad max_matches {max_matches}: use at least 1")
-    if context_lines < 0:
-        raise ToolError(f"bad context_lines {context_lines}: use 0 or more")
-    include_regex = re.compile(glob.translate(include, recursive=True)) if include else None
+    if not 0 <= context_lines <= MAX_CONTEXT_LINES:
+        raise ToolError(f"bad context_lines {context_lines}: use 0 to {MAX_CONTEXT_LINES}")
+    include_regex = _glob_regex(include) if include else None
     matches: list[SearchMatch] = []
+    size = 0
     for p, name in _walk_files(context, _existing_path(context, path)):
         if include_regex and not include_regex.match(p.name):
             continue
@@ -354,12 +382,15 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
             lines.pop()
         for number, line in enumerate(lines):
             if regex.search(line):
-                if len(matches) == max_matches:
-                    return {"matches": matches, "truncated": True}
-                matches.append({
+                match: SearchMatch = {
                     "file": name, "line": number + 1, "text": _clip(line.rstrip("\r")),
                     "before": [_clip(x.rstrip("\r")) for x in lines[max(0, number - context_lines):number]],
-                    "after": [_clip(x.rstrip("\r")) for x in lines[number + 1:number + 1 + context_lines]]})
+                    "after": [_clip(x.rstrip("\r")) for x in lines[number + 1:number + 1 + context_lines]]}
+                match_size = len(name) + len(match["text"]) + sum(map(len, match["before"] + match["after"]))
+                if len(matches) == max_matches or (matches and size + match_size > MAX_OUTPUT_CHARS):
+                    return {"matches": matches, "truncated": True}
+                matches.append(match)
+                size += match_size
                 if names_only:
                     break
     return {"matches": matches, "truncated": False}
