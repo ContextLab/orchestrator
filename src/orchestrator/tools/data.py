@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import builtins
+import ast
 import datetime
 import decimal
 import json
@@ -347,62 +347,79 @@ def json_query(
 
 
 # ------------------------------------------------------------------------------ calculate
-# sympify evaluates its text with Python's eval, so the expression is checked first and evaluated
-# with no Python builtins and only sympy's mathematical names.
-_UNSAFE_NAMES = {
-    "sympify",
-    "parse_expr",
-    "lambdify",
-    "lambdastr",
-    "init_session",
-    "init_printing",
-    "preview",
-    "pprint",
-    "pretty_print",
-    "print_python",
-    "print_ccode",
-    "print_fcode",
-    "print_latex",
-    "print_mathml",
-    "print_tree",
-    "plot",
-    "plot_implicit",
-    "plot_parametric",
-    "plot3d",
-    "plot3d_parametric_line",
-    "plot3d_parametric_surface",
-    "interactive_traversal",
-    "var",
-}
-_ALLOWED_BUILTINS = {
-    "round": round,
-    "sum": sum,
-    "len": len,
-    "range": range,
-    "float": float,
-    "int": int,
-    "pow": pow,
-}
-_PRIVATE = re.compile(r"(?<![A-Za-z0-9])_|__")
-_CALCULATE_SAFE: dict[str, Any] | None = None
+# The expression is parsed with ast and only the node types and names listed here are evaluated,
+# with no Python builtins; the namespace holds exactly the allowed names and the plain symbols the
+# expression uses. Nothing here takes or builds code from text.
+_CALCULATE_NAMES = (
+    "sin cos tan cot sec csc asin acos atan atan2 sinh cosh tanh asinh acosh atanh exp log ln sqrt cbrt "
+    "root Abs sign floor ceiling factorial binomial gcd lcm Mod Min Max isprime prime primefactors "
+    "factorint divisors totient fibonacci integrate diff limit solve simplify factor expand cancel "
+    "apart together collect trigsimp expand_trig series summation product Sum Product Integral "
+    "Derivative Limit N nsimplify Rational Integer Float Matrix Eq gamma zeta erf "
+    "pi E I oo zoo nan EulerGamma GoldenRatio"
+).split()
+_CALCULATE_ALIASES = {"abs": "Abs", "min": "Min", "max": "Max"}
+_ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod, ast.FloorDiv)
+_SYMBOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*\Z")
 
 
 def _calculate_namespace() -> dict[str, Any]:
-    global _CALCULATE_SAFE
-    if _CALCULATE_SAFE is None:
-        import types
+    sympy = lazy_import("sympy", "data", "exact calculations")
+    space = {name: getattr(sympy, name) for name in _CALCULATE_NAMES}
+    space.update({alias: getattr(sympy, name) for alias, name in _CALCULATE_ALIASES.items()})
+    return space
 
-        sympy = lazy_import("sympy", "data", "exact calculations")
-        space: dict[str, Any] = {
-            n: getattr(sympy, n)
-            for n in dir(sympy)
-            if not n.startswith("_")
-            and n not in _UNSAFE_NAMES
-            and not isinstance(getattr(sympy, n), types.ModuleType)
-        }
-        space.update(_ALLOWED_BUILTINS, min=sympy.Min, max=sympy.Max, abs=sympy.Abs)
-        _CALCULATE_SAFE = space
-    return _CALCULATE_SAFE
+
+def _refuse(what: str) -> ToolError:
+    return ToolError(f"calculate: {what} is not allowed: use plain mathematical functions and numbers")
+
+
+def _check_expression(node: ast.AST, allowed: dict[str, Any], symbols: set[str]) -> None:
+    """Raise unless ``node`` uses only numbers, allowed names, plain symbols, arithmetic, lists, tuples
+    and calls of allowed functions (collects the symbol names into ``symbols``)."""
+    if isinstance(node, ast.Constant):
+        if type(node.value) not in (int, float, bool):
+            raise _refuse("a text or other non-number constant")
+    elif isinstance(node, ast.Name):
+        if node.id not in allowed:
+            if not _SYMBOL_NAME.match(node.id):
+                raise _refuse(f"the name '{node.id}'")
+            symbols.add(node.id)
+    elif isinstance(node, ast.BinOp):
+        if not isinstance(node.op, _ARITHMETIC):
+            raise _refuse("this operator")
+        _check_expression(node.left, allowed, symbols)
+        _check_expression(node.right, allowed, symbols)
+    elif isinstance(node, ast.UnaryOp):
+        if not isinstance(node.op, ast.USub | ast.UAdd):
+            raise _refuse("this operator")
+        _check_expression(node.operand, allowed, symbols)
+    elif isinstance(node, ast.Tuple | ast.List):
+        for item in node.elts:
+            _check_expression(item, allowed, symbols)
+    elif isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in allowed:
+            name = node.func.id if isinstance(node.func, ast.Name) else "this call"
+            raise _refuse(f"'{name}'" if isinstance(node.func, ast.Name) else name)
+        for arg in node.args:
+            _check_expression(arg, allowed, symbols)
+        for keyword in node.keywords:
+            if keyword.arg is None or not _SYMBOL_NAME.match(keyword.arg):
+                raise _refuse("this keyword")
+            _check_expression(keyword.value, allowed, symbols)
+    else:
+        raise _refuse(f"{type(node).__name__} syntax")
+
+
+class _ExactNumbers(ast.NodeTransformer):
+    """Python numbers become SymPy Integer and Float, so that 1/3 is the exact fraction."""
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        if type(node.value) is int:
+            return ast.Call(ast.Name("Integer", ast.Load()), [node], [])
+        if type(node.value) is float:
+            return ast.Call(ast.Name("Float", ast.Load()), [ast.Constant(repr(node.value))], [])
+        return node
 
 
 def _evaluate(expression: str) -> CalculateResult:
@@ -416,29 +433,21 @@ def _evaluate(expression: str) -> CalculateResult:
         raise ToolError(
             f"calculate: the expression is {len(expression)} characters: use at most {MAX_EXPRESSION_CHARS}"
         )
-    if _PRIVATE.search(expression) or "'" in expression or '"' in expression or "\\" in expression:
-        raise ToolError(
-            "calculate: quotes, backslashes and names starting with an underscore are not "
-            "allowed: write the expression with plain names and numbers"
-        )
-    blocked = sorted(
-        n
-        for n in set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expression))
-        if n in _UNSAFE_NAMES
-        or (hasattr(builtins, n) and n not in _ALLOWED_BUILTINS and n not in ("min", "max", "abs"))
-    )
-    if blocked:
-        raise ToolError(f"calculate: '{blocked[0]}' is not allowed: use plain mathematical functions")
-    from sympy.parsing.sympy_parser import convert_xor as xor_is_power
-    from sympy.parsing.sympy_parser import parse_expr, standard_transformations
-
+    sympy = lazy_import("sympy", "data", "exact calculations")
     try:
-        value = parse_expr(
-            expression,
-            global_dict={**namespace, "__builtins__": {}},
-            transformations=(*standard_transformations, xor_is_power),
-            evaluate=True,
-        )
+        tree = ast.parse(expression.strip().replace("^", "**"), mode="eval")
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        raise ToolError(
+            f"calculate failed ({type(exc).__name__}: {str(exc)[:200]}): check the syntax, "
+            "e.g. integrate(x**2, (x, 0, 3))"
+        ) from None
+    symbols: set[str] = set()
+    _check_expression(tree.body, namespace, symbols)
+    namespace.update({name: sympy.Symbol(name) for name in symbols})
+    try:
+        code = compile(ast.fix_missing_locations(_ExactNumbers().visit(tree)), "<calculate>", "eval")
+        # the tree holds only the checked nodes above, and no builtins are given
+        value = eval(code, {"__builtins__": {}}, namespace)  # noqa: S307
         text = str(value)
         numeric = None
         if getattr(value, "is_number", False) and value.is_real:
@@ -474,10 +483,11 @@ async def calculate(expression: str, *, context: ToolContext) -> CalculateResult
     (``integrate(x**2, (x, 0, 3))``, ``diff(sin(x), x)``, ``limit(sin(x)/x, x, 0)``), algebra
     (``solve(x**2 - 4, x)``, ``simplify(...)``), sums and number theory (``factorial(20)``,
     ``isprime(97)``). Returns ``result`` as text (exact: ``sqrt(2)``, ``1/3``) and ``numeric`` as a
-    float when the result is a finite real number, else null. Text strings, names starting with an
-    underscore and Python builtins are not allowed; an expression is at most 500 characters and must
-    finish within 10 seconds."""
-    _calculate_namespace()  # a missing sympy is reported here
+    float when the result is a finite real number, else null. Only numbers, symbols written as plain
+    names (``x``, ``y2``), arithmetic and calls of the functions above are allowed (no text, attributes,
+    indexing, lambdas or other names); an expression is at most 500 characters and must finish
+    within 10 seconds."""
+    _calculate_namespace()  # a missing sympy is reported here, not in the child process
     # a separate process, so that a runaway expression (9**9**9**9) can be stopped
     result = await run_process(
         [sys.executable, "-I", "-c", _CALCULATE_CHILD], context.workspace, CALCULATE_TIMEOUT, stdin=expression
@@ -628,7 +638,7 @@ def plot(
 
 # ------------------------------------------------------------------------------ stats
 STATS_TESTS = ("describe", "ttest", "paired_ttest", "correlation", "regression", "anova", "chi_square")
-_FORMULA_CALLS = {"C", "I", "Q", "log", "exp", "sqrt", "log1p"}
+_FORMULA_CALLS = {"C", "I", "log", "exp", "sqrt", "log1p"}
 
 
 def _num(value: Any) -> float | None:
@@ -784,30 +794,83 @@ def _correlation(
     }
 
 
-def _check_formula(formula: Any) -> str:
-    if not isinstance(formula, str) or "~" not in formula:
+def _formula_env() -> dict[str, Any]:
+    """The only names a formula may use besides its columns (and C and I, which the engine provides)."""
+    import numpy as np
+
+    return {"log": np.log, "exp": np.exp, "sqrt": np.sqrt, "log1p": np.log1p}
+
+
+def _ols(formula: str, df: Any) -> Any:
+    """Fit ``formula`` by least squares; the formula engine is given only :func:`_formula_env`."""
+    smf = lazy_import("statsmodels.formula.api", "stats", "regression")
+    statsmodels = lazy_import("statsmodels", "stats", "regression")
+    env: Any = _formula_env()
+    if tuple(int(p) for p in statsmodels.__version__.split(".")[:2]) < (0, 15):  # patsy based
+        env = lazy_import("patsy", "stats", "regression formulas").EvalEnvironment([env])
+    return smf.ols(formula, data=df, eval_env=env).fit()
+
+
+_FORMULA_TOKEN = re.compile(r"\s*(?:([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d+)?)|(\*\*|[-+*/:|(),%]))")
+_FORMULA_PREFIX = {None, "+", "-", "*", "/", ":", "|", "(", ",", "%", "**"}
+
+
+def _check_formula(formula: Any, columns: list[str]) -> str:
+    """Accept only column names, numbers, operators, brackets and calls of the allowed functions."""
+    if not isinstance(formula, str) or formula.count("~") != 1:
         raise ToolError(
             "regression needs options with a formula such as "
             '\'{"formula": "body_mass_g ~ flipper_length_mm"}\''
         )
-    calls = re.findall(r"[A-Za-z_][A-Za-z0-9_.]*(?=\s*\()", formula)
-    if "__" in formula or "\\" in formula or any(c not in _FORMULA_CALLS for c in calls):
-        raise ToolError(
-            f"formula '{formula}' is not allowed: use column names, + - * : / ^ and the functions "
+
+    def refuse(why: str) -> ToolError:
+        return ToolError(
+            f"formula '{formula}' is not allowed ({why}): use column names that are plain identifiers "
+            "(rename other columns first), numbers, + - * / : ** and the functions "
             f"{', '.join(sorted(_FORMULA_CALLS))}"
         )
+
+    for side in formula.split("~"):
+        tokens: list[tuple[str, str]] = []
+        pos = 0
+        text = side.rstrip()
+        while pos < len(text):
+            match = _FORMULA_TOKEN.match(text, pos)
+            if match is None:
+                raise refuse(f"cannot use '{text[pos:].strip()[:1]}'")
+            kind = "name" if match.group(1) else "number" if match.group(2) else "op"
+            tokens.append((kind, match.group(0).strip()))
+            pos = match.end()
+        if not tokens:
+            raise refuse("a side of the formula is empty")
+        depth = 0
+        for i, (kind, value) in enumerate(tokens):
+            before = tokens[i - 1] if i else (None, None)
+            is_call = kind == "name" and i + 1 < len(tokens) and tokens[i + 1][1] == "("
+            if kind == "name":
+                if is_call and value not in _FORMULA_CALLS:
+                    raise refuse(f"'{value}' is not an allowed function")
+                if not is_call and value not in columns:
+                    raise refuse(f"'{value}' is not a column")
+            elif value == "(":
+                if before[1] not in _FORMULA_PREFIX and before[0] != "name":
+                    raise refuse("a bracket may not follow a value")
+                depth += 1
+            elif value == ")":
+                depth -= 1
+                if depth < 0:
+                    raise refuse("unbalanced brackets")
+            elif value == "," and depth == 0:
+                raise refuse("a comma outside brackets")
+        if depth:
+            raise refuse("unbalanced brackets")
     return formula
 
 
 def _regression(df: Any, opts: dict[str, Any], path: str) -> StatsResult:
-    formula = _check_formula(opts.get("formula"))
-    import numpy as np
-
-    smf = lazy_import("statsmodels.formula.api", "stats", "regression")
-    # the formula engine (patsy or formulaic) finds the functions it names in this function's variables
-    log, exp, sqrt, log1p = np.log, np.exp, np.sqrt, np.log1p  # noqa: F841
+    formula = _check_formula(opts.get("formula"), [str(c) for c in df.columns])
     try:
-        fit = smf.ols(formula, data=df).fit()
+        fit = _ols(formula, df)
     except Exception as exc:
         raise ToolError(
             f"formula '{formula}' failed on {path} ({type(exc).__name__}: {str(exc)[:200]}): "
@@ -904,11 +967,12 @@ def stats(
     ``{"equal_var": true}``), ``paired_ttest`` (``columns``: two number columns), ``correlation``
     (``columns``: two number columns; options ``{"method": "spearman"}``, default pearson),
     ``regression`` (ordinary least squares; ``columns`` empty and options
-    ``{"formula": "body_mass_g ~ flipper_length_mm + C(species)"}``; functions C, I, Q, log, exp, sqrt,
-    log1p), ``anova`` (one-way: ``columns``: one number column, ``group``) and ``chi_square``
-    (``columns``: two category columns). ``options`` is JSON text. Returns ``statistic``, ``p_value``,
-    ``df``, ``effect_size`` (Cohen's d, dz, r, R squared, eta squared or Cramer's V; ``details`` says
-    which), ``n`` and ``details``."""
+    ``{"formula": "body_mass_g ~ flipper_length_mm + C(species)"}``; columns must be plain
+    identifiers; functions C, I, log, exp, sqrt, log1p), ``anova`` (one-way: ``columns``: one number
+    column, ``group``) and ``chi_square`` (``columns``: two category
+    columns). ``options`` is JSON text. Returns ``statistic``, ``p_value``, ``df``, ``effect_size``
+    (Cohen's d, dz, r, R squared, eta squared or Cramer's V; ``details`` says which), ``n`` and
+    ``details``."""
     if test not in STATS_TESTS:
         raise ToolError(f"unknown test '{test}': use one of {', '.join(STATS_TESTS)}")
     opts = _options(options)
@@ -941,6 +1005,6 @@ def stats(
 TOOLS: list[ToolSpec] = [
     tool_from_function(f.__name__, f) for f in (sql_query, describe_table, json_query, calculate, plot, stats)
 ]
-CODE: set[str] = (
-    set()
-)  # sql_query runs SQL with file and network access switched off; calculate is restricted
+# sql_query runs SQL with file and network access switched off; calculate and regression formulas
+# are parsed against an allowlist, so none of these tools run arbitrary code
+CODE: set[str] = set()

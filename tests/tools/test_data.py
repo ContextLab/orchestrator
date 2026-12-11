@@ -317,6 +317,63 @@ def test_calculate_stops_a_runaway_expression(ctx, monkeypatch):
     assert call(ctx, "calculate", expression="2**100")["result"] == str(2**100)
 
 
+def _string_from_sympy_pieces(target: str) -> str:
+    """An expression that builds ``target`` using only indexing into sstr/srepr output (no quotes)."""
+    sympy = pytest.importorskip("sympy")
+    sources = {
+        "sstr(x_1)": sympy.sstr(sympy.Symbol("x_1")),
+        "srepr(x+1)": sympy.srepr(sympy.Symbol("x") + 1),
+        "srepr(1.0)": sympy.srepr(sympy.Float(1.0)),
+    }
+    parts = []
+    for char in target:
+        for call_text, text in sources.items():
+            if char in text:
+                parts.append(f"{call_text}[{text.index(char)}]")
+                break
+        else:
+            raise AssertionError(f"cannot build {char!r}")
+    return "+".join(parts)
+
+
+def test_calculate_cannot_build_code_from_sympy_string_helpers(ctx):
+    need("sympy", "data")
+    payload = _string_from_sympy_pieces("__import__('os').getpid()")
+    expression = f"S({payload})"
+    assert len(expression) <= 500
+    with pytest.raises(ToolError, match="calculate"):
+        call(ctx, "calculate", expression=expression)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "S(1)",
+        "sstr(x)",
+        "srepr(x)",
+        "Symbol(x)",
+        "Dummy()",
+        "Function(f)",
+        "sympify(1)",
+        "x_1 + 1",
+        "x.func",
+        "x[0]",
+        "(lambda: 1)()",
+        "[i for i in range(3)]",
+        "sin(x)(1)",
+        "*x",
+        "x if x else 1",
+        "x == 1",
+        "{x: 1}",
+        "f(x)",
+    ],
+)
+def test_calculate_adversarial_inputs_are_refused(ctx, expression):
+    need("sympy", "data")
+    with pytest.raises(ToolError, match="calculate"):
+        call(ctx, "calculate", expression=expression)
+
+
 @pytest.mark.parametrize("expression", ["type(x)", "print(1)", "id(1)", "input()", "globals()", "dir()"])
 def test_calculate_refuses_python_builtins(ctx, expression):
     need("sympy", "data")
@@ -560,6 +617,61 @@ def test_stats_regression_refuses_code_in_formulas(ctx, stats_data):
         options={"formula": "body_mass_g ~ C(species) + log(flipper_length_mm)"},
     )
     assert ok["details"]["df_model"] == 4
+
+
+def test_stats_formula_cannot_write_a_file_outside_the_workspace(ctx, stats_data, tmp_path):
+    marker = tmp_path / "pwned_marker.txt"
+    formula = (
+        "body_mass_g ~ flipper_length_mm + I((getattr)((builtins.open)("
+        f"'{marker}','w'),'write')('hi'))"
+    )
+    with pytest.raises(ToolError, match="formula"):
+        stat(ctx, "regression", "clean.csv", [], options={"formula": formula})
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "body_mass_g ~ I((getattr)(flipper_length_mm, 1))",
+        "body_mass_g ~ I((len)(flipper_length_mm))",
+        "body_mass_g ~ I(flipper_length_mm)(1)",
+        "body_mass_g ~ flipper_length_mm.sum()",
+        "body_mass_g ~ I(flipper_length_mm.values)",
+        "body_mass_g ~ I(lambda: 1)",
+        "body_mass_g ~ I([a for a in flipper_length_mm])",
+        "body_mass_g ~ I(flipper_length_mm[0])",
+        "body_mass_g ~ Q('flipper_length_mm')",
+        "body_mass_g ~ I('a')",
+        "body_mass_g ~ I(sys)",
+        "body_mass_g ~ I(builtins)",
+        "body_mass_g ~ I(__builtins__)",
+        "body_mass_g ~ I(flipper_length_mm) ~ x",
+        "body_mass_g ~ log",
+    ],
+)
+def test_stats_formula_adversarial_inputs_are_refused(ctx, stats_data, formula):
+    with pytest.raises(ToolError, match="formula"):
+        stat(ctx, "regression", "clean.csv", [], options={"formula": formula})
+
+
+def test_stats_formula_functions_come_from_a_minimal_environment(ctx, stats_data):
+    """The formula engine really is given only the allowed functions (no module globals)."""
+    from orchestrator.tools import data
+
+    env = data._formula_env()
+    assert set(env) == {"log", "exp", "sqrt", "log1p"}
+    # bypassing the formula check: the engine itself cannot see this module's globals
+    assert "sys" in vars(data)
+    with pytest.raises(Exception, match="sys"):
+        data._ols("body_mass_g ~ I(sys.maxsize * flipper_length_mm)", stats_data)
+    with pytest.raises(Exception, match="mylog|builtins|open"):
+        data._ols("body_mass_g ~ I(builtins.open)", stats_data)
+    assert data._ols("body_mass_g ~ log(flipper_length_mm)", stats_data).nobs == len(stats_data)
+    result = stat(
+        ctx, "regression", "clean.csv", [], options={"formula": "body_mass_g ~ sqrt(flipper_length_mm)"}
+    )
+    assert result["n"] == len(stats_data)
 
 
 def test_stats_anova(ctx, stats_data):
