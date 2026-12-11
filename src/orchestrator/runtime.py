@@ -11,7 +11,7 @@ import secrets
 import shutil
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -84,7 +84,8 @@ def resolve_inputs(pipeline: Pipeline, given: dict[str, Any]) -> dict[str, Any]:
 class Runner:
     def __init__(self, pipeline: Pipeline, *, log: RunLog, workspace: Path,
                  models: dict[str, str], completed: dict[str, tuple[str, Any]],
-                 usage: UsageTotals, warnings: list[str], depth: int = 0, untrusted: bool = False):
+                 usage: UsageTotals, warnings: list[str], depth: int = 0, untrusted: bool = False,
+                 tool_context: ToolContext | None = None):
         self.p = pipeline
         # untrusted: this pipeline (or one that started it) was written during the run, so no step in
         # it may run code on this machine; enforced as each step is reached
@@ -102,7 +103,8 @@ class Runner:
         self.tools = dict(BUILTIN_TOOLS)
         for name, ref in pipeline.tools.items():
             self.tools[name] = tool_from_function(name, load_function(ref, pipeline.base_dir))
-        self.tool_context = ToolContext(workspace)
+        self.tool_context = tool_context or ToolContext(
+            workspace, run_id=log.run_dir.name, pipeline_name=pipeline.name)
         self.env = AgentEnv(self.resolve_model, self.tools, self.tool_context, log, usage,
                             pipeline.base_dir, reviewer_model=self._alias("reviewer"))
 
@@ -219,7 +221,7 @@ class Runner:
             return step.value.evaluate(scope)
         if isinstance(step, ToolStep):
             spec = self.tools[step.tool]
-            result = await spec.fn(self.tool_context, **copy.deepcopy(inputs))
+            result = await spec.fn(replace(self.tool_context, step_path=path), **copy.deepcopy(inputs))
             self.log.event("tool_call", path=path, tool=step.tool, arguments=inputs,
                            result=json.dumps(result, default=str)[:4000])
             return result
@@ -305,7 +307,8 @@ class Runner:
         runner = Runner(child, log=self.log, workspace=self.workspace,
                         models=self.models, completed=self.completed,
                         usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,
-                        untrusted=untrusted)
+                        untrusted=untrusted,
+                        tool_context=replace(self.tool_context, pipeline_name=child.name))
         root = _root_scope(inputs, self.workspace, runner.errors)
         inner = await runner.run_steps(child.steps, root, f"{path}/")
         return {k: e.evaluate(inner) for k, e in child.outputs.items()}
@@ -376,8 +379,11 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         runner = Runner(pipeline, log=log, workspace=ws, models=models or {}, completed=completed,
                         usage=usage, warnings=warnings)
         try:
-            scope = await runner.run_steps(pipeline.steps, _root_scope(values, ws, runner.errors), "")
-            outputs = {k: e.evaluate(scope) for k, e in pipeline.outputs.items()}
+            try:
+                scope = await runner.run_steps(pipeline.steps, _root_scope(values, ws, runner.errors), "")
+                outputs = {k: e.evaluate(scope) for k, e in pipeline.outputs.items()}
+            finally:
+                await runner.tool_context.close()
         except RunFailed as exc:
             log.event("run_failed", error=str(exc), usage=usage.as_dict())
             log.say(f"✗ {exc}\n  record: {run_dir / 'events.jsonl'}")

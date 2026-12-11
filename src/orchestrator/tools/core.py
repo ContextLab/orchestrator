@@ -11,11 +11,11 @@ import sys
 import types as pytypes
 import typing
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..types import ANY, Type
+from ..types import Type, from_annotation
 
 MAX_OUTPUT_CHARS = 20_000
 
@@ -25,6 +25,21 @@ class ToolContext:
     workspace: Path
     shell_timeout: float = 300.0
     fetch_timeout: float = 30.0
+    run_id: str = ""
+    step_path: str = ""
+    pipeline_name: str = ""
+    data_dir: Path = field(default_factory=lambda: Path(
+        os.environ.get("ORCHESTRATOR_DATA_DIR", "~/.local/share/orchestrator")).expanduser())
+    # shared by every step of the run (dataclasses.replace passes these same objects on)
+    attach_images: list[Path] = field(default_factory=list)
+    processes: dict[str, Any] = field(default_factory=dict)
+
+    async def close(self) -> None:
+        """Kill every background process left running and wait for each to exit."""
+        for proc in self.processes.values():
+            if proc.returncode is None:
+                await _kill_group(proc)
+        self.processes.clear()
 
     def path(self, relative: str) -> Path:
         """Resolve a path inside the workspace; refuse paths that escape it."""
@@ -134,31 +149,37 @@ def _annotation_schema(annotation: Any, where: str) -> dict[str, Any]:
                     "(use str, int, float, bool, list[...] or Optional of these)")
 
 
-def tool_from_function(name: str, fn: Callable[..., Any]) -> ToolSpec:
+def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type | None = None,
+                       description: str | None = None) -> ToolSpec:
     """Wrap a typed Python function as a tool. A parameter named ``workspace`` receives the run's
-    workspace path and is not shown to the model. The docstring is the tool description."""
+    workspace path and one named ``context`` the :class:`ToolContext`; neither is shown to the model.
+    The docstring is the description unless given. The result type is ``result_type``, else the
+    return annotation when it maps to a type (e.g. a TypedDict), else ``any``."""
     sig = inspect.signature(fn)
     hints = typing.get_type_hints(fn)
     props: dict[str, Any] = {}
     for pname in sig.parameters:
-        if pname == "workspace":
+        if pname in ("workspace", "context"):
             continue
         if pname not in hints:
             raise TypeError(f"tool '{name}': parameter '{pname}' needs a type annotation")
         props[pname] = _annotation_schema(hints[pname], f"tool '{name}'")
     wants_workspace = "workspace" in sig.parameters
+    wants_context = "context" in sig.parameters
 
     async def run(ctx: ToolContext, **kwargs: Any) -> Any:
         from ..functions import call_function
 
         if wants_workspace:
             kwargs["workspace"] = ctx.workspace
+        if wants_context:
+            kwargs["context"] = ctx
         return await call_function(fn, kwargs)
 
     params = {"type": "object", "properties": props, "required": list(props),
               "additionalProperties": False}
-    description = inspect.getdoc(fn) or f"Custom tool {name}."
-    return ToolSpec(name, description, params, ANY, run)
+    description = description or inspect.getdoc(fn) or f"Custom tool {name}."
+    return ToolSpec(name, description, params, result_type or from_annotation(hints.get("return")), run)
 
 
 def system_program(name: str, *, brew: str, apt: str, conda: str) -> str:

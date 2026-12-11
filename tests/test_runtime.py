@@ -307,3 +307,28 @@ def test_custom_tool_from_python_function(write_pipeline):
           n: $n
     """)
     assert run_quiet(p).outputs == {"n": 3}
+
+
+def test_run_records_step_path_in_context(write_pipeline, tmp_path):
+    (tmp_path / "ctxtool.py").write_text(
+        "def where(context) -> str:\n"
+        "    return f'{context.step_path}|{context.pipeline_name}|{context.run_id}'\n")
+    p = write_pipeline("""
+        name: identity
+        tools:
+          where: ctxtool.py:where
+        steps:
+          - id: first
+            tool: where
+          - id: second
+            tool: where
+        outputs:
+          first: $first
+          second: $second
+    """)
+    result = run_quiet(p)
+    print(result.outputs)
+    assert result.outputs == {
+        "first": f"first|identity|{result.run_dir.name}",
+        "second": f"second|identity|{result.run_dir.name}",
+    }

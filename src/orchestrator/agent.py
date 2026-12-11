@@ -19,7 +19,7 @@ import inspect
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import placeholders
@@ -143,7 +143,7 @@ async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any, path:
         content, is_error = f"unknown tool '{call.name}' (available: {', '.join(specs) or 'none'})", True
     else:
         try:
-            result = await spec.fn(env.tool_context, **call.arguments)
+            result = await spec.fn(replace(env.tool_context, step_path=path), **call.arguments)
             content, is_error = json.dumps(result, ensure_ascii=False, default=str), False
         except ToolError as exc:
             content, is_error = str(exc), True

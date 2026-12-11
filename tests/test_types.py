@@ -119,3 +119,25 @@ def test_describe_for_prompt_shows_nested_structure_and_descriptions():
 def test_contains_any():
     assert t("{a: [any]}").contains_any()
     assert not t("{a: [string]}").contains_any()
+
+
+def test_from_annotation_maps_nested_typed_dict_and_falls_back_to_any():
+    from typing import TypedDict
+
+    from orchestrator.types import ANY, BOOLEAN, INTEGER, NUMBER, STRING, from_annotation, list_of, obj
+
+    class Inner(TypedDict):
+        names: list[str]
+        score: float
+
+    class Outer(TypedDict):
+        n: int
+        ok: bool
+        inner: Inner
+        note: str | None
+
+    assert from_annotation(Outer) == obj(n=INTEGER, ok=BOOLEAN,
+                                         inner=obj(names=list_of(STRING), score=NUMBER),
+                                         note=STRING.as_optional())
+    assert from_annotation(dict) == ANY
+    assert from_annotation(None) == ANY

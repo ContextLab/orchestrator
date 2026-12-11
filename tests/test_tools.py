@@ -2,10 +2,13 @@
 
 import asyncio
 import time
+from dataclasses import replace
+from typing import TypedDict
 
 import pytest
 
 from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError, tool_from_function
+from orchestrator.types import INTEGER, STRING, obj
 
 
 def call(ctx, name, **args):
@@ -83,6 +86,56 @@ def test_custom_tool_schema_from_annotations():
 
     with pytest.raises(TypeError, match="needs a type annotation"):
         tool_from_function("untyped", untyped)
+
+
+def test_context_param_hidden_and_passed(ctx):
+    def f(x: int, context: ToolContext) -> dict:
+        return {"x": x, "workspace": str(context.workspace)}
+
+    spec = tool_from_function("f", f)
+    assert list(spec.parameters["properties"]) == ["x"]
+    assert spec.parameters["required"] == ["x"]
+    assert asyncio.run(spec.fn(ctx, x=2)) == {"x": 2, "workspace": str(ctx.workspace)}
+
+
+def test_typed_dict_return_becomes_result_type():
+    class R(TypedDict):
+        n: int
+        s: str
+
+    def f() -> R:
+        return {"n": 1, "s": "a"}
+
+    assert tool_from_function("f", f).result_type == obj(n=INTEGER, s=STRING)
+
+
+def test_result_type_and_description_overrides():
+    def f() -> dict:
+        """Docstring."""
+        return {}
+
+    spec = tool_from_function("f", f, result_type=INTEGER, description="Given.")
+    assert (spec.result_type, spec.description) == (INTEGER, "Given.")
+
+
+def test_per_step_context_shares_mutable_state(ctx, tmp_path):
+    step_ctx = replace(ctx, step_path="a/b")
+    assert step_ctx.step_path == "a/b" and ctx.step_path == ""
+    assert step_ctx.processes is ctx.processes
+    assert step_ctx.attach_images is ctx.attach_images
+
+
+def test_close_kills_background_processes(ctx):
+    async def scenario():
+        proc = await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
+        ctx.processes["sleeper"] = proc
+        assert proc.returncode is None
+        await ctx.close()
+        return proc
+
+    proc = asyncio.run(scenario())
+    assert proc.returncode is not None
+    assert ctx.processes == {}
 
 
 @pytest.mark.network

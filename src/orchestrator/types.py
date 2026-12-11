@@ -18,6 +18,8 @@ constrained decoding) and used to validate every value a step produces.
 from __future__ import annotations
 
 import re
+import types as pytypes
+import typing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -147,6 +149,7 @@ class Type:
 ANY = Type("any")
 STRING = Type("string")
 INTEGER = Type("integer")
+NUMBER = Type("number")
 BOOLEAN = Type("boolean")
 
 
@@ -156,6 +159,23 @@ def obj(**fields: Type) -> Type:
 
 def list_of(item: Type) -> Type:
     return Type("list", item=item)
+
+
+def from_annotation(ann: Any) -> Type:
+    """The :class:`Type` of a Python annotation: str, int, float, bool, ``list[T]``, ``T | None`` and
+    TypedDict classes map to their types; anything else is ``ANY``."""
+    simple = {str: STRING, int: INTEGER, float: NUMBER, bool: BOOLEAN}
+    if ann in simple:
+        return simple[ann]
+    origin, args = typing.get_origin(ann), typing.get_args(ann)
+    if origin is list and len(args) == 1:
+        return list_of(from_annotation(args[0]))
+    if origin in (typing.Union, pytypes.UnionType) and len(args) == 2 and type(None) in args:
+        return from_annotation(next(a for a in args if a is not type(None))).as_optional()
+    if typing.is_typeddict(ann):
+        return Type("object", fields=tuple((k, from_annotation(v))
+                                           for k, v in typing.get_type_hints(ann).items()))
+    return ANY
 
 
 # ------------------------------------------------------------------- parsing
