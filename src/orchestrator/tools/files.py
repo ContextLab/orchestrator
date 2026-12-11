@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import glob
+import mimetypes
 import os
 import re
+import shutil
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -27,11 +32,61 @@ class ApplyPatchResult(TypedDict):
     files: list[str]
 
 
+class FindFilesResult(TypedDict):
+    files: list[str]
+    truncated: bool
+
+
+class SearchMatch(TypedDict):
+    file: str
+    line: int
+    text: str
+    before: list[str]
+    after: list[str]
+
+
+class SearchFilesResult(TypedDict):
+    matches: list[SearchMatch]
+    truncated: bool
+
+
+class MoveCopyResult(TypedDict):
+    src: str
+    dst: str
+
+
+class DeleteFileResult(TypedDict):
+    path: str
+
+
+class FileInfoResult(TypedDict):
+    path: str
+    size: int
+    modified: str
+    is_dir: bool
+    mime: str
+
+
+MAX_FOUND_FILES = 1000
+MAX_SEARCH_FILE_BYTES = 10_000_000  # larger files are not searched
+MAX_MATCH_TEXT_CHARS = 500  # a matching line is cut to this
+_SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
+_WALK_SKIP_DIRS = _SKIP_DIRS | {".scratch"}
+
+
 def _existing_file(context: ToolContext, path: str) -> Path:
     p = context.path(path)
     if not p.is_file():
         raise ToolError(f"no such file: {path}: check the path with list_files")
     return p
+
+
+def _read_utf8(p: Path, name: str) -> str:
+    try:
+        return p.read_bytes().decode()  # read_text would turn \r into \n
+    except UnicodeDecodeError:
+        raise ToolError(f"{name} is not UTF-8 text: use a different tool for binary or differently "
+                        "encoded files") from None
 
 
 def read_file(path: str, start_line: int | None = None, end_line: int | None = None,
@@ -63,7 +118,7 @@ def edit_file(path: str, old: str, new: str, replace_all: bool = False, *,
     p = _existing_file(context, path)
     if not old:
         raise ToolError("'old' is empty: give the exact text to replace")
-    text = p.read_text()
+    text = _read_utf8(p, path)
     count = text.count(old)
     if count == 0 or (count > 1 and not replace_all):
         raise ToolError(f"'old' must occur exactly once in {path}; it occurs {count} times: "
@@ -188,7 +243,7 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
         elif creating:
             text = None
         else:
-            text = _existing_file(context, name).read_bytes().decode()  # read_text would turn \r into \n
+            text = _read_utf8(_existing_file(context, name), name)
         if text is None and not creating:
             raise ToolError(f"{name} is deleted earlier in the patch")
         lines, ends_with_newline = _patched_lines(None if creating else text, file_patch, name)
@@ -210,6 +265,170 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
     return {"files": [names[p] for p in changes]}
 
 
+def _existing_path(context: ToolContext, path: str) -> Path:
+    p = context.path(path)
+    if not p.exists():
+        raise ToolError(f"no such file or folder: {path}: check the path with find_files")
+    return p
+
+
+def _walk_files(context: ToolContext, root: Path) -> Iterator[tuple[Path, str]]:
+    """Every file under ``root`` (or ``root`` itself, a file) in path order, with its workspace-relative
+    name. Skips ``.scratch``, VCS and cache folders, never descends a symlinked folder and skips
+    symlinks that lead out of the workspace."""
+    base = context.workspace.resolve()
+    if root.is_file():
+        yield root, str(root.relative_to(base))
+        return
+    try:
+        entries = sorted(os.scandir(root), key=lambda e: e.name + ("/" if e.is_dir() else ""))
+    except OSError:
+        return
+    for entry in entries:
+        p = Path(entry.path)
+        if entry.is_symlink():
+            if entry.is_dir() or base not in p.resolve().parents:
+                continue
+        elif entry.is_dir():
+            if entry.name not in _WALK_SKIP_DIRS:
+                yield from _walk_files(context, p)
+            continue
+        if entry.is_file():
+            yield p, str(p.relative_to(base))
+
+
+def find_files(pattern: str, path: str = ".", *, context: ToolContext) -> FindFilesResult:
+    """Find files by glob pattern, e.g. ``**/*.py``, under a workspace folder.
+
+    The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
+    workspace-relative paths in sorted order (at most 1000; ``truncated`` says there were more)."""
+    root = _existing_path(context, path)
+    if not root.is_dir():
+        raise ToolError(f"not a directory: {path}: give a folder to search in")
+    regex = re.compile(glob.translate(pattern, recursive=True, include_hidden=True))
+    files: list[str] = []
+    for p, name in _walk_files(context, root):
+        if regex.match(p.relative_to(root).as_posix()):
+            if len(files) == MAX_FOUND_FILES:
+                return {"files": files, "truncated": True}
+            files.append(name)
+    return {"files": files, "truncated": False}
+
+
+def _clip(line: str) -> str:
+    return line if len(line) <= MAX_MATCH_TEXT_CHARS else line[:MAX_MATCH_TEXT_CHARS] + "..."
+
+
+def search_files(pattern: str, path: str = ".", include: str | None = None, context_lines: int = 0,
+                 names_only: bool = False, max_matches: int = 200, *,
+                 context: ToolContext) -> SearchFilesResult:
+    """Search file contents for a regular expression (Python syntax), line by line.
+
+    ``include`` is a glob on file names (e.g. ``*.py``). ``context_lines`` adds that many lines before
+    and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
+    matches come back, and ``truncated`` says there were more. Binary, non-UTF-8 and over-10 MB
+    files are skipped."""
+    try:
+        regex = re.compile(pattern)
+    except re.error as e:
+        raise ToolError(f"'{pattern}' is not a valid regular expression ({e}): fix the pattern") from None
+    if max_matches < 1:
+        raise ToolError(f"bad max_matches {max_matches}: use at least 1")
+    if context_lines < 0:
+        raise ToolError(f"bad context_lines {context_lines}: use 0 or more")
+    include_regex = re.compile(glob.translate(include, recursive=True)) if include else None
+    matches: list[SearchMatch] = []
+    for p, name in _walk_files(context, _existing_path(context, path)):
+        if include_regex and not include_regex.match(p.name):
+            continue
+        if p.stat().st_size > MAX_SEARCH_FILE_BYTES:
+            continue
+        data = p.read_bytes()
+        if b"\0" in data[:8192]:
+            continue
+        try:
+            lines = data.decode().split("\n")
+        except UnicodeDecodeError:
+            continue
+        if lines[-1] == "":
+            lines.pop()
+        for number, line in enumerate(lines):
+            if regex.search(line):
+                if len(matches) == max_matches:
+                    return {"matches": matches, "truncated": True}
+                matches.append({
+                    "file": name, "line": number + 1, "text": _clip(line.rstrip("\r")),
+                    "before": [_clip(x.rstrip("\r")) for x in lines[max(0, number - context_lines):number]],
+                    "after": [_clip(x.rstrip("\r")) for x in lines[number + 1:number + 1 + context_lines]]})
+                if names_only:
+                    break
+    return {"matches": matches, "truncated": False}
+
+
+def _inside_path(context: ToolContext, path: str) -> Path:
+    p = _existing_path(context, path)
+    if p == context.workspace.resolve():
+        raise ToolError("that is the workspace itself: name a file or folder inside it")
+    return p
+
+
+def _free_destination(context: ToolContext, src: str, dst: str) -> Path:
+    d = context.path(dst)
+    if d.exists():
+        raise ToolError(f"{dst} already exists: choose another destination, or delete it first")
+    if d == context.workspace.resolve() or d.is_relative_to(context.path(src)):
+        raise ToolError(f"cannot put {dst} inside {src}: choose a destination outside it")
+    blocker = next(a for a in d.parents if a.exists())
+    if not blocker.is_dir():
+        raise ToolError(f"cannot create {dst}: {blocker.name} is a file, not a folder: choose another path")
+    return d
+
+
+def move_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
+    """Move or rename a file or folder inside the workspace. ``dst`` must not exist; its folders are
+    created."""
+    s = _inside_path(context, src)
+    d = _free_destination(context, src, dst)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(s, d)
+    return {"src": src, "dst": dst}
+
+
+def copy_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
+    """Copy a file inside the workspace. ``dst`` must not exist; its folders are created."""
+    s = _inside_path(context, src)
+    if s.is_dir():
+        raise ToolError(f"{src} is a folder: copy_file copies single files; copy its files one by one")
+    d = _free_destination(context, src, dst)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(s, d)
+    return {"src": src, "dst": dst}
+
+
+def delete_file(path: str, recursive: bool = False, *, context: ToolContext) -> DeleteFileResult:
+    """Delete a file, or a folder with ``recursive=true`` (with everything in it)."""
+    p = _inside_path(context, path)
+    if p.is_dir():
+        if not recursive:
+            raise ToolError(f"{path} is a folder: pass recursive=true to delete it and everything in it")
+        shutil.rmtree(p)
+    else:
+        p.unlink()
+    return {"path": path}
+
+
+def file_info(path: str, *, context: ToolContext) -> FileInfoResult:
+    """Size in bytes, last-modified time (UTC, ISO 8601), whether it is a folder, and the MIME type
+    (from the file name; ``inode/directory`` for folders)."""
+    p = _existing_path(context, path)
+    stat = p.stat()
+    return {"path": path, "size": stat.st_size,
+            "modified": datetime.fromtimestamp(stat.st_mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "is_dir": p.is_dir(),
+            "mime": "inode/directory" if p.is_dir() else mimetypes.guess_type(p.name)[0]
+            or "application/octet-stream"}
+
+
 async def _write_file(ctx: ToolContext, path: str, content: str) -> dict[str, Any]:
     p = ctx.path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -221,10 +440,9 @@ async def _list_files(ctx: ToolContext, path: str) -> dict[str, Any]:
     root = ctx.path(path or ".")
     if not root.is_dir():
         raise ToolError(f"not a directory: {path}")
-    skip = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
     files = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in skip)
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for name in sorted(filenames):
             files.append(str((Path(dirpath) / name).relative_to(ctx.workspace.resolve())))
             if len(files) >= 1000:
@@ -233,7 +451,9 @@ async def _list_files(ctx: ToolContext, path: str) -> dict[str, Any]:
 
 
 TOOLS: list[ToolSpec] = [
-        *(tool_from_function(fn.__name__, fn) for fn in (read_file, edit_file, apply_patch)),
+        *(tool_from_function(fn.__name__, fn)
+          for fn in (read_file, edit_file, apply_patch, find_files, search_files, move_file, copy_file,
+                     delete_file, file_info)),
         ToolSpec("write_file", "Create or overwrite a text file in the workspace.",
                  _schema(path=("string", "path relative to the workspace"),
                          content=("string", "full file contents")),

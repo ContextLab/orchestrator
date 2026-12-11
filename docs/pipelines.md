@@ -281,10 +281,15 @@ input values that start with `$` or `=`.
 
 | tool | does |
 |-|-|
-| `read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files` | files in the run's workspace (paths cannot leave it) |
+| `read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files`, `find_files`, `search_files`, `move_file`, `copy_file`, `delete_file`, `file_info` | files in the run's workspace (paths cannot leave it) |
 | `read_file(path, start_line, end_line)` | returns `{path, content, total_lines}`; `start_line` and `end_line` (1-based, inclusive, both optional) select a range |
 | `edit_file(path, old, new, replace_all)` | replaces `old` with `new`; `old` must occur exactly once unless `replace_all` is true; returns `{path, replaced}` |
 | `apply_patch(patch)` | applies a unified diff (as from `git diff`) to one or more files, all or nothing: if any hunk fails to apply or a path leaves the workspace, nothing changes. `--- /dev/null` creates a file, `+++ /dev/null` deletes one. Returns `{files}` |
+| `find_files(pattern, path)` | files matching a glob such as `**/*.py` under `path` (default `.`), in sorted order, skipping `.scratch`, `.git` and caches and never following symlinks out; returns `{files, truncated}` (at most 1000) |
+| `search_files(pattern, path, include, context_lines, names_only, max_matches)` | regex search of file contents; returns `{matches: [{file, line, text, before, after}], truncated}`. `include` is a file-name glob, `context_lines` adds surrounding lines, `names_only` gives one match per file, and at most `max_matches` (default 200) come back. Binary, non-UTF-8 and over-10 MB files are skipped |
+| `move_file(src, dst)`, `copy_file(src, dst)` | move (files or folders) or copy (files) inside the workspace; `dst` must not exist and its folders are created; return `{src, dst}` |
+| `delete_file(path, recursive)` | deletes a file, or a folder when `recursive` is true; returns `{path}` |
+| `file_info(path)` | returns `{path, size, modified, is_dir, mime}`; `modified` is UTC ISO 8601 |
 | `shell` | runs a command with `/bin/sh` in the workspace and returns `{exit_code, stdout, stderr, timed_out}` |
 | `run_python` | runs Python source in the workspace (same result shape as `shell`) |
 | `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |

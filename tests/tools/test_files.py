@@ -1,6 +1,7 @@
 """read_file line ranges, edit_file replace_all and apply_patch: real files in a temporary workspace."""
 
 import asyncio
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -202,3 +203,241 @@ def test_patch_with_unwritable_new_path_changes_nothing(ctx):
     with pytest.raises(ToolError, match="blk is a file, not a folder"):
         call(ctx, "apply_patch", patch=patch)
     assert x.read_text() == "1\n" and (ctx.workspace / "blk").read_text() == "i am a file\n"
+
+
+# ---- find_files, search_files, move_file, copy_file, delete_file, file_info ----
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A folder next to the workspace, with a secret file in it."""
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "secret.txt").write_text("TOPSECRET needle\n")
+    return tmp_path / "out"
+
+
+def symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target)
+    except OSError as e:
+        pytest.skip(f"symlinks cannot be created here: {e}")
+
+
+def test_new_tools_registered_and_not_code_tools():
+    for name in ("find_files", "search_files", "move_file", "copy_file", "delete_file", "file_info"):
+        assert name in BUILTIN_TOOLS and name not in CODE_TOOLS
+    props = BUILTIN_TOOLS["search_files"].parameters["properties"]
+    assert props["include"]["type"] == ["string", "null"] and "context" not in props
+    assert BUILTIN_TOOLS["delete_file"].parameters["properties"]["recursive"]["type"] == ["boolean", "null"]
+
+
+def test_find_files_nested_sorted_and_excludes_scratch(ctx):
+    for name in ("b.py", "a.py", "pkg/z.py", "pkg/sub/y.py", "pkg/notes.txt", ".scratch/run/hidden.py"):
+        write(ctx, name, "x")
+    found = call(ctx, "find_files", pattern="**/*.py")["files"]
+    assert found == sorted(found) == ["a.py", "b.py", "pkg/sub/y.py", "pkg/z.py"]
+    assert call(ctx, "find_files", pattern="*.py", path="pkg")["files"] == ["pkg/z.py"]
+    assert call(ctx, "find_files", pattern="*.rs")["files"] == []
+
+
+def test_find_files_caps_and_flags_truncation(ctx):
+    for i in range(1005):
+        write(ctx, f"many/f{i:04}.txt", "")
+    result = call(ctx, "find_files", pattern="**/*.txt")
+    assert len(result["files"]) == 1000 and result["truncated"] is True
+    assert call(ctx, "find_files", pattern="**/f000*.txt")["truncated"] is False
+
+
+def test_find_files_does_not_follow_symlinks_out(ctx, outside):
+    write(ctx, "real.txt", "x")
+    symlink(ctx.workspace / "linkdir", outside)
+    symlink(ctx.workspace / "linkfile.txt", outside / "secret.txt")
+    assert call(ctx, "find_files", pattern="**/*")["files"] == ["real.txt"]
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "find_files", pattern="*", path="linkdir")
+    with pytest.raises(ToolError, match="outside the workspace"):
+        call(ctx, "find_files", pattern="*", path="../out")
+
+
+def test_find_files_bad_path(ctx):
+    write(ctx, "f.txt", "x")
+    with pytest.raises(ToolError, match="not a directory"):
+        call(ctx, "find_files", pattern="*", path="f.txt")
+
+
+def test_search_files_regex_with_context(ctx):
+    write(ctx, "a.txt", "one\ntwo\nfoo 42\nfour\nfive\n")
+    write(ctx, "b.txt", "nothing here\n")
+    result = call(ctx, "search_files", pattern=r"foo \d+", context_lines=1)
+    assert result == {"matches": [{"file": "a.txt", "line": 3, "text": "foo 42", "before": ["two"],
+                                   "after": ["four"]}], "truncated": False}
+    first = call(ctx, "search_files", pattern="one", context_lines=2)["matches"][0]
+    assert first["before"] == [] and first["after"] == ["two", "foo 42"]
+
+
+def test_search_files_include_names_only_and_empty(ctx):
+    write(ctx, "a.py", "hit\nhit again\n")
+    write(ctx, "sub/b.py", "hit\n")
+    write(ctx, "c.txt", "hit\n")
+    only_py = call(ctx, "search_files", pattern="hit", include="*.py")["matches"]
+    assert [m["file"] for m in only_py] == ["a.py", "a.py", "sub/b.py"]
+    names = call(ctx, "search_files", pattern="hit", names_only=True)["matches"]
+    assert [m["file"] for m in names] == ["a.py", "c.txt", "sub/b.py"]
+    assert call(ctx, "search_files", pattern="absent")["matches"] == []
+    in_sub = call(ctx, "search_files", pattern="hit", path="sub")["matches"]
+    assert [m["file"] for m in in_sub] == ["sub/b.py"]
+
+
+def test_search_files_skips_binary_undecodable_and_scratch(ctx):
+    write(ctx, "text.txt", "needle\n")
+    (ctx.workspace / "bin.dat").write_bytes(b"needle\x00\x01\x02 needle")
+    (ctx.workspace / "latin.txt").write_bytes("needle caf\xe9\n".encode("latin-1"))
+    write(ctx, ".scratch/run/n.txt", "needle\n")
+    matches = call(ctx, "search_files", pattern="needle")["matches"]
+    assert [m["file"] for m in matches] == ["text.txt"]
+
+
+def test_search_files_caps_matches_and_truncates_long_lines(ctx):
+    write(ctx, "big.txt", "hit\n" * 5000)
+    result = call(ctx, "search_files", pattern="hit", max_matches=10)
+    assert len(result["matches"]) == 10 and result["truncated"] is True
+    assert call(ctx, "search_files", pattern="hit", max_matches=5000)["truncated"] is False
+    write(ctx, "long.txt", "needle " + "x" * 1_000_000 + "\n")
+    text = call(ctx, "search_files", pattern="needle", path="long.txt")["matches"][0]["text"]
+    assert len(text) < 1000
+
+
+def test_search_files_huge_file_is_not_read_whole(ctx):
+    with open(ctx.workspace / "huge.txt", "wb") as f:
+        f.seek(60 * 1024 * 1024)
+        f.write(b"needle\n")
+    write(ctx, "small.txt", "needle\n")
+    result = call(ctx, "search_files", pattern="needle")
+    assert [m["file"] for m in result["matches"]] == ["small.txt"]
+
+
+def test_search_files_errors_and_symlinks(ctx, outside):
+    write(ctx, "a.txt", "x\n")
+    with pytest.raises(ToolError, match="not a valid regular expression"):
+        call(ctx, "search_files", pattern="(")
+    with pytest.raises(ToolError, match="max_matches"):
+        call(ctx, "search_files", pattern="x", max_matches=0)
+    with pytest.raises(ToolError, match="context_lines"):
+        call(ctx, "search_files", pattern="x", context_lines=-1)
+    with pytest.raises(ToolError, match="no such file or folder"):
+        call(ctx, "search_files", pattern="x", path="missing")
+    symlink(ctx.workspace / "linkdir", outside)
+    symlink(ctx.workspace / "linkfile.txt", outside / "secret.txt")
+    assert call(ctx, "search_files", pattern="needle")["matches"] == []
+    for escape in ("linkdir", "../out", "linkfile.txt"):
+        with pytest.raises(ToolError, match="outside the workspace"):
+            call(ctx, "search_files", pattern="needle", path=escape)
+
+
+def test_move_and_copy_round_trip(ctx):
+    write(ctx, "a.txt", "hello\n")
+    assert call(ctx, "copy_file", src="a.txt", dst="d/b.txt") == {"src": "a.txt", "dst": "d/b.txt"}
+    assert (ctx.workspace / "a.txt").read_text() == (ctx.workspace / "d/b.txt").read_text() == "hello\n"
+    call(ctx, "move_file", src="d/b.txt", dst="e/c.txt")
+    assert not (ctx.workspace / "d/b.txt").exists() and (ctx.workspace / "e/c.txt").read_text() == "hello\n"
+    call(ctx, "move_file", src="e/c.txt", dst="a2.txt")
+    call(ctx, "move_file", src="a2.txt", dst="a3.txt")
+    assert (ctx.workspace / "a3.txt").read_text() == "hello\n" and (ctx.workspace / "a.txt").exists()
+
+
+def test_move_a_folder(ctx):
+    write(ctx, "dir/x.txt", "x")
+    call(ctx, "move_file", src="dir", dst="dir2")
+    assert (ctx.workspace / "dir2/x.txt").read_text() == "x" and not (ctx.workspace / "dir").exists()
+
+
+def test_move_and_copy_refuse_existing_missing_and_folders(ctx):
+    write(ctx, "a.txt", "a")
+    write(ctx, "b.txt", "b")
+    write(ctx, "dir/x.txt", "x")
+    for name in ("move_file", "copy_file"):
+        with pytest.raises(ToolError, match="already exists"):
+            call(ctx, name, src="a.txt", dst="b.txt")
+        with pytest.raises(ToolError, match="no such file"):
+            call(ctx, name, src="nope.txt", dst="c.txt")
+    with pytest.raises(ToolError, match="is a folder"):
+        call(ctx, "copy_file", src="dir", dst="dir2")
+    assert (ctx.workspace / "b.txt").read_text() == "b" and not (ctx.workspace / "c.txt").exists()
+
+
+@pytest.mark.parametrize("name", ["move_file", "copy_file"])
+def test_move_and_copy_refuse_escapes_in_src_and_dst(ctx, outside, name):
+    write(ctx, "a.txt", "mine")
+    symlink(ctx.workspace / "linkdir", outside)
+    symlink(ctx.workspace / "linkfile.txt", outside / "secret.txt")
+    for src, dst in [("a.txt", "../out/a.txt"), ("a.txt", "linkdir/a.txt"), ("a.txt", "sub/../../out/a.txt"),
+                     ("../out/secret.txt", "got.txt"), ("linkfile.txt", "got.txt"),
+                     ("linkdir/secret.txt", "got.txt"), ("a.txt", "linkfile.txt")]:
+        with pytest.raises(ToolError, match="outside the workspace"):
+            call(ctx, name, src=src, dst=dst)
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+    assert (outside / "secret.txt").read_text() == "TOPSECRET needle\n"
+    assert not (ctx.workspace / "got.txt").exists() and (ctx.workspace / "a.txt").read_text() == "mine"
+
+
+def test_delete_file_and_folder(ctx):
+    write(ctx, "a.txt", "a")
+    write(ctx, "dir/x.txt", "x")
+    (ctx.workspace / "empty").mkdir()
+    assert call(ctx, "delete_file", path="a.txt") == {"path": "a.txt"}
+    assert not (ctx.workspace / "a.txt").exists()
+    with pytest.raises(ToolError, match="recursive=true"):
+        call(ctx, "delete_file", path="dir")
+    with pytest.raises(ToolError, match="recursive=true"):
+        call(ctx, "delete_file", path="empty", recursive=False)
+    assert (ctx.workspace / "dir/x.txt").exists()
+    call(ctx, "delete_file", path="dir", recursive=True)
+    assert not (ctx.workspace / "dir").exists()
+
+
+def test_delete_file_refuses_missing_root_and_escapes(ctx, outside):
+    with pytest.raises(ToolError, match="no such file or folder"):
+        call(ctx, "delete_file", path="nope.txt")
+    (ctx.workspace / "sub").mkdir()
+    for root in (".", "", "sub/.."):
+        with pytest.raises(ToolError, match="workspace itself"):
+            call(ctx, "delete_file", path=root, recursive=True)
+    symlink(ctx.workspace / "linkdir", outside)
+    symlink(ctx.workspace / "linkfile.txt", outside / "secret.txt")
+    for escape in ("../out/secret.txt", "../out", "linkfile.txt", "linkdir", "linkdir/secret.txt"):
+        with pytest.raises(ToolError, match="outside the workspace"):
+            call(ctx, "delete_file", path=escape, recursive=True)
+    assert (outside / "secret.txt").read_text() == "TOPSECRET needle\n" and ctx.workspace.exists()
+
+
+def test_file_info(ctx):
+    write(ctx, "notes.txt", "hello\n")
+    write(ctx, "pkg/mod.py", "x = 1\n")
+    (ctx.workspace / "blob.zzzunknown").write_bytes(b"\x00\x01")
+    info = call(ctx, "file_info", path="notes.txt")
+    assert info["path"] == "notes.txt" and info["size"] == 6 and info["is_dir"] is False
+    assert info["mime"] == "text/plain"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", info["modified"])
+    assert call(ctx, "file_info", path="pkg/mod.py")["mime"] in ("text/x-python", "text/plain")
+    assert call(ctx, "file_info", path="blob.zzzunknown")["mime"] == "application/octet-stream"
+    folder = call(ctx, "file_info", path="pkg")
+    assert folder["is_dir"] is True and folder["mime"] == "inode/directory"
+
+
+def test_file_info_refuses_missing_and_escapes(ctx, outside):
+    with pytest.raises(ToolError, match="no such file or folder"):
+        call(ctx, "file_info", path="nope")
+    symlink(ctx.workspace / "linkfile.txt", outside / "secret.txt")
+    for escape in ("../out/secret.txt", "linkfile.txt"):
+        with pytest.raises(ToolError, match="outside the workspace"):
+            call(ctx, "file_info", path=escape)
+
+
+def test_single_file_reads_raise_tool_error_on_bad_utf8(ctx):
+    (ctx.workspace / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+    with pytest.raises(ToolError, match="not UTF-8"):
+        call(ctx, "edit_file", path="latin.txt", old="caf", new="x")
+    patch = "--- a/latin.txt\n+++ b/latin.txt\n@@ -1 +1 @@\n-caf\n+x\n"
+    with pytest.raises(ToolError, match="not UTF-8"):
+        call(ctx, "apply_patch", patch=patch)
