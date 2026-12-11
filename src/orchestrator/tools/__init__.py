@@ -16,13 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..functions import FunctionLoadError, FunctionMissing, load_function
-from . import documents, files, images, memory, shell, web
+from . import data, documents, files, images, memory, shell, web
 from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
 if TYPE_CHECKING:
     from ..spec import Pipeline
 
-_MODULES = (documents, files, images, memory, shell, web)
+_MODULES = (data, documents, files, images, memory, shell, web)
 
 
 def assemble(groups: dict[str, list[ToolSpec]]) -> dict[str, ToolSpec]:

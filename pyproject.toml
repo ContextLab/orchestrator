@@ -37,6 +37,7 @@ documents = [
 data = [
     "duckdb>=1.0",
     "jmespath>=1.0",
+    "sympy>=1.12",
 ]
 stats = [
     "scipy>=1.11",
@@ -96,6 +97,7 @@ all = [
     "pyarrow>=15",
     "duckdb>=1.0",
     "jmespath>=1.0",
+    "sympy>=1.12",
     "scipy>=1.11",
     "statsmodels>=0.14",
     "pandas>=2",
