@@ -166,13 +166,18 @@ def html_to_markdown(html: str | None = None, path: str | None = None, *,
         raise ToolError("give exactly one of html or path: pass the HTML text or an HTML file's path")
     if html is None:
         html = _read_utf8(_existing_file(context, path), path)  # type: ignore[arg-type]
+    return {"markdown": _truncate(html_text_to_markdown(html))}
+
+
+def html_text_to_markdown(html: str) -> str:
+    """HTML text as Markdown, without scripts and styles and without a length cap."""
     from bs4 import BeautifulSoup
 
     markdownify = lazy_import("markdownify", "documents", "converting HTML to Markdown")
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style"]):
         tag.decompose()
-    return {"markdown": _truncate(markdownify.markdownify(str(soup), heading_style="ATX").strip())}
+    return markdownify.markdownify(str(soup), heading_style="ATX").strip()
 
 
 # ------------------------------------------------------------------------------ converting

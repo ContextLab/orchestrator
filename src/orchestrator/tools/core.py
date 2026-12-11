@@ -37,9 +37,19 @@ class ToolContext:
     attach_images: list[Path] = field(default_factory=list)
     # shared by every step of the run (dataclasses.replace passes the same object on)
     processes: dict[str, Any] = field(default_factory=dict)
+    # the run's one browser (playwright, browser, page; empty until the browser tool is first used)
+    browser: dict[str, Any] = field(default_factory=dict)
+    browser_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one browser action at a time
 
     async def close(self) -> None:
-        """Kill every background process left running and wait (up to 5 s each) for it to exit."""
+        """Close the browser; kill every background process left running and wait (up to 5 s each)
+        for it to exit."""
+        if self.browser:
+            try:
+                await asyncio.wait_for(self._close_browser(), 10)
+            except Exception:  # a browser that cannot close (or takes over 10 s) must not stop the rest
+                pass
+            self.browser.clear()
         for proc in self.processes.values():
             try:  # also when the leader has exited: its children may still hold the group
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -56,6 +66,12 @@ class ToolContext:
                 except TimeoutError:
                     pass
         self.processes.clear()
+
+    async def _close_browser(self) -> None:
+        try:
+            await self.browser["browser"].close()
+        finally:
+            await self.browser["playwright"].stop()
 
     def path(self, relative: str) -> Path:
         """Resolve a path inside the workspace; refuse paths that escape it."""

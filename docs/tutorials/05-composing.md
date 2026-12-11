@@ -49,7 +49,8 @@ It is checked twice:
 - again just before it runs
 
 A pipeline written during a run **may not run code on your machine**. Function steps, function
-checks, custom tools, `shell` and `run_python` are refused, and the restriction also applies to any
+checks, custom tools and every code tool (`shell`, `run_python`, `http_request` and others) are
+refused, and the restriction also applies to any
 pipeline it starts. That way a model that writes a pipeline cannot use it to run commands.
 
 ### Failure as feedback: on_error and $errors

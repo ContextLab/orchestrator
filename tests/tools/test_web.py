@@ -1,0 +1,380 @@
+"""Web and API tools, run for real: public services (marked network), a local HTTP server and a real
+Chromium (skipped when playwright or its browser is not installed)."""
+
+import asyncio
+import http.server
+import json
+import threading
+import time
+
+import pytest
+
+from orchestrator import load_pipeline, run
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+
+NEW_TOOLS = ["download_file", "http_request", "browser", "weather", "stock_quote", "news_headlines",
+             "wikipedia"]
+
+
+async def call(ctx, tool, **args):
+    return await BUILTIN_TOOLS[tool].fn(ctx, **args)
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return ToolContext(tmp_path)
+
+
+class _Echo(http.server.BaseHTTPRequestHandler):
+    """Answers every request with the method, path, headers and body it received as JSON, and serves
+    /big (3 MB, no Content-Length), /sized (3 MB with Content-Length) and /page (HTML that builds its
+    text with JavaScript)."""
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, body: bytes, content_type: str, length: bool = True):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        if length:
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _handle(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(size).decode() if size else ""
+        if self.path == "/big":
+            return self._send(b"x" * 3_000_000, "application/octet-stream", length=False)
+        if self.path == "/sized":
+            return self._send(b"x" * 3_000_000, "application/octet-stream")
+        if self.path == "/page":
+            html = ("<html><head><title>JS page</title></head><body><p id=a>static</p>"
+                    "<button id=b onclick=\"document.getElementById('a').textContent='clicked'\">go</button>"
+                    "<input id=i oninput=\"document.getElementById('a').textContent=this.value\">"
+                    "<script>document.body.appendChild(Object.assign(document.createElement('h1'),"
+                    "{textContent:'Built by JavaScript'}))</script></body></html>")
+            return self._send(html.encode(), "text/html")
+        reply = {"method": self.command, "path": self.path, "headers": dict(self.headers), "body": body}
+        self._send(json.dumps(reply).encode(), "application/json")
+
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_tools_are_registered_and_http_request_is_a_code_tool():
+    for name in NEW_TOOLS:
+        assert name in BUILTIN_TOOLS, name
+    assert "http_request" in CODE_TOOLS
+    assert CODE_TOOLS.isdisjoint(set(NEW_TOOLS) - {"http_request"})
+    assert BUILTIN_TOOLS["web_fetch"].parameters["properties"]["format"]["type"] == ["string", "null"]
+
+
+# ------------------------------------------------------------------ web_fetch
+def test_web_fetch_formats(ctx, server):
+    text = asyncio.run(call(ctx, "web_fetch", url=f"{server}/page"))
+    html = asyncio.run(call(ctx, "web_fetch", url=f"{server}/page", format="html"))
+    md = asyncio.run(call(ctx, "web_fetch", url=f"{server}/page", format="markdown"))
+    print(text, html, md, sep="\n")
+    assert text["title"] == "JS page" and "static" in text["text"] and "<p" not in text["text"]
+    assert "<p id=a>static</p>" in html["text"]
+    assert "static" in md["text"] and "<p" not in md["text"] and "script" not in md["text"].lower()
+
+
+def test_web_fetch_rejects_an_unknown_format(ctx, server):
+    with pytest.raises(ToolError, match="format"):
+        asyncio.run(call(ctx, "web_fetch", url=f"{server}/page", format="pdf"))
+
+
+# ------------------------------------------------------------------ download_file
+def test_download_file_streams_to_the_workspace(ctx, server):
+    result = asyncio.run(call(ctx, "download_file", url=f"{server}/sized", path="dl/big.bin", max_mb=10))
+    print(result)
+    assert result == {"path": "dl/big.bin", "bytes": 3_000_000, "content_type": "application/octet-stream"}
+    assert (ctx.workspace / "dl/big.bin").stat().st_size == 3_000_000
+
+
+@pytest.mark.parametrize("route", ["/big", "/sized"])
+def test_download_file_cap_aborts_and_leaves_no_file(ctx, server, route):
+    with pytest.raises(ToolError, match="max_mb"):
+        asyncio.run(call(ctx, "download_file", url=f"{server}{route}", path="big.bin", max_mb=1))
+    assert list(ctx.workspace.iterdir()) == [], "neither the file nor a partial file may be left"
+
+
+def test_download_file_refuses_a_path_outside_the_workspace(ctx, server):
+    with pytest.raises(ToolError, match="outside the workspace"):
+        asyncio.run(call(ctx, "download_file", url=f"{server}/sized", path="../x.bin"))
+
+
+@pytest.mark.network
+def test_download_file_arxiv_pdf(ctx):
+    result = asyncio.run(call(ctx, "download_file", url="https://arxiv.org/pdf/1706.03762", path="a.pdf"))
+    print(result)
+    assert result["bytes"] > 100_000 and "pdf" in result["content_type"]
+    assert (ctx.workspace / "a.pdf").read_bytes()[:5] == b"%PDF-"
+
+
+@pytest.mark.network
+def test_download_file_cap_on_a_real_larger_file(ctx):
+    with pytest.raises(ToolError, match="max_mb"):
+        asyncio.run(call(ctx, "download_file", url="https://arxiv.org/pdf/1706.03762", path="a.pdf",
+                         max_mb=0.05))
+    assert not (ctx.workspace / "a.pdf").exists()
+
+
+# ------------------------------------------------------------------ http_request
+def test_http_request_local_roundtrip(ctx, server):
+    result = asyncio.run(call(ctx, "http_request", method="post", url=f"{server}/x?a=1",
+                              headers='{"X-Mine": "yes"}', json='{"k": [1, 2]}'))
+    print(result)
+    assert result["status"] == 200
+    assert result["json"]["method"] == "POST" and json.loads(result["json"]["body"]) == {"k": [1, 2]}
+    assert result["json"]["headers"]["X-Mine"] == "yes"
+    assert result["json"]["headers"]["Content-Type"] == "application/json"
+    assert result["text"] is None
+
+
+def test_http_request_plain_body_returns_text(ctx, server):
+    result = asyncio.run(call(ctx, "http_request", method="PUT", url=f"{server}/x", body="hello"))
+    assert result["json"]["body"] == "hello"
+    page = asyncio.run(call(ctx, "http_request", method="GET", url=f"{server}/page"))
+    assert "Built by JavaScript" in page["text"] and page["json"] is None
+
+
+def test_http_request_substitutes_env_and_redacts_the_echo(ctx, server, monkeypatch):
+    monkeypatch.setenv("WEBTEST_CREDENTIAL", "s3cret-value-12345")
+    result = asyncio.run(call(ctx, "http_request", method="GET", url=f"{server}/x",
+                              headers='{"Authorization": "Bearer $WEBTEST_CREDENTIAL"}'))
+    print(result)
+    assert "s3cret-value-12345" not in json.dumps(result), "the server echoed it; it must not reach the model"
+    assert result["json"]["headers"]["Authorization"] == "Bearer [redacted:WEBTEST_CREDENTIAL]"
+
+
+def test_http_request_missing_env_var_is_an_error(ctx, server, monkeypatch):
+    monkeypatch.delenv("WEBTEST_NOT_SET", raising=False)
+    with pytest.raises(ToolError, match="WEBTEST_NOT_SET"):
+        asyncio.run(call(ctx, "http_request", method="GET", url=f"{server}/x",
+                         headers='{"X": "$WEBTEST_NOT_SET"}'))
+
+
+@pytest.mark.parametrize("args, match", [
+    ({"method": "FETCH"}, "method"),
+    ({"method": "GET", "headers": "not json"}, "headers"),
+    ({"method": "GET", "headers": "[1]"}, "headers"),
+    ({"method": "POST", "json": "{"}, "json"),
+    ({"method": "POST", "json": "1", "body": "x"}, "one of"),
+])
+def test_http_request_bad_arguments(ctx, server, args, match):
+    with pytest.raises(ToolError, match=match):
+        asyncio.run(call(ctx, "http_request", url=f"{server}/x", **args))
+
+
+def test_secret_value_never_reaches_events_jsonl(tmp_path, server, monkeypatch):
+    """A real pipeline run: the substituted value (from a variable not named *_KEY) is in no event."""
+    monkeypatch.setenv("WEBTEST_CREDENTIAL", "s3cret-value-12345")
+    (tmp_path / "p.yaml").write_text(f"""
+name: secret-run
+steps:
+  - id: call
+    tool: http_request
+    args:
+      method: GET
+      url: {server}/echo
+      headers: '{{"Authorization": "Bearer $WEBTEST_CREDENTIAL"}}'
+outputs:
+  status: $call.status
+""")
+    result = run(load_pipeline(tmp_path / "p.yaml"), runs_dir=tmp_path / "runs", echo=None)
+    events = (result.run_dir / "events.jsonl").read_text()
+    print(events)
+    assert result.outputs["status"] == 200
+    assert "s3cret-value-12345" not in events
+    assert "[redacted:WEBTEST_CREDENTIAL]" in events
+
+
+@pytest.mark.network
+def test_http_request_httpbin_post_echoes_json(ctx):
+    result = asyncio.run(call(ctx, "http_request", method="POST", url="https://httpbin.org/post",
+                              json='{"hello": "world"}'))
+    print(result)
+    assert result["status"] == 200 and result["json"]["json"] == {"hello": "world"}
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("tool, args", [
+    ("http_request", {"method": "GET"}),
+    ("web_fetch", {}),
+    ("download_file", {"path": "x.bin"}),
+])
+def test_stalled_connection_times_out_with_tool_error(tmp_path, tool, args):
+    """Review Focus 4: a host that never answers raises ToolError after fetch_timeout; never hangs."""
+    ctx = ToolContext(tmp_path, fetch_timeout=2)
+    began = time.monotonic()
+    with pytest.raises(ToolError, match="timed out"):
+        asyncio.run(call(ctx, tool, url="https://10.255.255.1", **args))
+    assert time.monotonic() - began < 10
+
+
+# ------------------------------------------------------------------ browser
+def _playwright_or_skip():
+    pytest.importorskip("playwright", reason="playwright is not installed (extra 'browser')")
+
+
+def test_browser_open_click_type_text_screenshot(ctx, server):
+    _playwright_or_skip()
+
+    async def scenario():
+        try:
+            opened = await call(ctx, "browser", action="open", url=f"{server}/page")
+            text = await call(ctx, "browser", action="text")
+            await call(ctx, "browser", action="click", selector="#b")
+            clicked = await call(ctx, "browser", action="text", selector="#a")
+            await call(ctx, "browser", action="type", selector="#i", text="typed here")
+            typed = await call(ctx, "browser", action="text", selector="#a")
+            shot = await call(ctx, "browser", action="screenshot", output="shots/p.png")
+            return opened, text, clicked, typed, shot
+        finally:
+            await ctx.close()
+
+    opened, text, clicked, typed, shot = asyncio.run(scenario())
+    print(opened, text, clicked, typed, shot, sep="\n")
+    assert opened["title"] == "JS page" and opened["url"] == f"{server}/page"
+    assert "Built by JavaScript" in text["text"]
+    assert clicked["text"] == "clicked" and typed["text"] == "typed here"
+    assert shot["screenshot"] == "shots/p.png"
+    assert (ctx.workspace / "shots/p.png").read_bytes()[:4] == b"\x89PNG"
+    assert ctx.browser == {}, "ctx.close() must close the browser"
+
+
+def test_browser_errors_are_tool_errors(tmp_path, server):
+    _playwright_or_skip()
+    ctx = ToolContext(tmp_path, fetch_timeout=3)
+
+    async def scenario():
+        try:
+            with pytest.raises(ToolError, match="action"):
+                await call(ctx, "browser", action="dance")
+            with pytest.raises(ToolError, match="url"):
+                await call(ctx, "browser", action="click", selector="#b")  # nothing open yet
+            await call(ctx, "browser", action="open", url=f"{server}/page")
+            with pytest.raises(ToolError, match="selector"):
+                await call(ctx, "browser", action="click")
+            with pytest.raises(ToolError, match="no-such"):
+                await call(ctx, "browser", action="click", selector="#no-such")
+            with pytest.raises(ToolError, match="outside the workspace"):
+                await call(ctx, "browser", action="screenshot", output="../x.png")
+        finally:
+            await ctx.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.network
+def test_browser_runs_the_javascript_curl_misses(ctx):
+    _playwright_or_skip()
+
+    async def scenario():
+        try:
+            return await call(ctx, "browser", action="text", url="https://www.meetboston.com/")
+        finally:
+            await ctx.close()
+
+    result = asyncio.run(scenario())
+    print(result["title"], result["text"][:300])
+    if result["title"] == "Access Denied":  # the site's CDN turns away headless Chromium
+        pytest.skip("www.meetboston.com refuses headless browsers (Access Denied)")
+    assert "Upcoming Events" in result["text"]
+
+
+# ------------------------------------------------------------------ APIs
+@pytest.mark.network
+def test_weather_boston(ctx):
+    result = asyncio.run(call(ctx, "weather", place="Boston, MA", days=3))
+    print(result)
+    assert abs(result["latitude"] - 42.36) < 0.2 and abs(result["longitude"] + 71.06) < 0.2
+    assert len(result["days"]) == 3
+    day = result["days"][0]
+    assert set(day) == {"date", "high_c", "low_c", "precip_probability", "precip_mm", "summary"}
+    assert day["high_c"] >= day["low_c"] and day["summary"]
+
+
+@pytest.mark.network
+def test_weather_state_picks_the_right_boston(ctx):
+    result = asyncio.run(call(ctx, "weather", place="Boston, England", days=1))
+    assert 52 < result["latitude"] < 53.5  # Boston, Lincolnshire
+
+
+@pytest.mark.network
+def test_weather_unknown_place_and_bad_days(ctx):
+    with pytest.raises(ToolError, match="place"):
+        asyncio.run(call(ctx, "weather", place="Qzxvvrrq Nowhereville 8812"))
+    with pytest.raises(ToolError, match="days"):
+        asyncio.run(call(ctx, "weather", place="Boston", days=40))
+
+
+@pytest.mark.network
+def test_stock_quote_aapl(ctx):
+    result = asyncio.run(call(ctx, "stock_quote", symbol="AAPL"))
+    print(result)
+    assert result["symbol"] == "AAPL" and result["price"] > 0 and result["currency"] == "USD"
+    assert result["time"].startswith("20") and result["source"]
+
+
+@pytest.mark.network
+def test_stock_quote_unknown_symbol(ctx):
+    with pytest.raises(ToolError, match="symbol"):
+        asyncio.run(call(ctx, "stock_quote", symbol="ZZZZNOTASYMBOL99"))
+
+
+@pytest.mark.network
+def test_news_headlines_default_feeds_and_query(ctx):
+    items = asyncio.run(call(ctx, "news_headlines", limit=30))["items"]
+    print(len(items), items[:2])
+    assert items and all({"title", "link", "published", "source"} <= set(i) for i in items)
+    assert len(items) <= 30 and all(i["link"].startswith("http") for i in items)
+    word = max(items[0]["title"].split(), key=len).strip(".,:;'\"")
+    hits = asyncio.run(call(ctx, "news_headlines", query=word, limit=30))["items"]
+    assert hits and all(word.lower() in h["title"].lower() for h in hits)
+
+
+@pytest.mark.network
+def test_news_headlines_custom_feed_and_failure(ctx):
+    items = asyncio.run(call(ctx, "news_headlines", feeds=["https://feeds.bbci.co.uk/news/rss.xml"],
+                             limit=5))["items"]
+    assert 0 < len(items) <= 5
+    with pytest.raises(ToolError, match="feed"):
+        asyncio.run(call(ctx, "news_headlines", feeds=["https://example.com/"]))
+
+
+@pytest.mark.network
+def test_wikipedia_title_and_search(ctx):
+    page = asyncio.run(call(ctx, "wikipedia", title="Python (programming language)"))
+    print(page["url"], page["extract"][:200])
+    assert "Guido" in page["extract"] and page["url"].startswith("https://en.wikipedia.org/wiki/")
+    found = asyncio.run(call(ctx, "wikipedia", search="Guido van Rossum"))
+    assert found["results"][0]["title"] == "Guido van Rossum" and found["results"][0]["url"]
+    fr = asyncio.run(call(ctx, "wikipedia", title="Paris", language="fr"))
+    assert fr["url"].startswith("https://fr.wikipedia.org/")
+
+
+@pytest.mark.network
+def test_wikipedia_errors(ctx):
+    with pytest.raises(ToolError, match="one of"):
+        asyncio.run(call(ctx, "wikipedia"))
+    with pytest.raises(ToolError, match="no page"):
+        asyncio.run(call(ctx, "wikipedia", title="Qzxv vrrq 8812 wplk ttzz"))
+    with pytest.raises(ToolError, match="language"):
+        asyncio.run(call(ctx, "wikipedia", title="Paris", language="../evil"))
+    empty = asyncio.run(call(ctx, "wikipedia", search="qzxvvrrq8812wplkttzz0093"))
+    assert empty["results"] == [] and empty["extract"] is None

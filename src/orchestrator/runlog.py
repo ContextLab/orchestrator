@@ -28,12 +28,22 @@ SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET")
 MIN_SECRET_CHARS = 8  # shorter values are too likely to match ordinary text
 
 
+_REGISTERED: dict[str, str] = {}  # name -> value, for the life of the process
+
+
+def register_secret(name: str, value: str) -> None:
+    """Treat ``value`` like the value of a ``*_KEY`` variable from now on (the environment variable
+    ``name`` is not named like one, but a tool sent its value somewhere)."""
+    _REGISTERED[name] = value
+
+
 def secrets_in_environment() -> list[tuple[str, str]]:
-    """(name, value) of each environment variable whose name ends in _KEY, _TOKEN or _SECRET and
-    whose value has at least 8 characters; longest values first, so a value that contains another
-    is replaced whole."""
-    found = [(k, v) for k, v in os.environ.items()
-             if k.upper().endswith(SECRET_SUFFIXES) and len(v) >= MIN_SECRET_CHARS]
+    """(name, value) of each environment variable whose name ends in _KEY, _TOKEN or _SECRET, and of
+    each registered secret, whose value has at least 8 characters; longest values first, so a value
+    that contains another is replaced whole."""
+    found = [(k, v) for k, v in os.environ.items() if k.upper().endswith(SECRET_SUFFIXES)]
+    found += _REGISTERED.items()
+    found = [(k, v) for k, v in found if len(v) >= MIN_SECRET_CHARS]
     return sorted(found, key=lambda kv: -len(kv[1]))
 
 

@@ -227,8 +227,9 @@ parent's aliases fill in any it does not define, and command-line `-m` overrides
 
 A pipeline produced during the run (`pipeline: $expr`) is validated before it runs, and a pipeline
 with problems fails the step. It may not run code on your machine: function steps, function checks,
-custom tools, the `shell` and `run_python` tools, and pipeline files that use any of these are all
-refused.
+custom tools, every tool that counts as a code tool (marked so in the table below, including `shell`,
+`run_python` and `http_request`), and pipeline files that use any of these are all refused. A generated
+pipeline may use only tools that are not code tools.
 
 ## Types
 
@@ -301,7 +302,14 @@ input values that start with `$` or `=`.
 | `run_tests(path, args)` | runs pytest on a file or folder (default `.`) and returns `{passed, failed, errors, skipped, failures: [{test, message}]}`; `errors` includes collection and fixture errors, and `failures` lists up to 50 failed and errored tests with messages cut at 1 000 characters. `args` are extra pytest options from a fixed list, written in full: `-q`, `-v`, `-x`, `-s`, `-l` (and clusters of these such as `-qx`), `-k EXPR`, `-m EXPR` (also `-kEXPR`), `--maxfail N`, `-r CHARS`, `--tb auto|long|short|line|native|no`, `--durations N`, `--lf`, `--ff`, `--co`, `--collect-only`, `--sw`, `--stepwise`, `--no-header` and `-p no:cacheprovider`. Any other option (including abbreviations of them) is refused with the list of allowed ones, because options can load plugins, write files or point pytest outside the workspace. Every other argument is a test path or node id (`tests/test_a.py::test_b`) and must stay in the workspace. pytest's cache (`--lf`, `--ff`, `--sw`) is kept in `.pytest_cache` in the directory pytest runs from. The step's shell timeout applies; pytest producing no results (a test path that does not exist, say) is an error. Needs pytest (the `build` extra). Counts as a code tool |
 | `lint(path)` | runs ruff on a file or folder (default `.`; `.scratch` is skipped) with the project's ruff configuration: `{issues: [{file, line, code, message}], truncated}`; `file` is relative to the workspace, a file that does not parse gives the code `syntax-error`, and at most 1 000 issues come back. Needs ruff. Counts as a code tool |
 | `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |
-| `web_fetch` | fetches a URL and returns `{url, status, title, text}` (readable text) |
+| `web_fetch(url, format)` | fetches a URL and returns `{url, status, title, text}`. `format` is `text` (readable text, the default), `markdown` or `html` (the page's source); `text` is capped at 40 000 characters (longer than the usual 20 000) |
+| `download_file(url, path, max_mb)` | streams a URL to a workspace file (replacing it): `{path, bytes, content_type}`. It stops, deletes the partial file and fails once the file is over `max_mb` megabytes (default 200); a `Content-Length` over the cap fails before any data is fetched. A 4xx or 5xx status is an error. The fetch timeout limits each connect and read, not the whole transfer |
+| `http_request(method, url, headers, json, body)` | sends an HTTP request: `{status, headers, json, text}`. `headers` and `json` are JSON text; give only one of `json` and `body`. A header value may contain `$NAME` (or `${NAME}`), replaced by the environment variable `NAME` (an error if it is not set), so keys stay out of pipelines. The value is hidden as `[redacted:NAME]` in `events.jsonl` and in the response (a server may echo it), whatever the variable is called. 4xx and 5xx statuses are returned, not raised. The body is `json` when it is JSON of under 20 000 characters, else `text` (capped at 20 000); the other one is null. Counts as a code tool, since any environment variable can be sent anywhere |
+| `browser(action, url, selector, text, output)` | one headless Chromium for the whole run, closed when the run ends, so pages built by JavaScript can be read: `{url, title, text, screenshot}`. `action` is `open` (go to `url`), `click` (CSS `selector`), `type` (`text` into the field `selector`), `text` (the visible text of the page or of `selector`, capped at 20 000 characters) or `screenshot` (a PNG saved to `output`); a `url` with any action opens that page first. `text` and `screenshot` are null when not asked for. The fetch timeout limits each page load and action. Some sites refuse headless browsers. Needs the `browser` extra and `playwright install chromium` |
+| `weather(place, days)` | daily forecast from Open-Meteo (no key): `{place, latitude, longitude, days: [{date, high_c, low_c, precip_probability, precip_mm, summary}]}`. `place` is a name, optionally with a region (`Boston, MA`, `Boston, England`); the best-known match is used unless the region picks another. `days` is 1 to 16 (default 3); `precip_probability` is a percent and may be null |
+| `stock_quote(symbol)` | latest price from Yahoo Finance's public chart endpoint (no key; unofficial, so it may change or rate limit, and prices may be delayed): `{symbol, price, currency, time, source}` with `time` in UTC |
+| `news_headlines(feeds, query, limit)` | headlines, newest first, from RSS or Atom feeds (default: BBC News, NPR and The Guardian world news): `{items: [{title, link, published, source}]}`. `query` keeps titles containing it (any case); `limit` is 1 to 100 (default 20). A feed that fails is skipped while another works. Needs the `research` extra |
+| `wikipedia(title, search, language)` | exactly one of `title` (the page's introduction before its first heading: `{title, url, extract, results}` with `results` null) or `search` (up to 10 pages: `results: [{title, url, description}]`, empty when nothing matches, with the other fields null). `language` is a Wikipedia code (default `en`) |
 | `view_image` | shows a workspace image to the step's model (it arrives after the tool result) and returns `{path, width, height, attached}` with the original size; images over 1568 px on the long side are scaled down first. The model must accept images (see [Models](models.md#images)) |
 | `read_pdf(path, first_page, last_page)` | text of a PDF page by page: `{pages: [{page, text}], total_pages, truncated}`. Only the requested range (1-based, inclusive; default the whole file) is read, so ask for a range of a long document; the text of all pages is capped at about 20 000 characters and `truncated` says pages were left out |
 | `read_docx(path)` | text of a Word `.docx` in document order (tables as tab-separated rows): `{text, paragraphs}`; `paragraphs` counts body paragraphs. Capped at about 20 000 characters |
@@ -454,8 +462,8 @@ definition and resolved inputs match a step that already finished there is not r
 recorded value is reused. Everything else runs.
 
 `events.jsonl` never holds the value of an environment variable whose name ends in `_KEY`, `_TOKEN` or
-`_SECRET` (values of 8 or more characters): wherever it appears, in tool calls, outputs or agent
-transcripts, it is written as `[redacted:NAME]`. A step whose record had to be redacted is not reused
+`_SECRET` (values of 8 or more characters), and of any variable whose value `http_request` put in a
+header: wherever it appears, in tool calls, outputs or agent transcripts, it is written as `[redacted:NAME]`. A step whose record had to be redacted is not reused
 when the run is resumed: it runs again, so later steps get the real value, not the placeholder.
 
 ## Python API
