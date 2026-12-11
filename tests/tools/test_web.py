@@ -280,21 +280,43 @@ def test_browser_errors_are_tool_errors(tmp_path, server):
     asyncio.run(scenario())
 
 
+JS_PAGE = "https://quotes.toscrape.com/js/"  # a scraping-practice page whose quotes JavaScript builds
+JS_MARKER = "by Albert Einstein"  # only in the rendered page; the raw HTML has just the data
+
+
+def _reachable_or_skip(ctx):
+    """Skip only when the site cannot be reached or answers 5xx; any other answer is a test failure."""
+    try:
+        status = asyncio.run(call(ctx, "http_request", method="GET", url=JS_PAGE))["status"]
+    except ToolError as exc:
+        pytest.skip(f"{JS_PAGE} is unreachable: {exc}")
+    if status >= 500:
+        pytest.skip(f"{JS_PAGE} answers {status}")
+
+
+@pytest.mark.network
+def test_web_fetch_raw_page_lacks_the_javascript_built_text(ctx):
+    _reachable_or_skip(ctx)
+    for fmt in ("text", "html"):
+        page = asyncio.run(call(ctx, "web_fetch", url=JS_PAGE, format=fmt))
+        assert page["status"] == 200 and "Quotes to Scrape" in page["title"] + page["text"]
+        assert JS_MARKER not in page["text"], f"format {fmt}: the marker must only exist after rendering"
+
+
 @pytest.mark.network
 def test_browser_runs_the_javascript_curl_misses(ctx):
     _playwright_or_skip()
+    _reachable_or_skip(ctx)
 
     async def scenario():
         try:
-            return await call(ctx, "browser", action="text", url="https://www.meetboston.com/")
+            return await call(ctx, "browser", action="text", url=JS_PAGE)
         finally:
             await ctx.close()
 
     result = asyncio.run(scenario())
     print(result["title"], result["text"][:300])
-    if result["title"] == "Access Denied":  # the site's CDN turns away headless Chromium
-        pytest.skip("www.meetboston.com refuses headless browsers (Access Denied)")
-    assert "Upcoming Events" in result["text"]
+    assert JS_MARKER in result["text"]
 
 
 # ------------------------------------------------------------------ APIs
