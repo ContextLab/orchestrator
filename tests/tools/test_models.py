@@ -1,0 +1,126 @@
+"""Model tools, run for real: ask_model (live, Anthropic) and the embedding index (a real
+sentence-transformers model, marked network)."""
+
+import asyncio
+import re
+
+import pytest
+
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError, models
+
+NEW_TOOLS = ["ask_model", "embed_index", "embed_search"]
+SERVICE_DOWN = re.compile(r"rate limit|HTTP 5\d\d|\b429\b", re.IGNORECASE)
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return ToolContext(tmp_path)
+
+
+def call(ctx, tool, **args):
+    try:
+        return asyncio.run(BUILTIN_TOOLS[tool].fn(ctx, **args))
+    except ToolError as exc:
+        if SERVICE_DOWN.search(str(exc)):
+            pytest.skip(f"{tool}: the service is unavailable right now: {exc}")
+        raise
+
+
+def test_registered_and_none_is_code():
+    for name in NEW_TOOLS:
+        assert name in BUILTIN_TOOLS, name
+    assert not CODE_TOOLS & set(NEW_TOOLS)
+    assert models.CODE == set()
+
+
+# ------------------------------------------------------------------ pure pieces
+def test_chunks_pack_paragraphs_and_split_long_ones():
+    text = "para one.\n\npara two.\n\n" + "w " * 1500
+    chunks = models._chunks(text)
+    assert chunks[0].startswith("para one.\n\npara two.")
+    assert all(0 < len(c) <= models.CHUNK_CHARS for c in chunks)
+    assert len(chunks) >= 3
+    assert " ".join(" ".join(chunks).split()) == " ".join(text.split())  # nothing lost
+
+
+def test_chunks_of_blank_text_is_empty():
+    assert models._chunks("  \n\n ") == []
+
+
+# ------------------------------------------------------------------ argument checks (no network)
+@pytest.mark.parametrize("tool, args, message", [
+    ("ask_model", {"prompt": "hi"}, "model"),  # no default model outside an agent step
+    ("ask_model", {"prompt": "hi", "model": "noprovider"}, "provider:model"),
+    ("ask_model", {"prompt": "hi", "model": "nosuch:m"}, "unknown provider"),
+    ("embed_index", {"paths": ["a.txt"], "index": "../x"}, "index"),
+    ("embed_index", {"paths": [], "index": "i"}, "paths"),
+    ("embed_index", {"paths": ["missing.txt"]}, "missing.txt"),
+    ("embed_index", {"paths": ["../x.txt"]}, "outside the workspace"),
+    ("embed_index", {"paths": ["a.txt"], "model": "../m"}, "org/name"),
+    ("embed_search", {"query": "q", "index": "../x"}, "index"),
+    ("embed_search", {"query": "q", "index": "nothere"}, "embed_index"),
+    ("embed_search", {"query": "q", "k": 0}, "k"),
+])
+def test_bad_arguments_are_refused_with_the_fix(ctx, tool, args, message):
+    ctx.path("a.txt").write_text("hello")
+    with pytest.raises(ToolError, match=message):
+        asyncio.run(BUILTIN_TOOLS[tool].fn(ctx, **args))
+
+
+# ------------------------------------------------------------------ ask_model
+@pytest.mark.live
+def test_ask_model_anthropic_answers_two_plus_two(tmp_path, anthropic_model):
+    out = call(ToolContext(tmp_path), "ask_model", prompt="What is 2+2? Answer with just the number.",
+               model=anthropic_model)
+    assert "4" in out["text"]
+    assert out["model"] == anthropic_model
+
+
+@pytest.mark.live
+def test_ask_model_defaults_to_the_steps_own_model_and_takes_a_system_prompt(tmp_path, anthropic_model):
+    out = call(ToolContext(tmp_path, model=anthropic_model), "ask_model",
+               prompt="What is 2+2?", system="Answer only with the number, spelled as a word in French.")
+    assert out["model"] == anthropic_model
+    assert "quatre" in out["text"].lower()
+
+
+# ------------------------------------------------------------------ embeddings
+@pytest.fixture
+def docs(ctx):
+    ctx.path("notes").mkdir()
+    ctx.path("notes/cats.txt").write_text(
+        "Cats are small carnivorous mammals. A cat purrs when content, chases mice, and sleeps "
+        "most of the day. Kittens are young cats.")
+    ctx.path("notes/rockets.txt").write_text(
+        "A rocket engine burns propellant to produce thrust. Orbital launch vehicles use multiple "
+        "stages to reach space.")
+    ctx.path("notes/bread.txt").write_text(
+        "Sourdough bread is made from flour, water and salt, risen with a wild yeast starter.")
+    return ["notes/cats.txt", "notes/rockets.txt", "notes/bread.txt"]
+
+
+@pytest.mark.network
+def test_embed_index_then_search_ranks_the_cat_file_first(ctx, docs):
+    built = call(ctx, "embed_index", paths=docs)
+    assert built["index"] == "default" and built["chunks"] == 3
+    assert ctx.path(".scratch/run/embeddings/default").is_dir()
+    hits = call(ctx, "embed_search", query="my kitten purrs and chases mice", k=3)["hits"]
+    assert [h["path"] for h in hits][0] == "notes/cats.txt"
+    assert len(hits) == 3
+    assert hits[0]["score"] > hits[1]["score"] >= hits[2]["score"]
+    assert "purrs" in hits[0]["chunk"]
+
+
+@pytest.mark.network
+def test_embed_index_takes_a_folder_and_named_indexes_are_separate(ctx, docs):
+    built = call(ctx, "embed_index", paths=["notes"], index="folder")
+    assert built["chunks"] == 3
+    call(ctx, "embed_index", paths=["notes/bread.txt"], index="bread")
+    hits = call(ctx, "embed_search", query="how to bake with a starter", index="bread", k=5)["hits"]
+    assert [h["path"] for h in hits] == ["notes/bread.txt"]  # k is an upper bound: one chunk indexed
+
+
+@pytest.mark.network
+def test_embed_index_refuses_a_model_without_safetensors(ctx, docs):
+    with pytest.raises(ToolError, match="safetensors"):
+        call(ctx, "embed_index", paths=docs, model="sshleifer/tiny-gpt2")

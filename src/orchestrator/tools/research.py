@@ -434,7 +434,7 @@ async def check_citation(title: str, authors: list[str] | None = None, year: int
 
 # ------------------------------------------------------------------ Hugging Face datasets
 SOURCES = ("huggingface",)
-_DATASET_ID = re.compile(r"[A-Za-z0-9_][\w.\-]*/[A-Za-z0-9_][\w.\-]*")  # org/name, no leading dots
+HUB_ID = re.compile(r"[A-Za-z0-9_][\w.\-]*/[A-Za-z0-9_][\w.\-]*")  # org/name, no leading dots
 DATASET_TIME_FACTOR = 20  # a download may take this many times the fetch timeout (10 min by default)
 
 
@@ -462,23 +462,29 @@ def _check_source(source: str) -> None:
         raise ToolError(f"unknown source '{source}': only {', '.join(SOURCES)} is supported")
 
 
-def _hub_error(exc: Exception, what: str) -> ToolError:
-    """The ToolError for an exception from huggingface_hub or datasets."""
+def _hub_error(exc: Exception, what: str, noun: str = "dataset") -> ToolError:
+    """The ToolError for an exception from huggingface_hub or datasets; ``noun`` names what was
+    asked for (dataset, model, repo)."""
     kinds = {c.__name__ for c in type(exc).__mro__}
     if "GatedRepoError" in kinds:
-        return ToolError(f"{what} failed: the dataset is gated: accept its terms on huggingface.co and "
+        return ToolError(f"{what} failed: the {noun} is gated: accept its terms on huggingface.co and "
                          "put a token with access in the environment as HF_TOKEN")
-    if kinds & {"RepositoryNotFoundError", "DatasetNotFoundError"}:
-        return ToolError(f"{what} failed: no such dataset (or it is private): find ids with "
-                         "dataset_search; a private dataset needs HF_TOKEN in the environment")
+    if kinds & {"RepositoryNotFoundError", "DatasetNotFoundError", "BucketNotFoundError"}:
+        finder = " (dataset_search finds ids)" if noun == "dataset" else ""
+        return ToolError(f"{what} failed: no such {noun} (or it is private): check the id{finder}; "
+                         f"a private {noun} needs HF_TOKEN in the environment")
     status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return ToolError(f"{what} failed: Hugging Face refused access (HTTP {status}): put a token that "
+                         f"can read the {noun} in the environment as HF_TOKEN")
     if status == 429:
         return ToolError(f"{what} failed: Hugging Face rate limit (HTTP 429): wait a minute and try again")
     if status and status >= 500:
         return ToolError(f"{what} failed: HTTP {status} from Hugging Face: the service is down, "
                          "try again later")
-    return ToolError(f"{what} failed: {type(exc).__name__}: {exc}: check the dataset id (dataset_search) "
-                     "and the split and config names")
+    hint = " (and, for datasets, the split and config names)" if noun == "dataset" else ""
+    return ToolError(f"{what} failed: {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}: "
+                     f"check the {noun} id{hint}")
 
 
 def _tree_bytes(folder: Any) -> int:
@@ -553,7 +559,7 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
     can overrun it. Dataset loading scripts are never run (``datasets`` 4 or later does not support
     them). ``HF_TOKEN`` from the environment, if set, is used for private or gated datasets."""
     _check_source(source)
-    if not _DATASET_ID.fullmatch(id):
+    if not HUB_ID.fullmatch(id):
         raise ToolError(f"'{id}' is not a dataset id: use the Hub's id such as scikit-learn/iris "
                         "(dataset_search finds ids)")
     if max_mb <= 0:
