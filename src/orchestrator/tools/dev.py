@@ -217,7 +217,8 @@ def _checked_args(context: ToolContext, args: list[str]) -> None:
 
     def value_ok(option: str, value: str) -> bool:
         if option in ("-k", "-m"):
-            return True  # an expression, never a path
+            # an expression, never a path; "@file" would make pytest read more arguments from a file
+            return not value.startswith(("@", "-"))
         if option in ("--maxfail", "--durations"):
             return bool(_INTEGER.match(value))
         if option == "-r":
@@ -232,6 +233,8 @@ def _checked_args(context: ToolContext, args: list[str]) -> None:
         i += 1
         if arg in _FLAGS or _CLUSTER.match(arg):
             continue
+        if arg.startswith("@"):  # pytest reads more arguments from the named file, past this check
+            raise refuse(arg)
         if not arg.startswith("-"):
             context.path(arg.split("::")[0])  # raises "outside the workspace"
             continue
@@ -246,6 +249,16 @@ def _checked_args(context: ToolContext, args: list[str]) -> None:
             continue
         else:
             raise refuse(arg)
+
+
+def _workspace_pytest_config(root: Path) -> Path | None:
+    """The pytest configuration file in the workspace folder itself (not above it), if it has one."""
+    for name, marker in (("pytest.ini", ""), (".pytest.ini", ""), ("pyproject.toml", "[tool.pytest"),
+                         ("tox.ini", "[pytest]"), ("setup.cfg", "[tool:pytest]")):
+        path = root / name
+        if path.is_file() and marker in path.read_text(errors="replace"):
+            return path
+    return None
 
 
 def _junit_results(xml_path: Path) -> RunTestsResult:
@@ -285,11 +298,21 @@ async def run_tests(path: str = ".", args: list[str] | None = None, *,
     if not target.exists():
         raise ToolError(f"no such file or folder: {path}: check the path with list_files")
     _checked_args(context, args)
+    root = context.workspace.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         xml_path = Path(tmp) / "junit.xml"
+        config = _workspace_pytest_config(root)
+        if config is None:  # none in the workspace: an empty one, so none above it is found
+            config = Path(tmp) / "pytest.ini"
+            config.write_text("[pytest]\n")
+        # pinned by the tool (not subject to the allowlist): the rootdir and config file are the
+        # workspace's, never ones found above it; the config's addopts could smuggle in refused
+        # options, so it is emptied; the cache stays in the workspace
+        pinned = [f"--rootdir={root}", "-c", str(config), "-o", "addopts=",
+                  "-o", f"cache_dir={root / '.pytest_cache'}"]
         result = await run_process(
-            [sys.executable, "-m", "pytest", f"--junitxml={xml_path}", *args,
-             str(target)], context.workspace, context.shell_timeout)
+            [sys.executable, "-m", "pytest", f"--junitxml={xml_path}", *pinned, *args,
+             str(target)], context.workspace, context.shell_timeout, env={"PYTEST_ADDOPTS": ""})
         if result["timed_out"]:
             raise ToolError(f"pytest timed out after {context.shell_timeout:.0f}s: run fewer tests with "
                             "path or args such as ['-k', 'name']")

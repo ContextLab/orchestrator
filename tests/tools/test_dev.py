@@ -297,3 +297,71 @@ def test_lint_without_ruff_names_install_commands(ctx, monkeypatch):
     with pytest.raises(ToolError, match="brew install.*apt-get install.*conda install"):
         call(ctx, "lint")
 
+
+
+# --------------------------------------------------------------------------- run_tests: pinned config
+def outside_dir(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("precious")
+    return outside
+
+
+def test_pytest_really_expands_at_files(tmp_path):
+    """Evidence for the refusal: the installed pytest reads options from an @file."""
+    import subprocess
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "test_a.py").write_text("def test_a(tmp_path):\n    pass\n")
+    (work / "args.txt").write_text(f"--basetemp={tmp_path / 'bt'}\n")
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "@args.txt"], cwd=work, capture_output=True,
+                   check=True)
+    assert (tmp_path / "bt").is_dir(), "pytest did not expand @args.txt"
+
+
+def test_run_tests_refuses_at_files_and_dashed_expressions(ctx, tmp_path):
+    write_tests(ctx)
+    outside = outside_dir(tmp_path)
+    (ctx.workspace / "args.txt").write_text(f"--basetemp={outside}\n")
+    for args in (["@args.txt"], ["@x"], ["-k", "@x"], ["-k@x"], ["-m", "@args.txt"], ["-k", "-pfoo"],
+                 ["-k", "-o"], ["-m", "-c"]):
+        with pytest.raises(ToolError, match="not allowed in args"):
+            call(ctx, "run_tests", args=args)
+    assert (outside / "keep.txt").read_text() == "precious"
+
+
+def test_a_config_above_the_workspace_has_no_effect(ctx, tmp_path):
+    outside = outside_dir(tmp_path)
+    # the workspace's parent folder
+    (tmp_path / "pytest.ini").write_text(f"[pytest]\naddopts = --basetemp={outside}\n")
+    (ctx.workspace / "test_one.py").write_text("def test_one(tmp_path):\n    pass\n")
+    out = call(ctx, "run_tests")
+    assert (out["passed"], out["failed"], out["errors"]) == (1, 0, 0)
+    assert (outside / "keep.txt").read_text() == "precious", "the parent's addopts was applied"
+    assert not (tmp_path / ".pytest_cache").exists(), "the cache escaped the workspace"
+    assert (ctx.workspace / ".pytest_cache").is_dir()
+
+
+@pytest.mark.parametrize("name, text", [
+    ("pytest.ini", "[pytest]\naddopts = --basetemp={outside}\npython_files = chk_*.py\n"),
+    ("tox.ini", "[pytest]\naddopts = --basetemp={outside}\npython_files = chk_*.py\n"),
+    ("setup.cfg", "[tool:pytest]\naddopts = --basetemp={outside}\npython_files = chk_*.py\n"),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = '--basetemp={outside}'\n"
+                       "python_files = 'chk_*.py'\n"),
+])
+def test_workspace_config_is_used_but_its_addopts_are_not(ctx, tmp_path, name, text):
+    outside = outside_dir(tmp_path)
+    (ctx.workspace / name).write_text(text.format(outside=outside))
+    (ctx.workspace / "chk_a.py").write_text("def test_a(tmp_path):\n    pass\n")  # found via python_files
+    out = call(ctx, "run_tests")
+    assert (out["passed"], out["failed"], out["errors"]) == (1, 0, 0), "the workspace config is not used"
+    assert (outside / "keep.txt").read_text() == "precious", "addopts from the workspace config ran"
+
+
+def test_last_failed_works_across_two_calls(ctx):
+    (ctx.workspace / "test_pair.py").write_text(
+        "def test_good():\n    pass\n\ndef test_bad():\n    assert False\n")
+    first = call(ctx, "run_tests")
+    assert (first["passed"], first["failed"]) == (1, 1)
+    second = call(ctx, "run_tests", args=["--lf"])
+    assert (second["passed"], second["failed"]) == (0, 1), second
