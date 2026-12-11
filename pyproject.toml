@@ -69,7 +69,7 @@ video = [
 hf = [
     "huggingface_hub>=0.24",
     "transformers>=4.40",
-    "datasets>=2.19",
+    "datasets>=4",
 ]
 embeddings = [
     "sentence-transformers>=3",
@@ -112,7 +112,7 @@ all = [
     "imageio-ffmpeg>=0.5",
     "huggingface_hub>=0.24",
     "transformers>=4.40",
-    "datasets>=2.19",
+    "datasets>=4",
     "sentence-transformers>=3",
     "bleak>=0.22",
     "pyserial>=3.5",
