@@ -32,4 +32,5 @@ BUILTIN_TOOLS = assemble({m.__name__: m.TOOLS for m in _MODULES})
 
 CODE_TOOLS = frozenset().union(*(m.CODE for m in _MODULES))  # tools that run arbitrary code as the user
 
-__all__ = ["BUILTIN_TOOLS", "CODE_TOOLS", "ToolContext", "ToolError", "ToolSpec", "tool_from_function"]
+__all__ = ["BUILTIN_TOOLS", "assemble", "CODE_TOOLS", "ToolContext", "ToolError", "ToolSpec",
+           "tool_from_function"]

@@ -1,4 +1,4 @@
-"""On-demand installs of optional libraries (via snoozy) and lookup of system programs."""
+"""On-demand installs of optional libraries (via snoozy)."""
 
 from __future__ import annotations
 

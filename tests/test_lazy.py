@@ -25,8 +25,13 @@ def test_missing_extra_with_autoinstall_off_names_pip_command(monkeypatch):
     assert 'pip install "orchestrator[devices]"' in str(err.value)
 
 
-def test_set_autoinstall_is_exported():
-    assert callable(set_autoinstall)
+@pytest.mark.skipif(importlib.util.find_spec("pylsl") is not None, reason="pylsl is installed")
+def test_set_autoinstall_false_blocks_install(monkeypatch):
+    monkeypatch.delenv("ORCHESTRATOR_AUTO_INSTALL", raising=False)
+    with set_autoinstall(False), pytest.raises(ToolError) as err:
+        lazy_import("pylsl", "devices", "LSL")
+    assert 'pip install "orchestrator[devices]"' in str(err.value)
+    assert "orchestrator.set_autoinstall" in str(err.value)
 
 
 def test_system_program_missing():
