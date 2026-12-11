@@ -156,6 +156,21 @@ def test_pad_root_and_bookkeeping_paths_refused(tmp_path):
     assert call(ctx, "scratchpad", action="list")["files"] == ["notes.md"]
 
 
+def test_lock_file_case_variants_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", text="n")
+    call(ctx, "memory", action="set", key="k", value="v")
+    pad = ctx.workspace / ".scratch/run"
+    inode = (pad / ".lock").stat().st_ino
+    for path in (".LOCK", ".Lock", "MEMORY.JSON"):
+        for action in ("write", "append", "delete", "read"):
+            with pytest.raises(ToolError, match="may use"):
+                call(ctx, "scratchpad", action=action, path=path, text="t")
+    assert (pad / ".lock").stat().st_ino == inode
+    assert call(ctx, "memory", action="get", key="k")["value"] == "v"
+    assert not list(pad.glob(".*.tmp"))
+
+
 def test_path_through_a_file_is_a_tool_error(tmp_path):
     ctx = make_ctx(tmp_path)
     call(ctx, "scratchpad", action="write", text="n")

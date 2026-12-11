@@ -22,7 +22,7 @@ from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
 LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
 LOCK_RETRY = 0.01
-TEMP_NAME = re.compile(r"\..+\.tmp")  # see _replace_text
+TEMP_NAME = re.compile(r"\..+\.tmp", re.IGNORECASE)  # see _replace_text
 BOOKKEEPING = ("memory.json", "tasks.json")
 SCOPES = ("step", "run", "pipeline", "global")
 TASK_STATUSES = ("pending", "in_progress", "done")
@@ -97,7 +97,8 @@ def _without_symlinks(base: Path, relative: Path) -> Path:
 
 def _is_reserved(relative: Path) -> bool:
     """The pad's lock file and the temp files of atomic writes (top level of the pad)."""
-    return len(relative.parts) == 1 and (relative.name == ".lock" or TEMP_NAME.fullmatch(relative.name))
+    name = relative.name
+    return len(relative.parts) == 1 and (name.casefold() == ".lock" or bool(TEMP_NAME.fullmatch(name)))
 
 
 def _is_bookkeeping(relative: Path) -> bool:
@@ -120,7 +121,9 @@ def _confined(root: Path, relative: str) -> Path:
 def _inside(root: Path, relative: str) -> Path:
     """A file the agent may name: inside the pad, and neither the pad itself nor reserved."""
     candidate = _confined(root, relative)
-    if candidate == root.resolve() or _is_reserved(candidate.relative_to(root.resolve())):
+    own = [root / name for name in (".lock", *BOOKKEEPING)]  # same file on case-insensitive volumes
+    if (candidate == root.resolve() or _is_reserved(candidate.relative_to(root.resolve()))
+            or any(f.exists() and candidate.exists() and os.path.samefile(candidate, f) for f in own)):
         raise ToolError(f"path '{relative}' is not a file the scratchpad tool may use")
     return candidate
 
