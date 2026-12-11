@@ -42,6 +42,8 @@ MAX_OUTPUT_BYTES = 500_000_000  # ffmpeg stops writing a clip or a sound file at
 MAX_VIDEO_SECONDS = 10.0
 VIDEO_FPS = 16  # frames per second asked of a video model (a provider may use its own)
 VIDEO_TIMEOUT = 600.0  # video generation takes minutes
+MAX_TRANSCRIBE_SECONDS = 2 * 3600  # longer audio is refused while it is decoded
+TRANSCRIBE_RATE = 16000
 MAX_TRANSCRIPT_CHARS = 8_000  # the text and the segments each carry it: both fit in 20 000
 HF_VIDEO_MODEL = "Wan-AI/Wan2.2-TI2V-5B"  # served by fal-ai and wavespeed on HF Inference
 WHISPER_FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
@@ -219,7 +221,9 @@ async def video_frames(path: str, output_dir: str, every_seconds: float | None =
     if folder.exists() and not folder.is_dir():
         raise ToolError(f"{output_dir} is not a folder: give a folder name")
     file, duration = await _video_file(context, path)
-    if file.parent == folder and re.fullmatch(r"frame_\d{4}\.png", file.name):
+    # samefile and IGNORECASE: the default macOS filesystem ignores case
+    if folder.is_dir() and file.parent.samefile(folder) and re.fullmatch(
+            r"frame_\d{4}\.png", file.name, re.IGNORECASE):
         raise ToolError(f"{path} would be overwritten by the frames: move it, or choose another "
                         "output_dir")
     chosen = _frame_times(duration, every_seconds, times, max_frames)
@@ -352,22 +356,40 @@ def _whisper_files(hub: Any, repo: str) -> str:
                         "check the model name and the network") from None
 
 
-def _decode_audio(file: Path) -> Any:
+def _decode_audio(file: Path, deadline: float) -> Any:
     """The sound of ``file`` as 16 kHz mono float32 samples, decoded here (not by faster-whisper) so
     that only the file protocol and ordinary media containers (:data:`FORMATS`) can be opened: a
-    playlist or concat list that names other files is refused."""
+    playlist or concat list that names other files is refused. The samples are counted as they are
+    decoded (a container's own length can lie), so audio over ``MAX_TRANSCRIBE_SECONDS`` or past the
+    ``deadline`` stops the decoding."""
     av = lazy_import("av", "audio", "transcribing speech")
     import numpy as np
 
     options = {"protocol_whitelist": "file,pipe", "format_whitelist": FORMATS}
-    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
-    chunks = []
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=TRANSCRIBE_RATE)
+    limit = int(MAX_TRANSCRIBE_SECONDS * TRANSCRIBE_RATE)
+    chunks: list[Any] = []
+    total = 0
+
+    def keep(frames: list[Any]) -> None:
+        nonlocal total
+        for f in frames:
+            chunk = f.to_ndarray().reshape(-1)
+            total += len(chunk)
+            if total > limit:
+                raise ToolError(f"{file.name} is over {MAX_TRANSCRIBE_SECONDS / 3600:g} hours of sound: "
+                                "cut it into shorter parts with video_edit and transcribe each")
+            chunks.append(chunk)
+
     with av.open(f"file:{file}", mode="r", options=options) as container:
         if not container.streams.audio:
             raise ToolError(f"{file.name} has no audio track: use a file with sound")
         for frame in container.decode(audio=0):
-            chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(frame)]
-        chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(None)]
+            if time.monotonic() > deadline:
+                raise ToolError("transcription timed out while reading the audio: use a shorter clip "
+                                "or raise the step's shell timeout")
+            keep(resampler.resample(frame))
+        keep(resampler.resample(None))
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32) / 32768.0
@@ -376,7 +398,7 @@ def _decode_audio(file: Path) -> Any:
 def _transcribe(file: Path, repo: str, language: str | None, deadline: float) -> tuple[list[Segment], bool]:
     hub = lazy_import("huggingface_hub", "audio", "transcribing speech")
     whisper = lazy_import("faster_whisper", "audio", "transcribing speech")
-    samples = _decode_audio(file)
+    samples = _decode_audio(file, deadline)
     folder = _whisper_files(hub, repo)
     model = whisper.WhisperModel(folder, device="auto", compute_type="int8")
     segments: list[Segment] = []

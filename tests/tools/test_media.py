@@ -179,6 +179,15 @@ def test_video_frames_output_dir_with_percent_is_refused(ctx):
     assert not (ctx.workspace / "f%03d").exists()
 
 
+def test_video_frames_does_not_overwrite_an_input_named_in_another_case(ctx):
+    sample_video(ctx.workspace / "src.mp4", seconds=2)
+    (ctx.workspace / "f").mkdir()
+    shutil.copy(ctx.workspace / "src.mp4", ctx.workspace / "f" / "Frame_0001.png")
+    before = (ctx.workspace / "f" / "Frame_0001.png").read_bytes()
+    assert "overwritten" in err("video_frames", ctx, path="f/Frame_0001.png", output_dir="f", times=[0.5])
+    assert (ctx.workspace / "f" / "Frame_0001.png").read_bytes() == before
+
+
 def test_video_frames_does_not_overwrite_its_own_input(ctx):
     sample_video(ctx.workspace / "f" / "frame_0001.png.mp4", seconds=2)
     shutil.copy(ctx.workspace / "f" / "frame_0001.png.mp4", ctx.workspace / "f" / "frame_0001.png")
@@ -400,6 +409,22 @@ def test_transcribe_refuses_a_concat_list_that_reaches_outside_the_workspace(ctx
     message = err("transcribe", ctx, path="sym.mp4", model="tiny")
     assert "swordfish" not in message
     assert "cannot transcribe" in message
+
+
+def test_transcribe_refuses_audio_over_the_length_cap_while_decoding(ctx, monkeypatch):
+    from orchestrator.tools import media
+
+    ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "30", str(ctx.workspace / "long.flac"))
+    monkeypatch.setattr(media, "MAX_TRANSCRIBE_SECONDS", 5)
+    message = err("transcribe", ctx, path="long.flac", model="tiny")
+    assert "over" in message and "video_edit" in message
+    assert media.MAX_TRANSCRIBE_SECONDS == 5
+
+
+def test_transcribe_decoding_stops_at_the_deadline(ctx):
+    ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "30", str(ctx.workspace / "long.flac"))
+    ctx.shell_timeout = 0.0
+    assert "timed out" in err("transcribe", ctx, path="long.flac", model="tiny")
 
 
 def test_transcribe_bad_arguments(ctx):
