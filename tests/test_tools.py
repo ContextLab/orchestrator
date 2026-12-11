@@ -215,7 +215,7 @@ def test_agent_tool_calls_are_logged_with_the_step_path_even_when_refused(tmp_pa
     calls = [ToolCall("1", "read_file", {"path": "a.txt"}),
              ToolCall("2", "write_file", {"path": "b.txt", "content": "x"}),
              ToolCall("3", "read_file", None, error="arguments were not valid JSON")]
-    results = [asyncio.run(_call_tool(env, specs, c, "items[2]/find")) for c in calls]
+    results = [asyncio.run(_call_tool(env, env.tool_context, specs, c, "items[2]/find")) for c in calls]
     events = [json.loads(line) for line in (tmp_path / "run" / "events.jsonl").open()]
     print(events)
     assert [r.is_error for r in results] == [False, True, True]

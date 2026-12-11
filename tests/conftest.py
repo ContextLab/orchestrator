@@ -106,3 +106,18 @@ def hf_model() -> str:
     if resp.status_code in (401, 402, 403):
         pytest.skip(f"Hugging Face router refused the request ({resp.status_code}): {resp.text[:200]}")
     return f"hf:{model}"
+
+
+@pytest.fixture(scope="session")
+def lmstudio_vision_model() -> str:
+    """A vision model (type 'vlm') loaded in LM Studio."""
+    base = os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1").removesuffix("/v1")
+    try:
+        models = httpx.get(f"{base}/api/v0/models", timeout=3).json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        pytest.skip(f"LM Studio is not reachable at {base}: {exc}")
+    loaded = [m["id"] for m in models if m.get("type") == "vlm" and m.get("state") == "loaded"]
+    if not loaded:
+        pytest.skip("no vision model (type vlm) is loaded in LM Studio; load one, for example "
+                    f"`lms load {LMSTUDIO_MODEL} -c 65536`")
+    return f"lmstudio:{loaded[0]}"

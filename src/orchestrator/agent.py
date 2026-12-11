@@ -24,7 +24,7 @@ from typing import Any
 
 from . import placeholders
 from .functions import call_function, load_function
-from .providers import ModelResponse, Session, ToolResult, TruncatedOutput, open_session
+from .providers import ModelResponse, Session, ToolResult, TruncatedOutput, accepts_images, open_session
 from .spec import AgentStep, ExprCheck, FunctionCheck, ReviewCheck
 from .tools import ToolContext, ToolError, ToolSpec
 from .types import BOOLEAN, STRING, Type, describe_for_prompt, obj
@@ -134,8 +134,12 @@ def parse_answer(text: str, output: Type) -> tuple[Any, list[str]]:
 
 
 # ------------------------------------------------------------------- tool calling
-async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any, path: str) -> ToolResult:
+async def _call_tool(env: AgentEnv, context: ToolContext, specs: dict[str, ToolSpec], call: Any,
+                     path: str) -> ToolResult:
+    """Run one tool call. The call gets its own ``attach_images`` list (parallel calls and steps
+    cannot take each other's images); what a successful call put there goes back with its result."""
     started = time.time()
+    ctx = replace(context, step_path=path, attach_images=[])
     spec = specs.get(call.name)
     if call.error:
         content, is_error = call.error, True
@@ -143,7 +147,7 @@ async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any, path:
         content, is_error = f"unknown tool '{call.name}' (available: {', '.join(specs) or 'none'})", True
     else:
         try:
-            result = await spec.fn(replace(env.tool_context, step_path=path), **call.arguments)
+            result = await spec.fn(ctx, **call.arguments)
             content, is_error = json.dumps(result, ensure_ascii=False, default=str), False
         except ToolError as exc:
             content, is_error = str(exc), True
@@ -153,7 +157,7 @@ async def _call_tool(env: AgentEnv, specs: dict[str, ToolSpec], call: Any, path:
             content, is_error = f"{type(exc).__name__}: {exc}", True
     env.log.event("tool_call", path=path, tool=call.name, arguments=call.arguments, is_error=is_error,
                   seconds=round(time.time() - started, 2), result=content[:4000])
-    return ToolResult(call, content, is_error)
+    return ToolResult(call, content, is_error, [] if is_error else ctx.attach_images)
 
 
 # --------------------------------------------------------------------- the loop
@@ -165,6 +169,9 @@ class Conversation:
         self.task = task
         self.path = path
         self.specs = {name: env.tools[name] for name in task.tools}
+        # only tools can attach images, so a step without tools never asks whether its model takes them
+        self.tool_context = replace(env.tool_context, model=task.model,
+                                    model_accepts_images=bool(self.specs) and accepts_images(task.model))
         system = SYSTEM_PROMPT + (f"\n\n{task.system.strip()}" if task.system else "")
         self.session: Session = open_session(task.model, system, list(self.specs.values()))
         self.schema = output_schema(task.output)
@@ -203,7 +210,7 @@ class Conversation:
             if not resp.tool_calls:
                 break
             self.tool_calls += len(resp.tool_calls)
-            results = await asyncio.gather(*[_call_tool(self.env, self.specs, c, self.path)
+            results = await asyncio.gather(*[_call_tool(self.env, self.tool_context, self.specs, c, self.path)
                                              for c in resp.tool_calls])
             self.session.add_tool_results(list(results))
         assert resp is not None

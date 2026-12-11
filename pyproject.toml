@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "pillow>=10"]  # pillow: the image tests draw real images
 # libraries the example agents use from run_python (data-analysis)
 examples = ["pandas>=2", "matplotlib>=3.8"]
 # tool libraries; installed on demand the first time a tool needs them (see ORCHESTRATOR_AUTO_INSTALL)

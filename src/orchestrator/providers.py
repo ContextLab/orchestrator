@@ -14,6 +14,7 @@ added in ``~/.config/orchestrator/providers.yaml`` (or the file named by ``ORCHE
       base_url: http://tensor01.dartmouth.edu:8000/v1
       api_key_env: TENSOR01_KEY     # optional
       tools_with_schema: false      # whether the server accepts tools and a JSON schema together
+      images: {my-vision-model: true}  # optional: which models accept images (see accepts_images)
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import httpx
 import yaml
 
 from .tools import ToolSpec
+from .tools.images import encoded_image
 
 
 class ProviderError(RuntimeError):
@@ -55,6 +57,7 @@ class ProviderConfig:
     default_api_key: str | None = None  # for local servers that ignore the key
     tools_with_schema: bool = True  # can one request carry both tools and an output schema?
     headers: dict[str, str] = field(default_factory=dict)  # sent with every request
+    images: dict[str, bool] = field(default_factory=dict)  # model name -> accepts images
 
 
 BUILTIN_PROVIDERS: dict[str, ProviderConfig] = {
@@ -101,7 +104,7 @@ def provider_configs() -> dict[str, ProviderConfig]:
     return configs
 
 
-_PROVIDER_KEYS = {"kind", "base_url", "api_key_env", "api_key", "tools_with_schema", "headers"}
+_PROVIDER_KEYS = {"kind", "base_url", "api_key_env", "api_key", "tools_with_schema", "headers", "images"}
 
 
 def _configured_provider(path: Path, name: str, raw: Any, builtin: ProviderConfig | None) -> ProviderConfig:
@@ -116,6 +119,9 @@ def _configured_provider(path: Path, name: str, raw: Any, builtin: ProviderConfi
     headers = raw.get("headers", {})
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise ProviderError(f"{path}: provider '{name}': headers must map names to strings")
+    images = raw.get("images", {})
+    if not isinstance(images, dict) or not all(isinstance(v, bool) for v in images.values()):
+        raise ProviderError(f"{path}: provider '{name}': images must map model names to true or false")
     if builtin is not None:
         changes: dict[str, Any] = {k: raw[k] for k in ("kind", "base_url", "api_key_env") if k in raw}
         if "api_key" in raw:
@@ -124,6 +130,8 @@ def _configured_provider(path: Path, name: str, raw: Any, builtin: ProviderConfi
             changes["tools_with_schema"] = bool(raw["tools_with_schema"])
         if headers:
             changes["headers"] = {**builtin.headers, **headers}
+        if images:
+            changes["images"] = {**builtin.images, **images}
         return dataclasses.replace(builtin, **changes)
     if "base_url" not in raw:
         raise ProviderError(f"{path}: provider '{name}' needs a base_url")
@@ -131,6 +139,7 @@ def _configured_provider(path: Path, name: str, raw: Any, builtin: ProviderConfi
         name, raw.get("kind", "openai"), base_url=raw["base_url"],
         api_key_env=raw.get("api_key_env"), default_api_key=raw.get("api_key", "none"),
         tools_with_schema=bool(raw.get("tools_with_schema", False)), headers=dict(headers),
+        images=dict(images),
     )
 
 
@@ -158,18 +167,42 @@ def _context_hint(provider: str, model: str, error: str) -> str:
     return hint + "."
 
 
+def _lmstudio_models(config: ProviderConfig) -> list[dict[str, Any]] | None:
+    """LM Studio's model list (``/api/v0/models``: id, type, state), or None if it is unreachable."""
+    try:
+        return httpx.get((config.base_url or "").removesuffix("/v1") + "/api/v0/models",
+                         timeout=3).json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+
+
 def local_model() -> str | None:
     """The LM Studio chat model to use, as ``lmstudio:<id>``, or None if LM Studio is not serving one.
     A loaded model is preferred; otherwise the first one LM Studio can load. Embedding models are
     skipped."""
-    base = provider_configs()["lmstudio"].base_url or ""
-    try:
-        models = httpx.get(base.removesuffix("/v1") + "/api/v0/models", timeout=3).json()["data"]
-    except (httpx.HTTPError, KeyError, ValueError):
+    models = _lmstudio_models(provider_configs()["lmstudio"])
+    if models is None:
         return None
     chat = [m for m in models if m.get("type") in ("llm", "vlm")]
     chat.sort(key=lambda m: m.get("state") != "loaded")
     return f"lmstudio:{chat[0]['id']}" if chat else None
+
+
+def accepts_images(model: str) -> bool:
+    """Whether ``provider:model`` takes images as input. The provider's ``images`` setting decides
+    when it names the model; otherwise Anthropic models do, LM Studio models do when LM Studio lists
+    them as type ``vlm``, and other OpenAI-compatible models are assumed not to."""
+    provider, name = split_model(model)
+    config = provider_configs().get(provider)
+    if config is None:
+        return False
+    if name in config.images:
+        return config.images[name]
+    if config.kind == "anthropic":
+        return True
+    if config.name == "lmstudio":
+        return any(m.get("id") == name and m.get("type") == "vlm" for m in _lmstudio_models(config) or [])
+    return False
 
 
 # --------------------------------------------------------------------- responses
@@ -211,6 +244,7 @@ class ToolResult:
     call: ToolCall
     content: str
     is_error: bool = False
+    images: list[Path] = field(default_factory=list)  # sent to the model after the results
 
 
 # ---------------------------------------------------------------------- sessions
@@ -232,7 +266,8 @@ class Session(ABC):
     def add_user(self, text: str) -> None: ...
 
     @abstractmethod
-    def add_tool_results(self, results: list[ToolResult]) -> None: ...
+    def add_tool_results(self, results: list[ToolResult]) -> None:
+        """Add a round of tool results, then a user message with the images they attached (if any)."""
 
     @abstractmethod
     async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
@@ -241,6 +276,29 @@ class Session(ABC):
     @abstractmethod
     def transcript(self) -> list[dict[str, Any]]:
         """The conversation so far as JSON-serializable dicts (for the run log)."""
+
+
+def _images_message(results: list[ToolResult], image_block: Any) -> dict[str, Any] | None:
+    """A user message showing every image the results attached, in order, each after a line naming
+    it; None if there are none. ``image_block(media_type, base64_data)`` is the provider's format."""
+    blocks = []
+    for path in (p for r in results for p in r.images):
+        blocks += [{"type": "text", "text": f"Image {path.name} (attached by a tool above):"},
+                   image_block(*encoded_image(path))]
+    return {"role": "user", "content": blocks} if blocks else None
+
+
+def _image_data_omitted(block: Any) -> Any:
+    """A message content block with any base64 image data replaced by its length (for the run log)."""
+    if not isinstance(block, dict):
+        return block
+    if block.get("type") == "image" and block.get("source", {}).get("type") == "base64":
+        data = block["source"]["data"]
+        return {**block, "source": {**block["source"], "data": f"<{len(data)} base64 chars>"}}
+    if block.get("type") == "image_url":
+        url = block["image_url"]["url"]
+        return {**block, "image_url": {"url": url.split(",", 1)[0] + f",<{len(url)} chars>"}}
+    return block
 
 
 def _api_key(config: ProviderConfig) -> str | None:
@@ -297,6 +355,10 @@ class AnthropicSession(Session):
             "content": [{"type": "tool_result", "tool_use_id": r.call.id, "content": r.content,
                          **({"is_error": True} if r.is_error else {})} for r in results],
         })
+        images = _images_message(results, lambda media_type, data: {
+            "type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
+        if images:
+            self.messages.append(images)
 
     async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
         import anthropic
@@ -337,7 +399,7 @@ class AnthropicSession(Session):
             if isinstance(content, list):
                 content = [b.model_dump(exclude_none=True) if hasattr(b, "model_dump") else b
                            for b in content]
-                content = [b for b in content if b.get("type") != "thinking"]
+                content = [_image_data_omitted(b) for b in content if b.get("type") != "thinking"]
             out.append({"role": m["role"], "content": content})
         return out
 
@@ -354,6 +416,10 @@ class OpenAISession(Session):
         for r in results:
             self.messages.append({"role": "tool", "tool_call_id": r.call.id,
                                   "content": ("ERROR: " if r.is_error else "") + r.content})
+        images = _images_message(results, lambda media_type, data: {
+            "type": "image_url", "image_url": {"url": f"data:{media_type};base64,{data}"}})
+        if images:
+            self.messages.append(images)
 
     async def step(self, *, allow_tools: bool, schema: dict[str, Any] | None) -> ModelResponse:
         import openai
@@ -398,7 +464,8 @@ class OpenAISession(Session):
                              structured=schema is not None and not calls)
 
     def transcript(self) -> list[dict[str, Any]]:
-        return [dict(m) for m in self.messages]
+        return [{**m, "content": [_image_data_omitted(b) for b in m["content"]]}
+                if isinstance(m.get("content"), list) else dict(m) for m in self.messages]
 
 
 def open_session(model: str, system: str, tools: list[ToolSpec]) -> Session:

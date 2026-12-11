@@ -182,3 +182,33 @@ def test_truncated_reply_is_logged_and_the_retry_asks_for_brevity(anthropic_mode
     transcript = next(e for e in found if e["event"] == "transcript")["messages"]
     notes = [m for m in transcript if m["role"] == "user" and m["content"] == TRUNCATED_PROMPT]
     assert len(notes) == 2  # one before each retry
+
+
+@pytest.mark.parametrize("provider", ["anthropic_model", "lmstudio_vision_model"])
+def test_view_image_lets_a_vision_model_read_an_image(provider, request, write_pipeline, tmp_path):
+    """The number is only in the picture, so a correct answer proves the image reached the model."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    model = request.getfixturevalue(provider)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    img = Image.new("RGB", (900, 200), "white")
+    ImageDraw.Draw(img).text((30, 50), "orchestrator 42", fill="black", font=ImageFont.load_default(80))
+    img.save(workspace / "label.png")
+    p = write_pipeline("""
+        name: look
+        steps:
+          - id: read
+            instruction: >
+              The workspace has an image, label.png. Look at it and report the text it shows,
+              exactly as written.
+            tools: [view_image]
+            output: {text: string}
+        outputs:
+          text: $read.text
+    """)
+    result = run(p, None, models={"*": model}, runs_dir=tmp_path / "runs", workspace=workspace, echo=None)
+    print(result.outputs)
+    assert "42" in result.outputs["text"]
+    calls = [e for e in events(result) if e["event"] == "tool_call"]
+    assert any(e["tool"] == "view_image" and not e["is_error"] for e in calls)

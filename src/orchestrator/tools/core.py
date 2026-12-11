@@ -30,8 +30,12 @@ class ToolContext:
     pipeline_name: str = ""
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("ORCHESTRATOR_DATA_DIR", "~/.local/share/orchestrator")).expanduser())
-    # shared by every step of the run (dataclasses.replace passes these same objects on)
+    model: str = ""  # the agent step's model ("" outside agent steps)
+    model_accepts_images: bool = False  # whether that model takes images (providers.accepts_images)
+    # images a tool shows the model; the agent loop gives each tool call its own list and sends
+    # what is in it after the call's result
     attach_images: list[Path] = field(default_factory=list)
+    # shared by every step of the run (dataclasses.replace passes the same object on)
     processes: dict[str, Any] = field(default_factory=dict)
 
     async def close(self) -> None:

@@ -285,6 +285,7 @@ input values that start with `$` or `=`.
 | `run_python` | runs Python source in the workspace (same result shape as `shell`) |
 | `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |
 | `web_fetch` | fetches a URL and returns `{url, status, title, text}` (readable text) |
+| `view_image` | shows a workspace image to the step's model (it arrives after the tool result) and returns `{path, width, height, attached}` with the original size; images over 1568 px on the long side are scaled down first. The model must accept images (see [Models](models.md#images)) |
 
 ### Scratchpad, memory and task list
 

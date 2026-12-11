@@ -75,8 +75,21 @@ hf:
 ```
 
 The settings are `kind` (`openai`, the default, or `anthropic`), `base_url`, `api_key_env`, `api_key`
-(a fixed key for local servers that ignore it), `tools_with_schema` and `headers`. Any other setting
-is reported as an error.
+(a fixed key for local servers that ignore it), `tools_with_schema`, `headers` and `images`. Any other
+setting is reported as an error.
+
+## Images
+
+The `view_image` tool shows an image to the step's model, which must accept images. Without a
+setting, Anthropic models do, LM Studio models do when LM Studio lists them as type `vlm`, and other
+OpenAI-compatible models are assumed not to; a step whose model does not gets an error from the
+tool. The `images` setting names models whose answer differs:
+
+```yaml
+gpu-server:
+  base_url: http://gpu-server.example.edu:8000/v1
+  images: {my-vision-model: true}
+```
 
 ## Keys
 
