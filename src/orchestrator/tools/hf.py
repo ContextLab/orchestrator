@@ -3,8 +3,9 @@ Hub bucket.
 
 Loading a model can run code (``trust_remote_code``, and pickle-based weights read with
 ``torch.load``). ``hf_run_model`` therefore never trusts remote code and loads only ``.safetensors``
-weights (a data format) of a revision it has pinned, so it is not a code tool. ``hf_bucket`` can write
-the workspace to the user's Hugging Face account, so it is."""
+weights (a data format) of a revision it has pinned. Even so ``hf_run_model`` is a code tool: a pipeline
+runs a model on caller-chosen inputs (media pipelines read files and fetch URLs) and options. So is
+``hf_bucket``, which can write the workspace to the user's Hugging Face account."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from .._lazy import lazy_import
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, tool_from_function
 from .research import DATASET_TIME_FACTOR, HUB_ID, _fit, _hub_error, _tree_bytes
 
-CODE = {"hf_bucket"}  # it uploads workspace files to the user's account (see the module docstring)
+CODE = {"hf_bucket", "hf_run_model"}  # see the module docstring
 
 DOWNLOAD_MB = 500  # hf_download refuses a download over this many megabytes
 MODEL_MB = 2000  # hf_run_model and embed_index refuse a model whose weights are over this
@@ -29,8 +30,10 @@ BUCKET_MB = 500  # hf_bucket download and upload refuse a file over this
 CHUNK_BYTES = 64 * 1024
 KINDS = ("model", "dataset", "space")
 _TASK = re.compile(r"[a-z0-9][a-z0-9\-]*")
-_FORBIDDEN_OPTIONS = {"trust_remote_code", "model_kwargs", "revision", "token", "use_auth_token", "model",
-                      "device", "use_safetensors"}  # how the model is loaded is not the caller's choice
+ALLOWED_OPTIONS = frozenset({  # pipeline call options: sampling and output shape, never how or what to load
+    "top_k", "top_p", "temperature", "do_sample", "num_beams", "max_new_tokens", "min_new_tokens",
+    "max_length", "num_return_sequences", "truncation", "padding", "batch_size", "return_all_scores",
+    "function_to_apply", "return_full_text"})
 
 
 _BARE_ID = re.compile(r"[A-Za-z0-9_][\w.\-]*")  # the Hub's older ids without an organization
@@ -172,10 +175,12 @@ def _parse_options(text: str | None) -> dict[str, Any]:
     if not isinstance(options, dict):
         raise ToolError('options must be a JSON object such as {"top_k": 3}: got '
                         f"{type(options).__name__}")
-    bad = sorted(_FORBIDDEN_OPTIONS & options.keys())
-    if bad:
-        raise ToolError(f"options may not set {', '.join(bad)}: how the model is loaded is fixed "
-                        "(safetensors weights, no remote code)")
+    for key, value in options.items():
+        if key not in ALLOWED_OPTIONS:
+            raise ToolError(f"option '{key}' is not allowed (it could load or run other code): use "
+                            f"only {', '.join(sorted(ALLOWED_OPTIONS))}")
+        if value is not None and not isinstance(value, str | int | float | bool):
+            raise ToolError(f"option '{key}' must be a string, number or boolean: no lists or objects")
     return options
 
 
@@ -220,7 +225,7 @@ async def hf_run_model(task: str, model: str, inputs: str, options: str | None =
 
     def run() -> Any:
         sha = pinned_safetensors_model(hub, model, f"running {model}")
-        import torch
+        torch = lazy_import("torch", "hf", "running Hugging Face models")
 
         device = "mps" if torch.backends.mps.is_available() else "cpu"
         try:

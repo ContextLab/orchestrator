@@ -30,12 +30,13 @@ def call(ctx, tool, **args):
         raise
 
 
-def test_registered_and_only_hf_bucket_is_code():
+def test_registered_and_hf_bucket_and_hf_run_model_are_code():
     for name in NEW_TOOLS:
         assert name in BUILTIN_TOOLS, name
-    # hf_bucket can write the workspace to the user's account; the others only read public data
-    assert CODE_TOOLS & set(NEW_TOOLS) == {"hf_bucket"}
-    assert hf.CODE == {"hf_bucket"}
+    # hf_bucket can write the workspace to the user's account; hf_run_model runs a model's pipeline
+    # on caller-chosen inputs; hf_download only reads public data
+    assert CODE_TOOLS & set(NEW_TOOLS) == {"hf_bucket", "hf_run_model"}
+    assert hf.CODE == {"hf_bucket", "hf_run_model"}
 
 
 # ------------------------------------------------------------------ argument checks (no network)
@@ -54,6 +55,12 @@ def test_registered_and_only_hf_bucket_is_code():
                       "options": "[1]"}, "options"),
     ("hf_run_model", {"task": "sentiment-analysis", "model": SENTIMENT, "inputs": "hi",
                       "options": '{"trust_remote_code": true}'}, "trust_remote_code"),
+    ("hf_run_model", {"task": "text-generation", "model": SENTIMENT, "inputs": "hi",
+                      "options": '{"custom_generate": "evil/repo"}'}, "custom_generate"),
+    ("hf_run_model", {"task": "text-generation", "model": SENTIMENT, "inputs": "hi",
+                      "options": '{"generation_config": {"x": 1}}'}, "generation_config"),
+    ("hf_run_model", {"task": "text-generation", "model": SENTIMENT, "inputs": "hi",
+                      "options": '{"top_k": {"nested": 1}}'}, "top_k"),
     ("hf_bucket", {"action": "delete", "bucket": "a/b"}, "action"),
     ("hf_bucket", {"action": "list", "bucket": "nobucket"}, "bucket"),
     ("hf_bucket", {"action": "list", "bucket": "a/b", "path": "../other"}, "path"),

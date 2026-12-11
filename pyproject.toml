@@ -69,10 +69,12 @@ video = [
 hf = [
     "huggingface_hub>=0.24",
     "transformers>=4.40",
+    "torch>=2.6",  # the pipelines' backend; 2.6 made torch.load refuse pickled objects by default
     "datasets>=4",
 ]
 embeddings = [
     "sentence-transformers>=3",
+    "torch>=2.6",
 ]
 devices = [
     "bleak>=0.22",
@@ -113,6 +115,7 @@ all = [
     "huggingface_hub>=0.24",
     "transformers>=4.40",
     "datasets>=4",
+    "torch>=2.6",
     "sentence-transformers>=3",
     "bleak>=0.22",
     "pyserial>=3.5",

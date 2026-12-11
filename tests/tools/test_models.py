@@ -85,6 +85,9 @@ def test_ask_model_defaults_to_the_steps_own_model_and_takes_a_system_prompt(tmp
 
 
 # ------------------------------------------------------------------ embeddings
+NO_MODULES_JSON = "hf-internal-testing/tiny-random-bert"  # safetensors, but no modules.json
+
+
 @pytest.fixture
 def docs(ctx):
     ctx.path("notes").mkdir()
@@ -124,3 +127,40 @@ def test_embed_index_takes_a_folder_and_named_indexes_are_separate(ctx, docs):
 def test_embed_index_refuses_a_model_without_safetensors(ctx, docs):
     with pytest.raises(ToolError, match="safetensors"):
         call(ctx, "embed_index", paths=docs, model="sshleifer/tiny-gpt2")
+
+
+@pytest.mark.network
+def test_embed_index_takes_a_model_without_modules_json(ctx, docs):
+    built = call(ctx, "embed_index", paths=docs, index="plain", model=NO_MODULES_JSON)
+    assert built["chunks"] == 3
+    hits = call(ctx, "embed_search", query="cats", index="plain", k=2)["hits"]
+    assert len(hits) == 2
+
+
+@pytest.mark.network
+def test_embed_index_unknown_model_is_a_tool_error(ctx, docs):
+    with pytest.raises(ToolError, match="no such model"):
+        call(ctx, "embed_index", paths=docs, model="orchestrator-tests/does-not-exist-9f3a")
+
+
+def test_embed_search_with_a_damaged_index_is_a_tool_error(ctx):
+    d = ctx.path(".scratch/run/embeddings/broken")
+    d.mkdir(parents=True)
+    (d / "chunks.json").write_text("{not json")
+    with pytest.raises(ToolError, match="damaged.*embed_index"):
+        asyncio.run(BUILTIN_TOOLS["embed_search"].fn(ctx, query="q", index="broken"))
+    (d / "chunks.json").write_text('{"model": "x/y"}')  # no "chunks"
+    with pytest.raises(ToolError, match="damaged.*embed_index"):
+        asyncio.run(BUILTIN_TOOLS["embed_search"].fn(ctx, query="q", index="broken"))
+
+
+def test_embed_index_does_not_follow_a_symlink_out_of_the_workspace(ctx, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("the outside secret")
+    ctx.path("notes").mkdir()
+    ctx.path("notes/ok.txt").write_text("fine")
+    (ctx.workspace / "notes" / "link.txt").symlink_to(outside)
+    files = models._files(ctx, ["notes"])
+    assert [name for name, _ in files] == ["notes/ok.txt"]
+    with pytest.raises(ToolError, match="outside the workspace"):
+        models._files(ctx, ["notes/link.txt"])

@@ -16,8 +16,9 @@ from typing import Any, TypedDict
 
 from .._lazy import lazy_import
 from .core import ToolContext, ToolError, _truncate, tool_from_function
+from .files import _walk_files
 from .hf import hub_id, pinned_safetensors_model
-from .research import DATASET_TIME_FACTOR, _fit
+from .research import DATASET_TIME_FACTOR, _fit, _hub_error
 
 CODE: set[str] = set()  # no code runs: see the module docstring
 
@@ -100,15 +101,13 @@ def _files(context: ToolContext, paths: list[str]) -> list[tuple[str, str]]:
     (hidden, binary and over-5 MB files in it are skipped)."""
     if not paths:
         raise ToolError("paths is empty: list the files or folders to index")
-    root = context.workspace.resolve()
     found: list[tuple[str, str]] = []
     for given in paths:
         path = context.path(given)
         if not path.exists():
             raise ToolError(f"{given} does not exist: list files first (list_dir) and pass existing paths")
         explicit = path.is_file()
-        for file in [path] if explicit else sorted(f for f in path.rglob("*") if f.is_file()):
-            rel = file.relative_to(root)
+        for file, rel in _walk_files(context, path):  # skips links that leave the workspace
             if not explicit and any(part.startswith(".") for part in file.relative_to(path).parts):
                 continue
             if file.stat().st_size > MAX_FILE_BYTES:
@@ -117,7 +116,7 @@ def _files(context: ToolContext, paths: list[str]) -> list[tuple[str, str]]:
                                     "smaller files first")
                 continue
             try:
-                found.append((str(rel), file.read_text(encoding="utf-8")))
+                found.append((rel, file.read_text(encoding="utf-8")))
             except UnicodeDecodeError:
                 if explicit:
                     raise ToolError(f"{given} is not UTF-8 text: convert it to text first "
@@ -133,24 +132,24 @@ def _load_encoder(model: str, what: str) -> Any:
     sha = pinned_safetensors_model(hub, model, what)
     try:
         modules = json.loads(Path(hub.hf_hub_download(model, "modules.json", revision=sha)).read_text())
-    except Exception as exc:
-        if type(exc).__name__ != "EntryNotFoundError":
-            raise ToolError(f"{what} failed: could not read modules.json of {model}: {exc}") from exc
+    except Exception as exc:  # the Hub library raises its own and httpx's exception types
+        if "EntryNotFoundError" not in {c.__name__ for c in type(exc).__mro__}:
+            raise _hub_error(exc, what, "model") from exc
         modules = []  # a plain transformer model: sentence-transformers builds the default modules
     foreign = [m.get("type") for m in modules
                if not str(m.get("type", "")).startswith("sentence_transformers.")]
     if foreign:
         raise ToolError(f"{what} failed: {model} uses module classes outside sentence_transformers "
                         f"({foreign}), which would run code: pick another model")
-    import torch
+    torch = lazy_import("torch", "embeddings", what)
 
     try:
         return st.SentenceTransformer(model, revision=sha, trust_remote_code=False,
                                       device="mps" if torch.backends.mps.is_available() else "cpu",
                                       model_kwargs={"use_safetensors": True})
-    except (OSError, ValueError) as exc:
-        raise ToolError(f"{what} failed: {type(exc).__name__}: {exc}: check the model is a "
-                        "sentence-transformers model") from exc
+    except Exception as exc:  # transformers, sentence-transformers and torch raise their own types
+        raise ToolError(f"{what} failed: {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"
+                        ": check the model is a sentence-transformers model") from exc
 
 
 class EmbedIndexResult(TypedDict):
@@ -188,9 +187,14 @@ async def embed_index(paths: list[str], index: str = "default",
     try:
         async with asyncio.timeout(limit):
             vectors = await asyncio.to_thread(build)
+    except ToolError:
+        raise
     except TimeoutError:
         raise ToolError(f"indexing took longer than {limit:g} s: index fewer files or raise the "
                         "step's fetch timeout") from None
+    except Exception as exc:  # torch, MPS and the Hub library raise their own types
+        raise ToolError(f"indexing with {model} failed: {type(exc).__name__}: {exc}: try a smaller "
+                        "model or fewer files") from exc
     staging = directory.with_name(f".{index}-{uuid.uuid4().hex}")
     staging.mkdir(parents=True)
     try:
@@ -225,12 +229,16 @@ async def embed_search(query: str, index: str = "default", k: int = 5, *,
     if not (directory / "chunks.json").is_file():
         raise ToolError(f"no index '{index}': build it first with embed_index")
     np = lazy_import("numpy", "embeddings", "searching an embedding index")
-    stored = json.loads((directory / "chunks.json").read_text())
-    chunks = stored["chunks"]
-    vectors = np.load(directory / "vectors.npy", allow_pickle=False)
-    if len(vectors) != len(chunks):
-        raise ToolError(f"index '{index}' is damaged ({len(vectors)} vectors for {len(chunks)} chunks): "
-                        "rebuild it with embed_index")
+    try:
+        stored = json.loads((directory / "chunks.json").read_text())
+        chunks = stored["chunks"]
+        stored["model"], chunks[0]["path"], chunks[0]["chunk"]  # noqa: B018 (the shape is checked)
+        vectors = np.load(directory / "vectors.npy", allow_pickle=False)
+        damaged = "" if len(vectors) == len(chunks) else f"{len(vectors)} vectors for {len(chunks)} chunks"
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        damaged = f"{type(exc).__name__}: {exc}"
+    if damaged:
+        raise ToolError(f"index '{index}' is damaged ({damaged}): rebuild it with embed_index")
     limit = context.fetch_timeout * DATASET_TIME_FACTOR
 
     def search() -> Any:
@@ -243,8 +251,13 @@ async def embed_search(query: str, index: str = "default", k: int = 5, *,
     try:
         async with asyncio.timeout(limit):
             scores = await asyncio.to_thread(search)
+    except ToolError:
+        raise
     except TimeoutError:
         raise ToolError(f"searching took longer than {limit:g} s: raise the step's fetch timeout") from None
+    except Exception as exc:  # torch, MPS and the Hub library raise their own types
+        raise ToolError(f"searching with {stored['model']} failed: {type(exc).__name__}: {exc}: "
+                        "try again or rebuild the index with embed_index") from exc
     best = np.argsort(-scores)[:k]
     hits: list[EmbedHit] = [{"path": chunks[i]["path"], "chunk": chunks[i]["chunk"],
                              "score": round(float(scores[i]), 4)} for i in best]
