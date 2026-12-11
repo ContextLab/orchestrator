@@ -286,6 +286,27 @@ input values that start with `$` or `=`.
 | `web_search` | DuckDuckGo search: `{results: [{title, url, snippet}]}` |
 | `web_fetch` | fetches a URL and returns `{url, status, title, text}` (readable text) |
 
+### Scratchpad, memory and task list
+
+`scratchpad` reads, appends to, writes, lists and deletes files in a folder that outlives one step
+(`path` defaults to `notes.md`). `memory` gets, sets, deletes and lists string values by key, stored
+as `memory.json` in the same kind of folder. `task_list` keeps a to-do list for the run (add, update,
+delete, list; statuses `pending`, `in_progress`, `done`) in `.scratch/run/tasks.json`. None of them
+runs code. The scope picks where the folder lives:
+
+| scope | folder |
+|-|-|
+| `step` | `<workspace>/.scratch/step/<step path>/` (`/` becomes `.`, `[` becomes `-`, `]` is dropped) |
+| `run` | `<workspace>/.scratch/run/` |
+| `pipeline` | `<data dir>/scratch/pipeline/<pipeline name>/` |
+| `global` | `<data dir>/scratch/global/<pad>/` |
+
+The data dir is `$ORCHESTRATOR_DATA_DIR`, or `~/.local/share/orchestrator`. The `pad` argument names
+a pad in `global` scope only. Paths inside a pad cannot leave it. Writes take an exclusive lock on
+the pad's `.lock` file, so parallel steps and separate runs can share a pad. If another writer holds
+it for 30 seconds, the tool fails with `scratchpad '<pad>' is locked by another writer`. Nothing is
+deleted automatically.
+
 Agents get only the tools their step lists. `shell` and `run_python` are not a security sandbox. They
 run as you, in the workspace directory, so give them only to steps that need them, and run untrusted
 pipelines in a container.

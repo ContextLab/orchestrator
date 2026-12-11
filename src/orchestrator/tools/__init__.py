@@ -11,10 +11,10 @@ arbitrary code as the user); this package assembles them into one registry.
 
 from __future__ import annotations
 
-from . import files, shell, web
+from . import files, memory, shell, web
 from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 
-_MODULES = (files, shell, web)
+_MODULES = (files, memory, shell, web)
 
 
 def assemble(groups: dict[str, list[ToolSpec]]) -> dict[str, ToolSpec]:

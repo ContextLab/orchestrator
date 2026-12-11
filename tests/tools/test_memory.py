@@ -1,0 +1,186 @@
+"""scratchpad, memory and task_list: real folders, real file locks, real processes."""
+
+import asyncio
+import multiprocessing
+from pathlib import Path
+
+import pytest
+
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+from orchestrator.tools import memory as memory_module
+
+
+def call(ctx: ToolContext, name: str, **args):
+    return asyncio.run(BUILTIN_TOOLS[name].fn(ctx, **args))
+
+
+def make_ctx(tmp_path: Path, workspace: str = "ws", **kw) -> ToolContext:
+    (tmp_path / workspace).mkdir(exist_ok=True)
+    return ToolContext(tmp_path / workspace, data_dir=tmp_path / "data", **kw)
+
+
+def test_registered_and_not_code(tmp_path):
+    for name in ("scratchpad", "memory", "task_list"):
+        assert name in BUILTIN_TOOLS and name not in CODE_TOOLS
+    schema = BUILTIN_TOOLS["scratchpad"].parameters
+    assert schema["properties"]["path"]["type"] == ["string", "null"]
+    assert "context" not in schema["properties"]
+
+
+def test_run_scope_append_then_read(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="append", text="one\n")
+    call(ctx, "scratchpad", action="append", text="two\n")
+    result = call(ctx, "scratchpad", action="read")
+    assert result["text"] == "one\ntwo\n" and result["path"] == "notes.md"
+    assert (ctx.workspace / ".scratch" / "run" / "notes.md").read_text() == "one\ntwo\n"
+
+
+def test_write_list_delete(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", path="sub/a.txt", text="x")
+    call(ctx, "scratchpad", action="write", path="sub/a.txt", text="y")
+    assert call(ctx, "scratchpad", action="read", path="sub/a.txt")["text"] == "y"
+    assert call(ctx, "scratchpad", action="list")["files"] == ["sub/a.txt"]
+    call(ctx, "scratchpad", action="delete", path="sub/a.txt")
+    assert call(ctx, "scratchpad", action="list")["files"] == []
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "scratchpad", action="read", path="sub/a.txt")
+
+
+def test_scopes_are_separate(tmp_path):
+    ctx = make_ctx(tmp_path, pipeline_name="pipe", step_path="a/b[0]")
+    call(ctx, "scratchpad", action="write", text="run text")
+    for scope in ("pipeline", "step", "global"):
+        with pytest.raises(ToolError, match="no such file"):
+            call(ctx, "scratchpad", action="read", scope=scope)
+    call(ctx, "scratchpad", action="write", scope="pipeline", text="pipe text")
+    assert call(ctx, "scratchpad", action="read")["text"] == "run text"
+    assert (tmp_path / "data/scratch/pipeline/pipe/notes.md").read_text() == "pipe text"
+
+
+def test_step_scope_folder_is_sanitized(tmp_path):
+    ctx = make_ctx(tmp_path, step_path="../../evil/loop[2]/s")
+    call(ctx, "scratchpad", action="write", scope="step", text="t")
+    folder = ctx.workspace / ".scratch" / "step"
+    [created] = list(folder.iterdir())
+    assert "/" not in created.name and "[" not in created.name and created.name != ".."
+    assert (created / "notes.md").read_text() == "t"
+    assert not (tmp_path / "evil").exists()
+
+
+def test_pipeline_scope_needs_name(tmp_path):
+    with pytest.raises(ToolError, match="pipeline name"):
+        call(make_ctx(tmp_path), "scratchpad", action="read", scope="pipeline")
+
+
+def test_pad_argument_only_matters_in_global_scope(tmp_path):
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", pad="other", text="r")
+    assert call(ctx, "scratchpad", action="read")["text"] == "r"
+    call(ctx, "scratchpad", action="write", scope="global", pad="p1", text="g1")
+    with pytest.raises(ToolError, match="no such file"):
+        call(ctx, "scratchpad", action="read", scope="global", pad="p2")
+    with pytest.raises(ToolError, match="invalid pad name"):
+        call(ctx, "scratchpad", action="read", scope="global", pad="../x")
+
+
+def test_global_pad_shared_across_contexts(tmp_path):
+    a, b = make_ctx(tmp_path, "ws1"), make_ctx(tmp_path, "ws2")
+    call(a, "scratchpad", action="write", scope="global", pad="team", text="hello")
+    assert call(b, "scratchpad", action="read", scope="global", pad="team")["text"] == "hello"
+
+
+def _append_many(workspace: str, data_dir: str, tag: str) -> None:
+    ctx = ToolContext(Path(workspace), data_dir=Path(data_dir))
+    for i in range(200):
+        asyncio.run(BUILTIN_TOOLS["scratchpad"].fn(
+            ctx, action="append", scope="global", pad="busy", text=f"{tag} {i} " + "x" * 200 + "\n"))
+
+
+def test_concurrent_appends_from_processes(tmp_path):
+    ctx = make_ctx(tmp_path)
+    mp = multiprocessing.get_context("spawn")
+    procs = [mp.Process(target=_append_many, args=(str(ctx.workspace), str(ctx.data_dir), tag))
+             for tag in ("A", "B")]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(120)
+        assert p.exitcode == 0
+    lines = call(ctx, "scratchpad", action="read", scope="global", pad="busy")["text"].splitlines()
+    assert len(lines) == 400
+    assert all(line.endswith("x" * 200) and line[0] in "AB" for line in lines)
+
+
+def test_lock_timeout_message(tmp_path, monkeypatch):
+    import fcntl
+
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", scope="global", pad="held", text="x")
+    monkeypatch.setattr(memory_module, "LOCK_TIMEOUT", 0.2)
+    with open(tmp_path / "data/scratch/global/held/.lock", "a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(ToolError) as err:
+            call(ctx, "scratchpad", action="append", scope="global", pad="held", text="y")
+        assert str(err.value) == "scratchpad 'held' is locked by another writer"
+        with pytest.raises(ToolError) as err:
+            call(ctx, "memory", action="set", key="k", value="v", scope="global", pad="held")
+        assert str(err.value) == "scratchpad 'held' is locked by another writer"
+        # reads do not take the lock
+        assert call(ctx, "scratchpad", action="read", scope="global", pad="held")["text"] == "x"
+
+
+def test_path_escape_refused(tmp_path):
+    ctx = make_ctx(tmp_path)
+    for action in ("read", "write", "append", "delete"):
+        with pytest.raises(ToolError, match="outside the scratchpad"):
+            call(ctx, "scratchpad", action=action, path="../x", text="t")
+    with pytest.raises(ToolError, match="outside the scratchpad"):
+        call(ctx, "scratchpad", action="write", path="/etc/x", text="t")
+
+
+def test_bad_arguments(tmp_path):
+    ctx = make_ctx(tmp_path)
+    with pytest.raises(ToolError, match="unknown action"):
+        call(ctx, "scratchpad", action="frobnicate")
+    with pytest.raises(ToolError, match="unknown scope"):
+        call(ctx, "scratchpad", action="list", scope="galaxy")
+    with pytest.raises(ToolError, match="needs 'text'"):
+        call(ctx, "scratchpad", action="write")
+
+
+def test_memory_set_get_list(tmp_path):
+    ctx = make_ctx(tmp_path)
+    assert call(ctx, "memory", action="get", key="color")["value"] is None
+    call(ctx, "memory", action="set", key="color", value="blue")
+    call(ctx, "memory", action="set", key="size", value="L")
+    assert call(ctx, "memory", action="get", key="color")["value"] == "blue"
+    assert call(ctx, "memory", action="list")["keys"] == ["color", "size"]
+    call(ctx, "memory", action="delete", key="color")
+    assert call(ctx, "memory", action="list")["keys"] == ["size"]
+    with pytest.raises(ToolError, match="no such key"):
+        call(ctx, "memory", action="delete", key="color")
+    call(ctx, "memory", action="set", key="g", value="1", scope="global", pad="mem")
+    assert (tmp_path / "data/scratch/global/mem/memory.json").is_file()
+    assert call(ctx, "memory", action="get", key="g")["value"] is None
+    with pytest.raises(ToolError, match="needs 'key'"):
+        call(ctx, "memory", action="get")
+
+
+def test_task_list_add_update(tmp_path):
+    ctx = make_ctx(tmp_path)
+    assert call(ctx, "task_list", action="list") == {"tasks": []}
+    call(ctx, "task_list", action="add", task="write code")
+    result = call(ctx, "task_list", action="add", task="test it")
+    assert result["tasks"] == [{"id": 1, "task": "write code", "status": "pending"},
+                               {"id": 2, "task": "test it", "status": "pending"}]
+    result = call(ctx, "task_list", action="update", task_id=1, status="done")
+    assert result["tasks"][0]["status"] == "done"
+    call(ctx, "task_list", action="delete", task_id=1)
+    assert call(ctx, "task_list", action="add", task="ship")["tasks"][-1]["id"] == 3
+    assert (ctx.workspace / ".scratch/run/tasks.json").is_file()
+    with pytest.raises(ToolError, match="no task with id 9"):
+        call(ctx, "task_list", action="update", task_id=9, status="done")
+    with pytest.raises(ToolError, match="unknown status"):
+        call(ctx, "task_list", action="update", task_id=2, status="finished")
