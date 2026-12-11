@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shutil
 import time
 import unicodedata
 import urllib.parse
@@ -39,6 +40,9 @@ _TITLE_WEIGHT, _AUTHOR_WEIGHT, _YEAR_WEIGHT = 0.6, 0.25, 0.15
 DATASET_MB = 500
 CROSSREF_DELAY_S = 1.1  # Crossref's public pool allows one request per second
 SCHOLAR_DELAY_S = 1.1  # so does Semantic Scholar's keyless API
+SCHOLAR_TRIES = 4  # Semantic Scholar's keyless pool is shared and answers 429 often: retry, backing off
+SCHOLAR_BACKOFF_S = 2.0  # waits of 2, 4 and 8 s between the tries (a Retry-After header replaces them)
+SCHOLAR_MAX_WAIT_S = 10.0  # a longer Retry-After is not waited for: the 429 is reported instead
 _gates: dict[str, float] = {}  # per service: when its next request may start (time.monotonic)
 
 
@@ -57,6 +61,14 @@ def _words(text: str) -> str:
     """Lowercase letters and digits only, words separated by single spaces (accents removed)."""
     plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     return " ".join(re.sub(r"[^a-z0-9]+", " ", plain).split())
+
+
+class RateLimited(ToolError):
+    """A service answered 429; ``retry_after`` is the seconds it asked us to wait, if it said."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 async def _wait_turn(service: str, delay: float) -> None:
@@ -82,7 +94,9 @@ async def _fetch(context: ToolContext, url: str, what: str, service: str, params
     if code == 404 and missing:
         raise ToolError(missing)
     if code == 429:
-        raise ToolError(f"{what} failed: {service} rate limit (HTTP 429): wait a minute and try again")
+        asked = resp.headers.get("retry-after", "")
+        raise RateLimited(f"{what} failed: {service} rate limit (HTTP 429): wait a minute and try again",
+                          float(asked) if asked.replace(".", "", 1).isdigit() else None)
     if code >= 500:
         raise ToolError(f"{what} failed: HTTP {code} from {service}: the service is down, try again later")
     if code >= 300:
@@ -195,13 +209,26 @@ class ScholarResult(TypedDict):
 
 async def _scholar_get(context: ToolContext, path: str, what: str, params: dict[str, Any],
                        missing: str | None = None) -> Any:
-    """GET from Semantic Scholar's graph API. ``SEMANTIC_SCHOLAR_API_KEY``, when set, is sent only here
-    (redirects are not followed, so it cannot go to another host)."""
+    """GET from Semantic Scholar's graph API, trying up to 4 times when it answers 429 (waiting 2, 4
+    and 8 s, or the ``Retry-After`` it names if that is at most 10 s; at most 14 s of waiting).
+    ``SEMANTIC_SCHOLAR_API_KEY``, when set, is sent only here (redirects are not followed, so it
+    cannot go to another host)."""
     key = os.environ.get(SEMANTIC_SCHOLAR_KEY)
     try:
-        resp = await _fetch(context, f"{SEMANTIC_SCHOLAR_API}/{path}", what, "Semantic Scholar", params,
-                            spacing=SCHOLAR_DELAY_S, headers={"x-api-key": key} if key else None,
-                            follow=False, missing=missing)
+        for attempt in range(SCHOLAR_TRIES):
+            try:
+                resp = await _fetch(context, f"{SEMANTIC_SCHOLAR_API}/{path}", what, "Semantic Scholar",
+                                    params, spacing=SCHOLAR_DELAY_S,
+                                    headers={"x-api-key": key} if key else None, follow=False,
+                                    missing=missing)
+                break
+            except RateLimited as limited:
+                wait = limited.retry_after
+                if wait is None:
+                    wait = SCHOLAR_BACKOFF_S * 2 ** attempt
+                if attempt == SCHOLAR_TRIES - 1 or wait > SCHOLAR_MAX_WAIT_S:
+                    raise
+                await asyncio.sleep(wait)
     except ToolError as exc:
         if "HTTP 429" in str(exc):
             hint = ("the key is over its limit" if key else
@@ -407,7 +434,8 @@ async def check_citation(title: str, authors: list[str] | None = None, year: int
 
 # ------------------------------------------------------------------ Hugging Face datasets
 SOURCES = ("huggingface",)
-_DATASET_ID = re.compile(r"[\w.\-]+(?:/[\w.\-]+)?")
+_DATASET_ID = re.compile(r"[A-Za-z0-9_][\w.\-]*/[A-Za-z0-9_][\w.\-]*")  # org/name, no leading dots
+DATASET_TIME_FACTOR = 20  # a download may take this many times the fetch timeout (10 min by default)
 
 
 class DatasetHit(TypedDict):
@@ -453,6 +481,32 @@ def _hub_error(exc: Exception, what: str) -> ToolError:
                      "and the split and config names")
 
 
+def _tree_bytes(folder: Any) -> int:
+    """Bytes of the files under ``folder`` (symbolic links not followed)."""
+    return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def _foreign_data_files(card: dict[str, Any]) -> list[str]:
+    """The ``data_files`` entries of a dataset card's configs that leave the dataset: URLs (``hf://``,
+    ``https://``), absolute paths and ``..`` paths. ``datasets`` would fetch those from elsewhere."""
+    found: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            if "://" in value or value.startswith("/") or ".." in value.split("/"):
+                found.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+
+    for config in card.get("configs") or []:
+        walk(config.get("data_files") if isinstance(config, dict) else None)
+    return found
+
+
 async def dataset_search(query: str, source: str = "huggingface", limit: int = 20, *,
                          context: ToolContext) -> DatasetSearchResult:
     """Search datasets by words in their name (Hugging Face Hub), most downloaded first:
@@ -489,11 +543,15 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
     split (``train.parquet`` ...), or only ``split``: ``{path, rows, files}`` where ``rows`` is the
     total rows written and ``files`` the files, relative to the workspace (read them with
     ``read_table``). ``config`` picks a configuration for datasets that have several (the error
-    lists them). A dataset whose files total more than ``max_mb`` megabytes (default 500) is
-    refused before anything is downloaded; raise ``max_mb`` to allow it. Dataset loading scripts are
-    never run (the ``datasets`` library, version 4 or later, does not support them). The Hub library
-    keeps its own download cache in ``~/.cache/huggingface`` and uses ``HF_TOKEN`` from the environment,
-    if set, for private or gated datasets."""
+    lists them). ``id`` is the Hub's ``org/name``. The dataset's own files are downloaded at the
+    revision just checked, into a scratch folder in the workspace that is deleted afterwards, and
+    loaded from there, so a local folder of the same name is never used; a dataset whose card
+    points at data in other repos or URLs is refused. A dataset whose files total more than
+    ``max_mb`` megabytes (default 500) is refused before anything is downloaded, the bytes on disk
+    are checked during the download and for the Parquet output, and the whole job is limited to 20
+    times the fetch timeout (10 minutes by default), checked between files, so one very large file
+    can overrun it. Dataset loading scripts are never run (``datasets`` 4 or later does not support
+    them). ``HF_TOKEN`` from the environment, if set, is used for private or gated datasets."""
     _check_source(source)
     if not _DATASET_ID.fullmatch(id):
         raise ToolError(f"'{id}' is not a dataset id: use the Hub's id such as scikit-learn/iris "
@@ -510,16 +568,41 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
         raise ToolError(f"datasets {version} can run a dataset's loading script: upgrade with "
                         "pip install 'datasets>=4' (4 and later never run them)")
 
-    def check_size() -> None:
+    scratch = context.path(f".scratch/hf-{uuid.uuid4().hex}")
+    cap = int(max_mb * 1024 * 1024)
+    deadline = time.monotonic() + context.fetch_timeout * DATASET_TIME_FACTOR
+
+    def overdue() -> ToolError:
+        limit = context.fetch_timeout * DATASET_TIME_FACTOR
+        return ToolError(f"download of {id} took longer than {limit:g} s: "
+                         "try again, pick a smaller dataset or raise the step's fetch timeout")
+
+    def snapshot() -> None:
+        """The dataset's own files at one pinned revision, into ``scratch``; refuses a dataset whose
+        card points at data elsewhere, and one over the byte cap (by the Hub's sizes before, and by
+        the bytes on disk during and after)."""
         info = hub.HfApi().dataset_info(id, files_metadata=True)
-        total = sum(s.size or 0 for s in info.siblings or [])
-        if total > max_mb * 1024 * 1024:
+        foreign = _foreign_data_files(info.card_data.to_dict() if info.card_data else {})
+        if foreign:
+            raise ToolError(f"{id} takes its data from outside the dataset ({foreign}): the tool only "
+                            "downloads a dataset's own files; use download_file on those instead")
+        total = sum(sib.size or 0 for sib in info.siblings or [])
+        if total > cap:
             raise ToolError(f"{id} is {total / 1024 / 1024:.1f} MB, over max_mb={max_mb:g}: raise max_mb if "
                             "you want a dataset that large, or pick a smaller one")
+        for sib in info.siblings or []:
+            if time.monotonic() > deadline:
+                raise overdue()
+            hub.hf_hub_download(id, sib.rfilename, repo_type="dataset", revision=info.sha,
+                                local_dir=scratch)
+            if _tree_bytes(scratch) > cap:
+                raise ToolError(f"{id} is over max_mb={max_mb:g} on disk: raise max_mb if you want a "
+                                "dataset that large")
 
     def load_and_write() -> list[str]:
         datasets.disable_progress_bars()
-        loaded = datasets.load_dataset(id, config, split=split)
+        # an absolute folder: it can only be that folder, never a same-named local folder or the Hub
+        loaded = datasets.load_dataset(str(scratch), config, split=split, cache_dir=str(scratch / ".cache"))
         parts = {split: loaded} if split else dict(loaded)
         out.mkdir(parents=True, exist_ok=True)
         written: list[str] = []
@@ -527,9 +610,11 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
             for name, part in parts.items():
                 if not re.fullmatch(r"[\w.\-]+", name):
                     raise ToolError(f"split name '{name}' is not safe as a file name: ask for another split")
-                target = out / f"{name}.parquet"
-                part.to_parquet(str(target))
+                part.to_parquet(str(out / f"{name}.parquet"))
                 written.append(f"{path.rstrip('/')}/{name}.parquet")
+                if sum(context.path(rel).stat().st_size for rel in written) > cap:
+                    raise ToolError(f"the Parquet files of {id} are over max_mb={max_mb:g}: ask for one "
+                                    "split or raise max_mb")
         except BaseException:
             for rel in written:
                 context.path(rel).unlink(missing_ok=True)
@@ -537,16 +622,19 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
         return written
 
     try:
-        async with asyncio.timeout(context.fetch_timeout):
-            await asyncio.to_thread(check_size)
-        files = await asyncio.to_thread(load_and_write)
+        async with asyncio.timeout(context.fetch_timeout * DATASET_TIME_FACTOR):
+            await asyncio.to_thread(snapshot)
+            files = await asyncio.to_thread(load_and_write)
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"dataset lookup timed out after {context.fetch_timeout:g} s: try again or raise "
-                        "the step's fetch timeout") from None
+        raise overdue() from None
     except Exception as exc:  # the Hub library and datasets raise their own exception types
         raise _hub_error(exc, f"download of {id}") from exc
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            scratch.parent.rmdir()
     rows = sum(read_table(rel, limit=1, context=context)["total_rows"] for rel in files)
     return {"path": path, "rows": rows, "files": files}
 

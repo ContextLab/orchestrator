@@ -103,6 +103,11 @@ def test_citation_score_rewards_agreement_and_punishes_disagreement():
     ("dataset_search", {"query": "iris", "limit": 0}, "limit"),
     ("download_dataset", {"id": "a/b", "source": "kaggle", "path": "d"}, "huggingface"),
     ("download_dataset", {"id": "https://evil/x", "path": "d"}, "dataset id"),
+    ("download_dataset", {"id": "iris", "path": "d"}, "dataset id"),
+    ("download_dataset", {"id": "../secrets/x", "path": "d"}, "dataset id"),
+    ("download_dataset", {"id": "org/..", "path": "d"}, "dataset id"),
+    ("download_dataset", {"id": ".hidden/x", "path": "d"}, "dataset id"),
+    ("download_dataset", {"id": "org/.x", "path": "d"}, "dataset id"),
     ("download_dataset", {"id": "a/b", "path": "../out"}, "outside the workspace"),
     ("download_dataset", {"id": "a/b", "path": "d", "max_mb": 0}, "max_mb"),
 ])
@@ -287,6 +292,40 @@ def test_download_dataset_size_cap_refuses_before_downloading(ctx, tmp_path):
 
 @pytest.mark.network
 def test_download_dataset_never_runs_a_loading_script(ctx, tmp_path):
-    with pytest.raises(ToolError, match="scripts are no longer supported"):
-        call(ctx, "download_dataset", id="hf-internal-testing/dataset_with_script", path="script")
-    assert not list(tmp_path.rglob("*.parquet"))
+    # the repo holds dataset_with_script.py beside two text files; the script is only a file here:
+    # the dataset is read with the plain text loader (one "text" column), never by running the script
+    result = call(ctx, "download_dataset", id="hf-internal-testing/dataset_with_script", path="script")
+    table = asyncio.run(BUILTIN_TOOLS["read_table"].fn(ctx, path=result["files"][0]))
+    print(result, table["columns"])
+    assert table["columns"] == ["text"] and result["rows"] == 5
+
+
+def test_foreign_data_files_are_found_in_a_dataset_card():
+    card = {"configs": [
+        {"config_name": "own", "data_files": [{"split": "train", "path": "data/train-*"}, "data/x.csv"]},
+        {"config_name": "other", "data_files": {"train": "hf://datasets/someone/else@main/a.parquet"}},
+        {"config_name": "url", "data_files": "https://example.com/a.csv"},
+        {"config_name": "up", "data_files": ["../outside/a.csv"]}]}
+    assert research._foreign_data_files(card) == [
+        "hf://datasets/someone/else@main/a.parquet", "https://example.com/a.csv", "../outside/a.csv"]
+    own = {"configs": [{"config_name": "default", "data_files": [{"split": "train", "path": "Iris.csv"}]}]}
+    assert research._foreign_data_files(own) == [] and research._foreign_data_files({}) == []
+
+
+@pytest.mark.network
+def test_download_dataset_ignores_a_local_folder_with_the_ids_name(ctx, tmp_path, monkeypatch):
+    decoy = tmp_path / "scikit-learn" / "iris"
+    decoy.mkdir(parents=True)
+    (decoy / "decoy.csv").write_text("a,b\n1,2\n3,4\n5,6\n")
+    monkeypatch.chdir(tmp_path)  # datasets would load ./scikit-learn/iris if it saw it first
+    result = call(ctx, "download_dataset", id="scikit-learn/iris", path="out")
+    assert result["rows"] == 150, result
+    assert not list((tmp_path / ".scratch").glob("hf-*")), "the scratch download was left behind"
+
+
+@pytest.mark.network
+def test_download_dataset_over_the_cap_leaves_nothing_behind(ctx, tmp_path):
+    with pytest.raises(ToolError, match="max_mb"):
+        asyncio.run(BUILTIN_TOOLS["download_dataset"].fn(ctx, id="scikit-learn/iris", path="o",
+                                                         max_mb=0.001))
+    assert not (tmp_path / "o").exists() and not list(tmp_path.glob(".scratch/hf-*"))
