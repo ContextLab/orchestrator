@@ -65,7 +65,10 @@ class RunLog:
         record = {"t": round(time.time() - self.started, 3), "event": name, **data}
         secrets = secrets_in_environment()  # read now: the environment can change during a run
         if secrets:  # through JSON first, so values written with default=str are redacted too
-            record = redact(json.loads(json.dumps(record, default=str, ensure_ascii=False)), secrets)
+            plain = json.loads(json.dumps(record, default=str, ensure_ascii=False))
+            record = redact(plain, secrets)
+            if name == "step_done" and record != plain:
+                record.pop("fingerprint", None)  # a redacted output must not be reused on resume
         line = json.dumps(record, default=str, ensure_ascii=False)
         with self._lock:
             self._file.write(line + "\n")

@@ -397,3 +397,47 @@ def test_transcripts_and_nested_values_are_redacted(tmp_path, monkeypatch):
         {"role": "assistant", "content": [{"type": "text", "text": "[redacted:ORCH_TEST_TOKEN]"}]},
     ]
     assert record["where"].endswith("/[redacted:ORCH_TEST_TOKEN]")
+
+
+def test_resume_reruns_a_step_whose_recorded_output_was_redacted(write_pipeline, tmp_path, monkeypatch):
+    """The record holds [redacted:NAME] in place of the step's real output, so resuming must run the
+    step again rather than hand the placeholder to the steps after it."""
+    monkeypatch.setenv("ORCH_TEST_RESUME_TOKEN", "tok-resume-0123456789")
+    (tmp_path / "secret_tools.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n\n"
+        "def fetch(workspace: Path) -> str:\n"
+        "    with (workspace / 'fetch-runs.txt').open('a') as f:\n"
+        "        f.write('ran\\n')\n"
+        "    return 'auth=' + os.environ['ORCH_TEST_RESUME_TOKEN']\n\n"
+        "def use(value: str, stop: bool, workspace: Path) -> str:\n"
+        "    with (workspace / 'seen.txt').open('a') as f:\n"
+        "        f.write(value + '\\n')\n"
+        "    if stop:\n"
+        "        raise ValueError('stopped')\n"
+        "    return 'used'\n")
+    p = write_pipeline("""
+        name: resume-secret
+        inputs: {stop: boolean}
+        tools:
+          fetch: secret_tools.py:fetch
+          use: secret_tools.py:use
+        steps:
+          - {id: got, tool: fetch, args: {}}
+          - {id: used, tool: use, args: {value: $got, stop: $inputs.stop}}
+        outputs: {used: $used}
+    """)
+    with pytest.raises(RunFailed) as info:
+        run_quiet(p, {"stop": True})
+    run_dir = info.value.run_dir
+    record = (run_dir / "events.jsonl").read_text()
+    assert "tok-resume-0123456789" not in record and "auth=[redacted:ORCH_TEST_RESUME_TOKEN]" in record
+    result = run(p, {"stop": False}, resume=run_dir, echo=None)
+    ws = run_dir / "workspace"
+    print((ws / "seen.txt").read_text())
+    assert result.outputs == {"used": "used"}
+    assert (ws / "fetch-runs.txt").read_text() == "ran\nran\n", "the redacted step ran again"
+    assert (ws / "seen.txt").read_text().splitlines() == ["auth=tok-resume-0123456789"] * 2, \
+        "the later step got the real value both times, never the placeholder"
+    events = [json.loads(line) for line in (run_dir / "events.jsonl").open()]
+    assert not any(e.get("cached") and e["path"] == "got" for e in events)

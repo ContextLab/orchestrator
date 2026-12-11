@@ -413,8 +413,8 @@ recorded value is reused. Everything else runs.
 
 `events.jsonl` never holds the value of an environment variable whose name ends in `_KEY`, `_TOKEN` or
 `_SECRET` (values of 8 or more characters): wherever it appears, in tool calls, outputs or agent
-transcripts, it is written as `[redacted:NAME]`. A resumed run reuses recorded values as written, so
-a step whose output contained such a value is reused with the placeholder.
+transcripts, it is written as `[redacted:NAME]`. A step whose record had to be redacted is not reused
+when the run is resumed: it runs again, so later steps get the real value, not the placeholder.
 
 ## Python API
 
