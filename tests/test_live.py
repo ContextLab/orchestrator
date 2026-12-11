@@ -212,3 +212,31 @@ def test_view_image_lets_a_vision_model_read_an_image(provider, request, write_p
     assert "42" in result.outputs["text"]
     calls = [e for e in events(result) if e["event"] == "tool_call"]
     assert any(e["tool"] == "view_image" and not e["is_error"] for e in calls)
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_agent_uses_an_mcp_servers_tool(provider, request, write_pipeline, tmp_path):
+    """MCP tools reach models under names they accept (calc__add) with the server's own, non-strict
+    schema; the tool call in the record proves the answer came through the server."""
+    pytest.importorskip("mcp", reason="needs the 'mcp' extra")
+    model = request.getfixturevalue(provider)
+    (tmp_path / "mcp_echo_server.py").write_text(
+        (request.config.rootpath / "tests" / "fixtures" / "mcp_echo_server.py").read_text())
+    p = write_pipeline("""
+        name: mcp-agent
+        mcp:
+          calc: {command: [python, mcp_echo_server.py]}
+        steps:
+          - id: total
+            instruction: Use the add tool to add 48213 and 90457, then report the sum.
+            tools: [calc.add]
+            output: {sum: integer}
+        outputs:
+          sum: $total.sum
+    """)
+    result = run_with(p, model)
+    print(result.outputs)
+    assert result.outputs["sum"] == 138670
+    calls = [e for e in events(result) if e["event"] == "tool_call"]
+    print(calls)
+    assert any(e["tool"] == "calc__add" and not e["is_error"] for e in calls)

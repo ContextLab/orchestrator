@@ -63,11 +63,12 @@ class ToolError(Exception):
 
 @dataclass(frozen=True)
 class ToolSpec:
-    name: str
+    name: str  # the name models call it by
     description: str
-    parameters: dict[str, Any]  # strict JSON schema (object)
+    parameters: dict[str, Any]  # JSON schema (object); strict unless ``strict`` is false
     result_type: Type
     fn: Callable[..., Awaitable[Any]]  # async fn(ctx, **args)
+    strict: bool = True  # whether ``parameters`` is in the strict subset (MCP servers' schemas are not)
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}

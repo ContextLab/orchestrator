@@ -370,7 +370,7 @@ class AnthropicSession(Session):
         if self.tools:
             # Tool definitions stay in every request once used; 'none' stops further calls.
             kwargs["tools"] = [{"name": t.name, "description": t.description,
-                                "input_schema": t.parameters, "strict": True} for t in self.tools]
+                                "input_schema": t.parameters, "strict": t.strict} for t in self.tools]
             kwargs["tool_choice"] = {"type": "auto" if allow_tools else "none"}
         if schema is not None:
             kwargs["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
@@ -426,7 +426,7 @@ class OpenAISession(Session):
 
         kwargs: dict[str, Any] = {"model": self.model, "messages": self.messages}
         if self.tools and allow_tools:
-            kwargs["tools"] = [{"type": "function", "function": {**t.definition(), "strict": True}}
+            kwargs["tools"] = [{"type": "function", "function": {**t.definition(), "strict": t.strict}}
                                for t in self.tools]
         if schema is not None:
             kwargs["response_format"] = {

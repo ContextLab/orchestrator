@@ -42,11 +42,20 @@ CODE_TOOLS = frozenset().union(*(m.CODE for m in _MODULES))  # tools that run ar
 USER_TOOLS_DIR = Path(".config/orchestrator/tools")  # under the home folder
 
 
-def resolve_tool(name: str, pipeline: Pipeline) -> ToolSpec:
+def resolve_tool(name: str, pipeline: Pipeline, mcp_tools: dict[str, ToolSpec] | None = None) -> ToolSpec:
     """The tool a pipeline means by ``name``: a built-in, an entry in its ``tools:`` map, a saved tool
     ``<pipeline folder>/tools/<name>.py`` or one in ``~/.config/orchestrator/tools`` (searched in that
-    order). A saved tool file defines a function with the same name as the file. A map entry or saved
-    file named like a built-in is refused, never used in its place."""
+    order), or ``<server>.<tool>`` for a server listed under ``mcp:`` (found in ``mcp_tools``, the
+    tools of the pipeline's servers). A saved tool file defines a function with the same name as the
+    file. A map entry or saved file named like a built-in is refused, never used in its place."""
+    server, dot, tool = name.partition(".")
+    if dot and server in pipeline.mcp:
+        mcp_tools = mcp_tools or {}
+        if name not in mcp_tools:
+            listed = sorted(n.partition(".")[2] for n in mcp_tools if n.partition(".")[0] == server)
+            raise FunctionLoadError(f"MCP server '{server}' has no tool '{tool}' "
+                                    f"(its tools: {', '.join(listed) or 'none'})")
+        return mcp_tools[name]
     folders = [pipeline.base_dir / "tools", Path.home() / USER_TOOLS_DIR]
     saved = [f / f"{name}.py" for f in folders if name.isidentifier() and (f / f"{name}.py").is_file()]
     if name in BUILTIN_TOOLS:
@@ -62,7 +71,8 @@ def resolve_tool(name: str, pipeline: Pipeline) -> ToolSpec:
         except FunctionMissing as exc:
             raise FunctionLoadError(f"saved tool file {saved[0]} must define a function named "
                                     f"'{name}' (the file name)") from exc
-    searched = ["built-in tools", "the pipeline's 'tools:' map", *(str(f) for f in folders)]
+    searched = ["built-in tools", "the pipeline's 'tools:' map", *(str(f) for f in folders),
+                "the servers under 'mcp:' (as <server>.<tool>)"]
     raise FunctionLoadError(f"unknown tool '{name}' (searched: {', '.join(searched)}; "
                             f"built-in tools: {', '.join(sorted(BUILTIN_TOOLS))})")
 

@@ -7,7 +7,8 @@ The runtime relies on these checks; it never re-interprets the pipeline differen
   referenced value's type (when the type is known)
 - every ``{{placeholder}}`` in an instruction names one of the step's inputs (and a valid field path)
 - models are aliases defined in ``models:`` or ``provider:model`` strings with a known provider
-- tools exist (built-in or declared under ``tools:``) and tool steps pass exactly the tool's arguments
+- tools exist (built-in, declared under ``tools:``, saved, or listed by a server under ``mcp:``, which
+  is started to list them) and tool steps pass the tool's required arguments and no others
 - agent output types are concrete (no ``any``)
 - function references can be imported
 - sub-pipeline files exist and are themselves valid
@@ -20,6 +21,7 @@ from pathlib import Path
 from . import placeholders
 from .expr import Expression, Reference
 from .functions import FunctionLoadError, load_function
+from .mcp_client import list_mcp_tools
 from .providers import known_provider, split_model
 from .spec import (
     AgentStep,
@@ -39,7 +41,7 @@ from .spec import (
     ValueStep,
     load_pipeline_file,
 )
-from .tools import BUILTIN_TOOLS, CODE_TOOLS, ToolSpec, resolve_tool
+from .tools import BUILTIN_TOOLS, CODE_TOOLS, ToolError, ToolSpec, resolve_tool
 from .types import ANY, BOOLEAN, INTEGER, STRING, Type, list_of, obj
 
 REVIEW_OUTPUT = obj(approved=BOOLEAN, feedback=STRING)
@@ -55,6 +57,8 @@ class Validator:
         self.problems: list[str] = []
         self.step_types: dict[str, Type] = {}
         self.tool_specs: dict[str, ToolSpec | str] = {}  # resolved on first use; or the error text
+        self.mcp_tools: dict[str, ToolSpec] = {}  # every listed tool of the servers under mcp:
+        self.mcp_failed: set[str] = set()  # servers that did not start (reported once, at mcp.<name>)
 
     def error(self, where: str, message: str) -> None:
         self.problems.append(f"{where}: {message}")
@@ -63,6 +67,7 @@ class Validator:
     def run(self) -> dict[str, Type]:
         self._check_ids()
         self._check_models()
+        self._list_mcp_tools()
         self._load_custom_tools()
         scope: Scope = {"inputs": obj(**{k: v.type for k, v in self.p.inputs.items()})
                         if self.p.inputs else Type("object", fields=()),
@@ -101,14 +106,25 @@ class Validator:
             return
         self.error(where, f"model '{model}' is neither an alias in 'models:' nor provider:model")
 
+    def _list_mcp_tools(self) -> None:
+        """Start each server once (up to 20 s) to learn its tools; a failure is a problem."""
+        for name, server in self.p.mcp.items():
+            try:
+                self.mcp_tools.update(list_mcp_tools(name, server, self.p.base_dir))
+            except ToolError as exc:
+                self.mcp_failed.add(name)
+                self.error(f"mcp.{name}", str(exc))
+
     def _load_custom_tools(self) -> None:
         for name in self.p.tools:
             self._tool(name, f"tools.{name}")
 
     def _tool(self, name: str, where: str) -> ToolSpec | None:
+        if name.partition(".")[0] in self.mcp_failed:
+            return None
         if name not in self.tool_specs:
             try:
-                self.tool_specs[name] = resolve_tool(name, self.p)
+                self.tool_specs[name] = resolve_tool(name, self.p, self.mcp_tools)
             except (FunctionLoadError, TypeError, ValueError) as exc:
                 self.tool_specs[name] = str(exc)
         spec = self.tool_specs[name]
@@ -257,7 +273,7 @@ class Validator:
             return ANY
         expected = set(spec.parameters["properties"])
         given = set(step.args)
-        if missing := expected - given:
+        if missing := set(spec.parameters.get("required", expected)) - given:
             self.error(where, f"tool '{step.tool}' needs args: {', '.join(sorted(missing))}")
         if extra := given - expected:
             self.error(where, f"tool '{step.tool}' has no args: {', '.join(sorted(extra))}")
@@ -408,7 +424,7 @@ def tool_names(pipeline: Pipeline) -> set[str]:
 
 
 def is_code_tool(name: str) -> bool:
-    """Built-in tools say whether they run code; every other (custom or saved) tool does."""
+    """Built-in tools say whether they run code; every other (custom, saved or MCP) tool does."""
     return name in CODE_TOOLS or name not in BUILTIN_TOOLS
 
 
@@ -426,11 +442,14 @@ def step_runs_code(step: StepBase) -> list[str]:
 
 
 def code_execution(pipeline: Pipeline, seen: frozenset[Path] = frozenset()) -> list[str]:
-    """Every way a pipeline could run code on this machine: custom tools, function steps and checks,
+    """Every way a pipeline could run code on this machine: custom tools, MCP servers started by a
+    command, function steps and checks,
     the shell/run_python tools (as tool steps or given to agents and reviewers), and sub-pipeline files
     that do any of these or cannot be read yet. Pipelines written by a model must have none. (This is
     the early, whole-pipeline check; the runtime also refuses each such step as it is reached.)"""
     found = [f"custom tool '{name}' ({ref})" for name, ref in pipeline.tools.items()]
+    found += [f"MCP server '{name}' (command {' '.join(server.command)})"
+              for name, server in pipeline.mcp.items() if server.command is not None]
 
     def walk(steps: list[StepBase]) -> None:
         for step in steps:

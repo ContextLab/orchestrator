@@ -168,7 +168,8 @@ class Conversation:
         self.env = env
         self.task = task
         self.path = path
-        self.specs = {name: env.tools[name] for name in task.tools}
+        # keyed by the name models call each tool by (an MCP tool's differs from its pipeline name)
+        self.specs = {env.tools[name].name: env.tools[name] for name in task.tools}
         # only tools can attach images, so a step without tools never asks whether its model takes them
         self.tool_context = replace(env.tool_context, model=task.model,
                                     model_accepts_images=bool(self.specs) and accepts_images(task.model))

@@ -11,6 +11,7 @@ import secrets
 import shutil
 import sys
 import time
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TextIO
@@ -18,6 +19,7 @@ from typing import Any, TextIO
 from .agent import AgentEnv, StepFailed, run_agent_step
 from .expr import ExprError
 from .functions import call_function, load_function
+from .mcp_client import open_mcp_tools
 from .providers import UsageTotals
 from .report import report_pdf, write_report
 from .runlog import RunLog, fingerprint, load_completed
@@ -37,7 +39,7 @@ from .spec import (
     load_yaml_text,
     parse_pipeline,
 )
-from .tools import ToolContext, ToolError, resolve_tool
+from .tools import ToolContext, ToolError, ToolSpec, resolve_tool
 from .validate import all_steps, code_execution, step_runs_code, tool_names, validate
 
 
@@ -84,8 +86,8 @@ def resolve_inputs(pipeline: Pipeline, given: dict[str, Any]) -> dict[str, Any]:
 class Runner:
     def __init__(self, pipeline: Pipeline, *, log: RunLog, workspace: Path,
                  models: dict[str, str], completed: dict[str, tuple[str, Any]],
-                 usage: UsageTotals, warnings: list[str], depth: int = 0, untrusted: bool = False,
-                 tool_context: ToolContext | None = None):
+                 usage: UsageTotals, warnings: list[str], tool_context: ToolContext,
+                 depth: int = 0, untrusted: bool = False, mcp_tools: dict[str, ToolSpec] | None = None):
         self.p = pipeline
         # untrusted: this pipeline (or one that started it) was written during the run, so no step in
         # it may run code on this machine; enforced as each step is reached
@@ -100,9 +102,9 @@ class Runner:
         self.usage = usage
         self.warnings = warnings
         self.depth = depth
-        self.tools = {name: resolve_tool(name, pipeline) for name in tool_names(pipeline)}
-        self.tool_context = tool_context or ToolContext(
-            workspace, run_id=log.run_dir.name, pipeline_name=pipeline.name)
+        # mcp_tools: the tools of this pipeline's own servers under mcp:, opened by whoever runs it
+        self.tools = {name: resolve_tool(name, pipeline, mcp_tools) for name in tool_names(pipeline)}
+        self.tool_context = tool_context
         self.env = AgentEnv(self.resolve_model, self.tools, self.tool_context, log, usage,
                             pipeline.base_dir, reviewer_model=self._alias("reviewer"))
 
@@ -302,14 +304,16 @@ class Runner:
         child = child.model_copy(update={"models": {**self.p.models, **child.models}})
         inputs = resolve_inputs(child, {k: b.resolve(scope) for k, b in step.inputs.items()})
         self.log.say(f"{'  ' * self._indent(path)}* {path}: running pipeline '{child.name}'")
-        runner = Runner(child, log=self.log, workspace=self.workspace,
-                        models=self.models, completed=self.completed,
-                        usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,
-                        untrusted=untrusted,
-                        tool_context=replace(self.tool_context, pipeline_name=child.name))
-        root = _root_scope(inputs, self.workspace, runner.errors)
-        inner = await runner.run_steps(child.steps, root, f"{path}/")
-        return {k: e.evaluate(inner) for k, e in child.outputs.items()}
+        async with open_mcp_tools(child.mcp, child.base_dir) as mcp_tools:
+            runner = Runner(child, log=self.log, workspace=self.workspace,
+                            models=self.models, completed=self.completed,
+                            usage=self.usage, warnings=self.warnings, depth=self._indent(path) + 1,
+                            untrusted=untrusted,
+                            tool_context=replace(self.tool_context, pipeline_name=child.name),
+                            mcp_tools=mcp_tools)
+            root = _root_scope(inputs, self.workspace, runner.errors)
+            inner = await runner.run_steps(child.steps, root, f"{path}/")
+            return {k: e.evaluate(inner) for k, e in child.outputs.items()}
 
 
 def _step_signature(step: StepBase) -> str:
@@ -374,14 +378,21 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         if pipeline.source and resume is None:
             shutil.copyfile(pipeline.source, run_dir / "pipeline.yaml")
         log.say(f"Running '{pipeline.name}' → {run_dir}")
-        runner = Runner(pipeline, log=log, workspace=ws, models=models or {}, completed=completed,
-                        usage=usage, warnings=warnings)
+        tool_context = ToolContext(ws, run_id=run_dir.name, pipeline_name=pipeline.name)
         try:
-            try:
+            # background processes and MCP servers are closed however the run ends
+            async with AsyncExitStack() as cleanup:
+                cleanup.push_async_callback(tool_context.close)
+                try:
+                    mcp_tools = await cleanup.enter_async_context(open_mcp_tools(pipeline.mcp,
+                                                                                 pipeline.base_dir))
+                except ToolError as exc:  # a server did not start
+                    raise RunFailed(str(exc), run_dir) from exc
+                runner = Runner(pipeline, log=log, workspace=ws, models=models or {}, completed=completed,
+                                usage=usage, warnings=warnings, tool_context=tool_context,
+                                mcp_tools=mcp_tools)
                 scope = await runner.run_steps(pipeline.steps, _root_scope(values, ws, runner.errors), "")
                 outputs = {k: e.evaluate(scope) for k, e in pipeline.outputs.items()}
-            finally:
-                await runner.tool_context.close()
         except RunFailed as exc:
             log.event("run_failed", error=str(exc), usage=usage.as_dict())
             log.say(f"✗ {exc}\n  record: {run_dir / 'events.jsonl'}")

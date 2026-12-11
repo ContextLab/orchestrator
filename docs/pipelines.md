@@ -62,6 +62,7 @@ orchestrator run summarize-papers.yaml -i 'papers=[a.txt]' -m lmstudio:qwen/qwen
 | `inputs` | named inputs and their [types](#types); `{type: T, default: v, description: ...}` for defaults |
 | `models` | aliases → `provider:model`. `default` is used by agent steps that name no model; `reviewer` is the default for review checks |
 | `tools` | custom tools: `name: file.py:function` (see [Tools](#tools)) |
+| `mcp` | MCP servers whose tools steps can use as `<server>.<tool>` (see [MCP servers](#mcp-servers)) |
 | `steps` | the steps, run in order |
 | `outputs` | named [expressions](#expressions) evaluated after the last step |
 
@@ -336,6 +337,52 @@ A tool name is looked up in this order: built-in tools, the pipeline's `tools:` 
 needs no `tools:` entry: steps use it by bare name, and its file defines a function with the same name
 as the file (otherwise the tool is refused, saying so). A custom tool may not take a built-in's name.
 Every tool that is not built in counts as code that runs on your machine.
+
+### MCP servers
+
+A pipeline can use the tools of [MCP](https://modelcontextprotocol.io) servers. List each server under
+`mcp:`, either as a command to start (it talks over stdin and stdout) or as the URL of a running server
+(streamable HTTP). A server's tools are named `<server>.<tool>`, and steps use them like any other
+tool. This needs the `mcp` extra (`pip install "orchestrator[mcp]"`).
+
+```yaml
+mcp:
+  calc:
+    command: [python, calc_server.py]   # run in the pipeline's folder
+    env: {API_TOKEN: $CALC_TOKEN}       # optional; $NAME comes from your environment
+  search:
+    url: http://127.0.0.1:8000/mcp
+steps:
+  - id: sum
+    tool: calc.add
+    args: {a: 2, b: 3}
+  - id: explain
+    instruction: Use the calculator to check the total in {{text}}.
+    inputs: {text: $inputs.text}
+    tools: [calc.add]
+    output: {total: integer}
+```
+
+Server names are identifiers (letters, digits and `_`). A command server gets only `env:` plus a few
+safe variables from your environment (such as `HOME` and `PATH`), and this Python's folder comes
+first on its `PATH`, so `python` is the Python that runs orchestrator. Write `$$` for a literal `$` in
+an `env:` value. The values are never logged.
+
+Validation starts each server once and lists its tools, so a misspelled tool name, or missing or
+unknown `args` on a tool step, fails before the run. A server that does not start, or does not list
+its tools within 20 seconds, is a validation problem, and the message ends with the server's last
+lines of stderr. A run starts its servers before the first step and stops them when it ends, whether
+it succeeds or fails. A sub-pipeline starts its own servers.
+
+A tool returns the server's structured content (an object) when it sends some, and otherwise its text.
+Servers built with the Python SDK wrap a plain return value as `{result: ...}`, so `calc.add` above
+gives `{result: 5}`, and a later step reads `$sum.result`. An error from the server fails a tool step
+with the server's message, and an agent sees the message as the tool's result. Agents call MCP tools
+by names such as `calc__add`, because models accept only letters, digits, `_` and `-`, and the run
+record shows that name for agent calls.
+
+Servers started by a command run as code on your machine, as custom tools do: a pipeline written during
+a run may not list them, and every MCP tool counts as code.
 
 ## Models
 

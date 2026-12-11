@@ -1,0 +1,308 @@
+"""MCP servers listed under ``mcp:``: a real server (tests/fixtures/mcp_echo_server.py, built on the
+official SDK) is started over stdio, or over streamable HTTP, and its tools are used by tool steps."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from orchestrator import PipelineError, RunFailed, run, validate
+from orchestrator.spec import load_yaml_text, parse_pipeline
+from orchestrator.validate import code_execution, problems
+
+pytest.importorskip("mcp", reason="needs the 'mcp' extra")
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SERVER = "mcp_echo_server.py"
+
+
+@pytest.fixture
+def mcp_pipeline(write_pipeline, tmp_path):
+    """write_pipeline with the test server copied beside the pipeline (commands run in its folder)."""
+    shutil.copy(FIXTURES / SERVER, tmp_path / SERVER)
+    return write_pipeline
+
+
+def run_quiet(pipeline, inputs=None):
+    return run(pipeline, inputs, runs_dir=pipeline.base_dir / "runs", echo=None)
+
+
+def server_processes() -> list[str]:
+    """Running processes started as ``<python> mcp_echo_server.py`` (the stdio tests' copies)."""
+    out = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if line.endswith(f" {SERVER}")]
+
+
+def test_mcp_tool_step(mcp_pipeline, tmp_path):
+    p = mcp_pipeline(f"""
+        name: mcp-add
+        mcp:
+          calc: {{command: [python, {SERVER}]}}
+        steps:
+          - id: sum
+            tool: calc.add
+            args: {{a: 2, b: 3}}
+          - id: hello
+            tool: calc.greet
+            args: {{name: Ada}}
+        outputs:
+          total: $sum.result
+          sum: $sum
+          hello: $hello
+    """)
+    result = run_quiet(p)
+    print(result.outputs)
+    assert result.outputs["total"] == 5
+    assert result.outputs["sum"] == {"result": 5}  # structuredContent, as the server sent it
+    assert result.outputs["hello"] == "Hello, Ada!"  # text content; the optional argument defaulted
+    calls = [json.loads(line) for line in (result.run_dir / "events.jsonl").open()]
+    assert [e["tool"] for e in calls if e["event"] == "tool_call"] == ["calc.add", "calc.greet"]
+    assert server_processes() == [], "the server must be closed when the run ends"
+
+
+def test_mcp_unknown_tool_is_validation_error(mcp_pipeline):
+    with pytest.raises(PipelineError) as exc:
+        validate(mcp_pipeline(f"""
+            name: mcp-unknown
+            mcp:
+              calc: {{command: [python, {SERVER}]}}
+            steps:
+              - id: diff
+                tool: calc.subtract
+                args: {{a: 2, b: 3}}
+        """))
+    print(exc.value)
+    assert "step 'diff': MCP server 'calc' has no tool 'subtract' (its tools: add, getenv, greet)" \
+        in exc.value.problems
+
+
+def test_mcp_wrong_args_are_validation_errors(mcp_pipeline):
+    with pytest.raises(PipelineError) as exc:
+        validate(mcp_pipeline(f"""
+            name: mcp-args
+            mcp:
+              calc: {{command: [python, {SERVER}]}}
+            steps:
+              - id: sum
+                tool: calc.add
+                args: {{a: 2, c: 3}}
+              - id: hello
+                tool: calc.greet
+                args: {{punctuation: "?"}}
+        """))
+    print(exc.value)
+    assert "step 'sum': tool 'calc.add' needs args: b" in exc.value.problems
+    assert "step 'sum': tool 'calc.add' has no args: c" in exc.value.problems
+    assert "step 'hello': tool 'calc.greet' needs args: name" in exc.value.problems
+
+
+def test_server_that_fails_to_start_is_a_validation_problem_with_its_stderr(tmp_path):
+    yaml_text = """
+        name: broken
+        mcp:
+          bad:
+            command:
+              - python
+              - -c
+              - "import sys; print('bad config: no token given', file=sys.stderr); sys.exit(3)"
+          missing: {command: [no-such-mcp-server-program]}
+        steps:
+          - {id: x, tool: bad.anything, args: {}}
+    """
+    found = problems(yaml_text, base_dir=tmp_path)
+    print("\n".join(found))
+    assert len(found) == 2, "a failed server is reported once, not again for each of its tools"
+    assert found[0].startswith("mcp.bad: MCP server 'bad' did not start: ")
+    assert "bad config: no token given" in found[0]
+    assert found[1].startswith("mcp.missing: MCP server 'missing' did not start: FileNotFoundError")
+
+
+def test_env_values_take_dollar_names_from_the_environment(mcp_pipeline, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_MCP_TOKEN", "s3cret-value")
+    p = mcp_pipeline(f"""
+        name: mcp-env
+        mcp:
+          calc:
+            command: [python, {SERVER}]
+            env: {{TOKEN: "Bearer $ORCH_TEST_MCP_TOKEN", PLAIN: "x$$y"}}
+        steps:
+          - {{id: token, tool: calc.getenv, args: {{name: TOKEN}}}}
+          - {{id: plain, tool: calc.getenv, args: {{name: PLAIN}}}}
+          - {{id: home, tool: calc.getenv, args: {{name: ORCH_TEST_MCP_TOKEN}}}}
+        outputs: {{token: $token.result, plain: $plain.result, inherited: $home.result}}
+    """)
+    result = run_quiet(p)
+    print(result.outputs)
+    assert result.outputs == {"token": "Bearer s3cret-value", "plain": "x$y",
+                              "inherited": ""}, "only env: and the SDK's safe defaults reach the server"
+    # the value is logged only where this pipeline's own step reads it back, never by the run itself
+    lines = (result.run_dir / "events.jsonl").read_text().splitlines()
+    assert [line for line in lines if "s3cret-value" in line and json.loads(line).get("path") != "token"
+            and json.loads(line)["event"] != "run_done"] == []
+
+
+def test_env_naming_an_unset_variable_is_a_problem_that_does_not_show_values(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORCH_TEST_MCP_UNSET", raising=False)
+    found = problems(f"""
+        name: mcp-env
+        mcp:
+          calc:
+            command: [python, {FIXTURES / SERVER}]
+            env: {{A: "$ORCH_TEST_MCP_UNSET"}}
+        steps:
+          - {{id: x, tool: calc.add, args: {{a: 1, b: 2}}}}
+    """, base_dir=tmp_path)
+    print(found)
+    assert found == ["mcp.calc: MCP server 'calc': env A uses $ORCH_TEST_MCP_UNSET, which is not set"]
+
+
+def test_tool_error_from_the_server_fails_the_step_with_its_message(mcp_pipeline, tmp_path):
+    p = mcp_pipeline(f"""
+        name: mcp-error
+        mcp:
+          calc: {{command: [python, {SERVER}]}}
+        steps:
+          - id: sum
+            tool: calc.add
+            args: {{a: not-a-number, b: 3}}
+          - id: never
+            value: 1
+    """)
+    with pytest.raises(RunFailed) as exc:
+        run_quiet(p)
+    print(exc.value)
+    assert exc.value.step == "sum"
+    assert "ToolError: Error executing tool add" in str(exc.value)
+    assert "valid integer" in str(exc.value)
+    assert server_processes() == [], "a failed run must not leave the server running"
+
+
+def test_sub_pipeline_opens_its_own_servers(mcp_pipeline, tmp_path):
+    mcp_pipeline(f"""
+        name: child
+        mcp:
+          calc: {{command: [python, {SERVER}]}}
+        inputs: {{n: integer}}
+        steps:
+          - {{id: twice, tool: calc.add, args: {{a: $inputs.n, b: $inputs.n}}}}
+        outputs: {{value: $twice.result}}
+    """, name="child.yaml")
+    p = mcp_pipeline("""
+        name: parent
+        steps:
+          - {id: sub, pipeline: child.yaml, inputs: {n: 21}}
+        outputs: {answer: $sub.value}
+    """)
+    assert run_quiet(p).outputs == {"answer": 42}
+    assert server_processes() == []
+
+
+def test_stdio_servers_count_as_code_and_generated_pipelines_may_not_start_them(mcp_pipeline):
+    child = f"""
+name: gen
+mcp:
+  calc: {{command: [python, {SERVER}]}}
+steps:
+  - {{id: sum, tool: calc.add, args: {{a: 1, b: 2}}}}
+"""
+    parsed = parse_pipeline(load_yaml_text(child))
+    print(code_execution(parsed))
+    assert code_execution(parsed) == [f"MCP server 'calc' (command python {SERVER})",
+                                      "step 'sum' (tool calc.add)"]
+    p = mcp_pipeline("""
+        name: runs-generated
+        inputs: {text: string}
+        steps:
+          - {id: sub, pipeline: $inputs.text}
+    """)
+    with pytest.raises(RunFailed) as exc:
+        run_quiet(p, {"text": child})
+    print(exc.value)
+    assert "a pipeline written during the run may not run code" in str(exc.value)
+    assert "MCP server 'calc'" in str(exc.value)
+
+
+def test_mcp_server_definitions_are_checked_when_parsing(write_pipeline):
+    cases = {
+        "calc: {command: [python, x.py], url: 'http://localhost:1/mcp'}":
+            "mcp.calc: an MCP server needs exactly one of 'command' (a list) or 'url'",
+        "calc: {}": "mcp.calc: an MCP server needs exactly one of 'command' (a list) or 'url'",
+        "calc: {command: []}": "mcp.calc: 'command' needs at least the program to run",
+        "calc: {url: 'http://localhost:1/mcp', env: {A: b}}":
+            "mcp.calc: 'env' applies only to servers started with 'command'",
+        "my.calc: {command: [python]}": "mcp: server names must be identifiers (letters, digits, _), "
+                                        "not 'my.calc'",
+    }
+    for servers, expected in cases.items():
+        with pytest.raises(PipelineError) as exc:
+            write_pipeline(f"""
+                name: bad-mcp
+                mcp:
+                  {servers}
+                steps:
+                  - {{id: v, value: 1}}
+            """)
+        print(exc.value)
+        assert exc.value.problems == [expected], servers
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_url_server_over_streamable_http(write_pipeline):
+    port = _free_port()
+    server = subprocess.Popen([sys.executable, str(FIXTURES / SERVER), "http", str(port)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        p = write_pipeline(f"""
+            name: mcp-http
+            mcp:
+              calc: {{url: "http://127.0.0.1:{port}/mcp"}}
+            steps:
+              - {{id: sum, tool: calc.add, args: {{a: 40, b: 2}}}}
+            outputs: {{total: $sum.result}}
+        """)
+        assert run_quiet(p).outputs == {"total": 42}
+    finally:
+        server.terminate()
+        server.wait(10)
+
+
+def test_server_that_does_not_answer_in_time_is_a_problem(tmp_path, monkeypatch):
+    from orchestrator import mcp_client
+
+    monkeypatch.setattr(mcp_client, "START_TIMEOUT", 1.0)  # the real limit is 20 s
+    started = time.time()
+    found = problems("""
+        name: slow
+        mcp:
+          slow:
+            command:
+              - python
+              - -c
+              - "import sys, time; print('warming up', file=sys.stderr, flush=True); time.sleep(60)"
+        steps:
+          - {id: x, tool: slow.anything, args: {}}
+    """, base_dir=tmp_path)
+    print(found, f"{time.time() - started:.1f}s")
+    assert len(found) == 1
+    assert found[0].startswith("mcp.slow: MCP server 'slow' did not start and list its tools within 1 s")
+    assert "warming up" in found[0]
+    assert time.time() - started < 10, "the server must be stopped, not waited for"

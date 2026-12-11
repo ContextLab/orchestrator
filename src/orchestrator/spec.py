@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .expr import ExprError, Expression, is_expression_value, value_expression
 from .types import Type, TypeSpecError, is_descriptor, parse_type
@@ -434,12 +434,31 @@ def _parse_inputs(raw: Any) -> dict[str, InputSpec]:
     return out
 
 
+class McpServer(_Base):
+    """An MCP server: a command to start (stdio) or the URL of a running one (streamable HTTP)."""
+
+    command: list[str] | None = None
+    url: str | None = None
+    env: dict[str, str] = Field(default_factory=dict)  # for commands; values may use $NAME
+
+    @model_validator(mode="after")
+    def _one_transport(self) -> McpServer:
+        if (self.command is None) == (self.url is None):
+            raise ValueError("an MCP server needs exactly one of 'command' (a list) or 'url'")
+        if self.command is not None and not self.command:
+            raise ValueError("'command' needs at least the program to run")
+        if self.url is not None and self.env:
+            raise ValueError("'env' applies only to servers started with 'command'")
+        return self
+
+
 class Pipeline(_Base):
     name: str
     description: str | None = None
     inputs: dict[str, InputSpec] = Field(default_factory=dict)
     models: dict[str, str] = Field(default_factory=dict)
     tools: dict[str, str] = Field(default_factory=dict)  # custom tool name -> "file.py:function"
+    mcp: dict[str, McpServer] = Field(default_factory=dict)  # server name -> how to reach it
     steps: list[StepBase]
     outputs: dict[str, Expression] = Field(default_factory=dict)
     base_dir: Path = Field(default_factory=Path.cwd)  # where relative file references resolve
@@ -464,6 +483,18 @@ class Pipeline(_Base):
             raise ValueError("'outputs' must map names to expressions")
         return {k: _expr(e, f"outputs.{k}") for k, e in v.items()}
 
+    @field_validator("mcp", mode="before")
+    @classmethod
+    def _mcp(cls, v: Any) -> Any:
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("must map server names to servers ({command: [...]} or {url: ...})")
+        bad = [k for k in v if not isinstance(k, str) or not IDENT.match(k)]
+        if bad:
+            raise ValueError(f"server names must be identifiers (letters, digits, _), not {bad[0]!r}")
+        return v
+
     @field_validator("models", "tools", mode="before")
     @classmethod
     def _str_map(cls, v: Any) -> dict[str, str]:
@@ -486,7 +517,7 @@ class Pipeline(_Base):
         return found
 
 
-TOP_LEVEL_KEYS = {"name", "description", "inputs", "models", "tools", "steps", "outputs"}
+TOP_LEVEL_KEYS = {"name", "description", "inputs", "models", "tools", "mcp", "steps", "outputs"}
 
 
 def parse_pipeline(data: Any, *, base_dir: Path | None = None, source: str | None = None) -> Pipeline:
