@@ -181,44 +181,64 @@ def test_run_tests_refuses_bad_args_and_paths(ctx):
         call(ctx, "run_tests", path="nothing_here")
 
 
-def test_run_tests_args_cannot_leave_the_workspace(ctx, tmp_path):
+def test_run_tests_args_cannot_leave_the_workspace_or_load_anything(ctx, tmp_path):
     write_tests(ctx)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("precious")
     (outside / "pytest.ini").write_text("[pytest]\n")
     ini = str(outside / "pytest.ini")
-    for args, message in [([".."], "outside the workspace"), (["../outside"], "outside the workspace"),
-                          (["test_sample.py::test_ok", str(outside)], "outside the workspace"),
-                          (["--rootdir=.."], "--rootdir is not allowed"),
-                          (["--rootdir", ".."], "--rootdir is not allowed"),
-                          ([f"--basetemp={outside}"], "--basetemp is not allowed"),
-                          (["--basetemp", str(outside)], "--basetemp is not allowed"),
-                          (["-c", ini], "-c is not allowed"),
-                          ([f"-c{ini}"], "-c is not allowed"),
-                          (["--config-file", ini], "--config-file is not allowed"),
-                          (["--confcutdir=.."], "--confcutdir is not allowed"),
-                          (["-o", f"cache_dir={outside}"], "-o is not allowed"),
-                          (["--cache-dir", str(outside)], "--cache-dir is not allowed"),
-                          (["-p", "os"], "-p is not allowed"),
-                          (["--import-mode=importlib"], "--import-mode is not allowed"),
-                          (["--junitxml", "x.xml"], "--junitxml is not allowed")]:
-        with pytest.raises(ToolError, match=message):
+    refused = [
+        # paths outside the workspace
+        [".."], ["../outside"], ["test_sample.py::test_ok", str(outside)],
+        # path-taking options, in every spelling
+        ["--rootdir=.."], ["--rootdir", ".."], [f"--basetemp={outside}"], ["--basetemp", str(outside)],
+        ["-c", ini], [f"-c{ini}"], ["--config-file", ini], ["--confcutdir=.."], ["--cache-dir", str(outside)],
+        ["--import-mode=importlib"], ["--junitxml", "x.xml"], ["--ignore=.."], ["--ignore", ".."],
+        # clusters, prefixes and code-loading or file-writing options
+        ["-qo", "cache_dir=x"], ["-qo", f"cache_dir={outside}"], ["-o", f"cache_dir={outside}"], ["-qpos"],
+        ["-p", "os"], ["-pos"], ["-qc/x"], ["-xo"], ["--log=/x"], ["--junit=/x/y"], ["--debug"],
+        ["--debug=/x/y"], ["--pdbcls=os:x"], ["--override-ini=cache_dir=x"], ["--"],
+        # allowed options with values they must not take
+        ["--maxfail", "x"], ["--maxfail=x"], ["--tb", "../x"], ["--tb=bogus"], ["-r", "../x"],
+        ["--durations", "-1"], ["-k"], ["--maxfail"],
+    ]
+    for args in refused:
+        with pytest.raises(ToolError, match="outside the workspace|not allowed in args"):
             call(ctx, "run_tests", args=args)
+    assert {p.name for p in outside.iterdir()} == {"keep.txt", "pytest.ini"}
     assert (outside / "keep.txt").read_text() == "precious", "the folder outside must survive"
+    assert not (ctx.workspace / "x").exists() and not (ctx.workspace / "cache_dir=x").exists()
 
 
-def test_run_tests_allows_ordinary_options(ctx):
-    write_tests(ctx)
-    out = call(ctx, "run_tests", args=["-q", "-x", "--maxfail", "5", "-k", "test_ok",
-                                       "test_sample.py::test_ok"])
-    assert out["passed"] == 1
+def test_run_tests_refusal_lists_what_is_allowed(ctx):
+    with pytest.raises(ToolError, match=r"run_tests accepts only .*--maxfail N.*--tb auto"):
+        call(ctx, "run_tests", args=["--debug"])
+
+
+COLLECT_ONLY = (["--co"], ["--collect-only"])
+
+
+@pytest.mark.parametrize("args", [
+    ["-q"], ["-qx"], ["-vv"], ["-x", "-s", "-l"], ["-k", "test_one or test_two and not nothing"],
+    ["-ktest_one"], ["-m", "not slow"], ["--maxfail=1"], ["--maxfail", "5"], ["--tb", "short"],
+    ["--tb=no"], ["-rA"], ["-r", "fE"], ["--durations", "3"], ["--durations=0"], ["--no-header"],
+    ["-p", "no:cacheprovider"], ["--co"], ["--collect-only"], ["--lf"], ["--ff"], ["--sw"],
+    ["test_one.py::test_one"], ["-k", "test_one", "test_one.py"],
+])
+def test_run_tests_allows_the_listed_options(ctx, args):
+    (ctx.workspace / "test_one.py").write_text("def test_one():\n    assert True\n")
+    out = call(ctx, "run_tests", args=args)
+    print(args, "->", out)
+    if args not in COLLECT_ONLY:  # collection only runs nothing
+        assert (out["passed"], out["failed"], out["errors"]) == (1, 0, 0)
+
 
 
 def test_run_tests_bad_option_is_a_tool_error(ctx):
     write_tests(ctx)
     with pytest.raises(ToolError, match="pytest"):
-        call(ctx, "run_tests", args=["--no-such-option"])
+        call(ctx, "run_tests", args=["no_such_test_file.py"])
 
 
 def test_run_tests_timeout_is_a_tool_error(ctx):

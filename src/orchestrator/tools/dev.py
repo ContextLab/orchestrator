@@ -195,26 +195,57 @@ async def run_notebook(path: str, timeout: float = 600, *, context: ToolContext)
     return {"cells": cells, "ok": not failed}
 
 
-# options that take a path or load code/config from elsewhere, or that write files: refused, since they
-# cannot be confined reliably (run_tests sets the JUnit file and cache itself)
-_REFUSED_OPTIONS = ("--rootdir", "--basetemp", "--config-file", "--confcutdir", "--override-ini",
-                    "--import-mode", "--junitxml", "--junit-xml", "--cache-dir", "--pyargs", "--log-file",
-                    "--report-log", "--resultlog", "--result-log", "--junit-prefix")
-_REFUSED_SHORT = ("-c", "-o", "-p")  # -c FILE, -o ini=value, -p PLUGIN (also attached: -cFILE)
+# The pytest options run_tests accepts. Anything else is refused: options can load plugins, write
+# files or point pytest outside the workspace, and a denylist misses clusters (-qo) and prefixes (--log=).
+ALLOWED_PYTEST_ARGS = (
+    "-q -v -x -s -l (or clusters of these such as -qx, -vv); -k EXPR and -m EXPR (also -kEXPR); "
+    "--maxfail N; -r CHARS; --tb auto|long|short|line|native|no; --durations N; --lf; --ff; --co; "
+    "--collect-only; --sw; --stepwise; --no-header; -p no:cacheprovider; and test paths or node ids "
+    "inside the workspace")
+_FLAGS = {"--lf", "--ff", "--co", "--collect-only", "--sw", "--stepwise", "--no-header"}
+_TB_STYLES = {"auto", "long", "short", "line", "native", "no"}
+_CLUSTER = re.compile(r"-[qvxsl]+\Z")
+_INTEGER = re.compile(r"[0-9]+\Z")
+_LETTERS = re.compile(r"[A-Za-z]+\Z")
 
 
-def _checked_arg(context: ToolContext, arg: str) -> None:
-    """Refuse a pytest option that takes a path or plugin, and a positional outside the workspace."""
-    if arg.startswith("--"):
-        name = arg.split("=", 1)[0]
-        if name in _REFUSED_OPTIONS:
-            raise ToolError(f"option {name} is not allowed in args: run_tests sets the results file and "
-                            "stays in the workspace; remove it")
-    elif arg.startswith(_REFUSED_SHORT):
-        raise ToolError(f"option {arg[:2]} is not allowed in args: it names a config file, ini value or "
-                        "plugin outside run_tests' control; remove it")
-    elif not arg.startswith("-"):
-        context.path(arg.split("::")[0])  # raises "outside the workspace"
+def _checked_args(context: ToolContext, args: list[str]) -> None:
+    """Refuse any argument not on the allowlist; a test path must stay inside the workspace."""
+    def refuse(arg: str) -> ToolError:
+        return ToolError(f"argument '{arg}' is not allowed in args: run_tests accepts only "
+                         f"{ALLOWED_PYTEST_ARGS}; remove or replace it")
+
+    def value_ok(option: str, value: str) -> bool:
+        if option in ("-k", "-m"):
+            return True  # an expression, never a path
+        if option in ("--maxfail", "--durations"):
+            return bool(_INTEGER.match(value))
+        if option == "-r":
+            return bool(_LETTERS.match(value))
+        if option == "--tb":
+            return value in _TB_STYLES
+        return option == "-p" and value == "no:cacheprovider"
+
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in _FLAGS or _CLUSTER.match(arg):
+            continue
+        if not arg.startswith("-"):
+            context.path(arg.split("::")[0])  # raises "outside the workspace"
+            continue
+        if arg in ("-k", "-m", "--maxfail", "--durations", "-r", "--tb", "-p"):  # value is the next argument
+            if i >= len(args) or not value_ok(arg, args[i]):
+                raise refuse(arg if i >= len(args) else f"{arg} {args[i]}")
+            i += 1
+        elif arg[:2] in ("-k", "-m", "-r", "-p") and value_ok(arg[:2], arg[2:]):
+            continue
+        elif arg.partition("=")[0] in ("--maxfail", "--durations", "--tb") and "=" in arg \
+                and value_ok(*arg.split("=", 1)):
+            continue
+        else:
+            raise refuse(arg)
 
 
 def _junit_results(xml_path: Path) -> RunTestsResult:
@@ -241,26 +272,30 @@ async def run_tests(path: str = ".", args: list[str] | None = None, *,
 
     Returns ``{passed, failed, errors, skipped, failures: [{test, message}]}``; ``errors`` includes
     collection errors and fixture errors, and ``failures`` lists the failed and errored tests (at most
-    50, messages cut at 1 000 characters). ``args`` are extra pytest options such as ``["-k", "login"]``
-    (positional arguments must stay inside the workspace; options that take a path or plugin,
-    such as ``--rootdir``, ``--basetemp``, ``-c``, ``-o``, ``-p`` and ``--junitxml``, are refused).
+    50, messages cut at 1 000 characters). ``args`` are extra pytest options from a fixed list:
+    ``-q -v -x -s -l`` (and clusters such as ``-qx``), ``-k EXPR``, ``-m EXPR``, ``--maxfail N``,
+    ``-r CHARS``, ``--tb STYLE``,
+    ``--durations N``, ``--lf``, ``--ff``, ``--co``, ``--collect-only``, ``--sw``, ``--stepwise``,
+    ``--no-header`` and ``-p no:cacheprovider``; anything else is refused, and the remaining arguments
+    are test paths or node ids that must stay inside the workspace.
     The tests run as you, limited by the step's shell timeout."""
     lazy_import("pytest", "build", "running tests")
     args = args or []
     target = context.path(path)
     if not target.exists():
         raise ToolError(f"no such file or folder: {path}: check the path with list_files")
-    for arg in args:
-        _checked_arg(context, arg)
+    _checked_args(context, args)
     with tempfile.TemporaryDirectory() as tmp:
         xml_path = Path(tmp) / "junit.xml"
         result = await run_process(
-            [sys.executable, "-m", "pytest", f"--junitxml={xml_path}", "-p", "no:cacheprovider", *args,
+            [sys.executable, "-m", "pytest", f"--junitxml={xml_path}", *args,
              str(target)], context.workspace, context.shell_timeout)
         if result["timed_out"]:
             raise ToolError(f"pytest timed out after {context.shell_timeout:.0f}s: run fewer tests with "
                             "path or args such as ['-k', 'name']")
-        if not xml_path.exists():  # pytest stopped before running (usage error, crash, interrupted)
+        # exit 0 passed, 1 failed, 2 interrupted (collection errors: in the XML), 5 nothing collected;
+        # 3 (internal error) and 4 (usage error) write an empty file that is not an answer
+        if not xml_path.exists() or result["exit_code"] not in (0, 1, 2, 5):
             detail = _truncate((result["stderr"] + result["stdout"]).strip(), 2_000)
             raise ToolError(f"pytest produced no results (exit code {result['exit_code']}): {detail}: "
                             "fix the arguments or the test setup")
