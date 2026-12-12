@@ -405,3 +405,72 @@ def test_notify_live_webhook(ctx, config, monkeypatch):
 
 def test_neither_is_a_code_tool():
     assert not {"ask_human", "notify"} & CODE_TOOLS
+
+
+_TWO = """
+import asyncio, json
+from pathlib import Path
+from orchestrator.tools import BUILTIN_TOOLS, ToolContext
+
+async def main():
+    ctx = ToolContext(Path('.'), shell_timeout=30)
+    ask = BUILTIN_TOOLS['ask_human'].fn
+    a, b = await asyncio.gather(ask(ctx, question='Question A?', choices=['red', 'green', 'blue']),
+                                ask(ctx, question='Question B?'))
+    print(json.dumps({'a': a, 'b': b}))
+
+asyncio.run(main())
+"""
+
+
+def test_concurrent_asks_are_put_one_after_another_each_answer_to_its_own_question():
+    master, slave = pty.openpty()
+
+    def adopt():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen([sys.executable, "-c", _TWO], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=adopt, text=True)
+    seen, answered, snapshots = b"", 0, []
+    deadline = time.monotonic() + 30
+    try:
+        while proc.poll() is None and time.monotonic() < deadline:
+            if not select.select([master], [], [], 0.1)[0]:
+                continue
+            try:
+                seen += os.read(master, 4096)
+            except OSError:
+                break
+            if seen.rstrip().endswith(b">") and answered == len(snapshots):
+                time.sleep(0.3)  # a second question printed now would show up: they must not overlap
+                while select.select([master], [], [], 0.2)[0]:
+                    seen += os.read(master, 4096)
+                snapshots.append(seen.decode())
+                last = seen.decode().rsplit("Question", 1)[1]
+                os.write(master, b"2\n" if last.startswith(" A") else b"bravo\n")
+                answered += 1
+        out, errs = proc.communicate(timeout=20)
+    finally:
+        proc.kill()
+        os.close(master)
+        os.close(slave)
+    print(seen.decode(errors="replace"), errs)
+    assert json.loads(out.strip().splitlines()[-1]) == {"a": {"answer": "green"}, "b": {"answer": "bravo"}}
+    first = snapshots[0]
+    assert ("Question A?" in first) != ("Question B?" in first), "both prompts were on screen at once"
+
+
+def test_ask_human_strips_bidi_controls_and_flattens_choices():
+    result, screen = _ask_in_pty({"question": "Go\u202e?", "choices": ["a\nb", "c\u2066d"]}, ["1"])
+    assert result == {"ok": {"answer": "a b"}}
+    assert "\u202e" not in screen and "\u2066" not in screen and "2) cd" in screen
+
+
+def test_notify_config_line_breaks_and_port_465(ctx, config):
+    config("m:\n  smtp:\n    host: h\n    from: \"a@b.c\\nBcc: x@y.z\"\n    to: d@e.f\n")
+    assert "'from'" in err("notify", ctx, channel="m", message="hi")
+    config("m:\n  smtp:\n    host: h\n    from: a@b.c\n    to: [\"d@e.f\", \"g@h.i\\r\\nX: 1\"]\n")
+    assert "'to'" in err("notify", ctx, channel="m", message="hi")
+    config("m:\n  smtp:\n    host: h\n    port: 465\n    from: a@b.c\n    to: d@e.f\n")
+    assert "465" in err("notify", ctx, channel="m", message="hi")

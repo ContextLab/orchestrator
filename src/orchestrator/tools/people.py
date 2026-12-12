@@ -39,6 +39,8 @@ CODE: set[str] = set()
 
 MAX_TRIES = 3  # answers ask_human accepts before it gives up
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but newline and tab: no escape sequences
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")  # text-direction controls can fake prompt lines
+_ASKING = threading.Lock()  # one question on the terminal at a time (parallel tool calls, steps)
 
 
 # ------------------------------------------------------------------ ask_human
@@ -123,30 +125,43 @@ def _converse(fd: int, question: str, choices: list[str] | None, timeout: float,
     raise ToolError(f"no answer after {MAX_TRIES} tries: ask again")
 
 
+def _ask(question: str, choices: list[str] | None, timeout: float, stop: threading.Event) -> str:
+    """The whole exchange, in a worker thread: wait for our turn, open the terminal, ask, close it."""
+    while not _ASKING.acquire(timeout=0.2):
+        if stop.is_set():
+            raise ToolError("ask_human was cancelled before an answer arrived")
+    try:
+        fd, owned = _terminal()
+        try:
+            return _converse(fd, question, choices, timeout, stop)
+        finally:
+            if owned:
+                os.close(fd)
+    finally:
+        _ASKING.release()
+
+
 async def ask_human(question: str, choices: list[str] | None = None, *,
                     context: ToolContext) -> AskHumanResult:
     """Ask the person at the terminal a question and return ``{answer}``. With ``choices`` the answer
     is validated: they are shown numbered, the person types a number or the exact text, and the
     answer returned is the choice's text (a wrong answer is asked again, up to 3 tries). Without
-    choices any non-empty text is accepted. Waits up to the step's shell timeout. Needs an
-    interactive run: with no terminal it is an error straight away."""
-    question = _CONTROL.sub("", question).strip()
+    choices any non-empty text is accepted. Waits up to the step's shell timeout for each question;
+    questions asked at the same time are put one after another. Needs an interactive run: with no
+    terminal it is an error straight away."""
+    question = _BIDI.sub("", _CONTROL.sub("", question)).strip()
     if not question:
         raise ToolError("question is empty: say what to ask the person")
     if choices is not None:
-        choices = [_CONTROL.sub("", c).strip() for c in choices]
+        choices = [" ".join(_BIDI.sub("", _CONTROL.sub("", c)).split()) for c in choices]
         if not choices or any(not c for c in choices) or len(set(choices)) != len(choices):
             raise ToolError("choices must be a non-empty list of distinct, non-empty texts: fix the "
                             "list, or leave choices out to take free text")
-    fd, owned = _terminal()
     stop = threading.Event()
     try:
-        answer = await asyncio.to_thread(_converse, fd, _truncate(question), choices,
-                                         context.shell_timeout, stop)
+        answer = await asyncio.to_thread(_ask, _truncate(question), choices, context.shell_timeout, stop)
     finally:
         stop.set()
-        if owned:
-            os.close(fd)
     return {"answer": answer}
 
 
@@ -263,6 +278,12 @@ def _send_mail(channel: str, spec: dict[str, Any], message: str, subject: str | 
                         "the clear: set starttls: true")
     username = _env(user_env, channel, "username_env") if user_env else None
     password = _env(pass_env, channel, "password_env") if pass_env else None
+    if port == 465:
+        raise ToolError(f"channel '{channel}': port 465 (implicit TLS) is not supported: use port 587 "
+                        "with starttls: true")
+    for key, text in (("from", spec["from"]), *(("to", r) for r in recipients)):
+        if any(c in text for c in "\r\n"):
+            raise ToolError(f"channel '{channel}': '{key}' contains a line break: write one plain address")
     mail = EmailMessage()
     mail["From"], mail["To"] = spec["from"], ", ".join(recipients)
     mail["Subject"] = re.sub(r"\s+", " ", subject or "orchestrator notification").strip()[:200]
