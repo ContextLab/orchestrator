@@ -84,12 +84,13 @@ BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
 _TEX_ENV = {"openout_any": "p"}  # TeX may not write outside the working folder (it can still read files)
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
-# a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
-# latexmk builds a shell command line from the file name, which then reaches bibtex/biber too
+# a .tex name TeX reads as a file name: its command line is TeX input, so \, %, quotes and the like
+# would be read as something else
 _TEX_NAME = re.compile(r"[\w.+ -]+")
+# a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
 _FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
-_TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra latexmk", "conda": "texlive-core"}
-_LATEXMK_ENGINE_FLAG = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
+_TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra", "conda": "texlive-core"}
+_TEX_TOOL_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-binaries", "conda": "texlive-core"}
 _LATEX_ERROR = re.compile(r"^(.+?):(\d+): (.*)$")
 
 
@@ -416,13 +417,12 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
                         context: ToolContext) -> CompileLatexResult:
     """Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files stay there too).
 
-    ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. With latexmk installed it runs the passes
-    and bibliography tool the document needs; without it the engine runs, then bibtex (or biber if the
-    document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
-    ``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
-    escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
-    but it can read any file the user can. The file name may use only letters, digits, spaces and
-    ``. _ + -``.
+    ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
+    the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
+    twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
+    tool and ``none`` skips it. No program runs through a shell, shell escape is off and TeX may not
+    write outside the workspace, but it can read any file the user can. The file name may use only
+    letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -432,36 +432,33 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     engine_path = system_program(engine, **_TEX_INSTALL)
     tex = _existing_file(context, path)
     if not _TEX_NAME.fullmatch(tex.name):
-        raise ToolError(f"the file name {tex.name!r} has characters a shell would read (only letters, "
-                        "digits, spaces and . _ + - are allowed): rename the file and compile again")
-    latexmk = shutil.which("latexmk")
+        raise ToolError(f"the file name {tex.name!r} has characters TeX would not read as a file name "
+                        "(only letters, digits, spaces and . _ + - are allowed): rename the file and "
+                        "compile again")
     pdf = tex.with_suffix(".pdf")
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one
     tex.with_suffix(".log").unlink(missing_ok=True)
     cwd = tex.parent
-    if latexmk:
-        # -norc: an rc file (in the workspace or the user's) is Perl that latexmk would run
-        argv = [latexmk, "-norc", _LATEXMK_ENGINE_FLAG[engine],
-                f"-{engine}={engine} {' '.join(_TEX_FLAGS)} %O %S"]
-        if bibliography == "none":
-            argv.append("-bibtex-")
-        await _tex([*argv, f"./{tex.name}"], context, cwd)  # ./ so a name like -x.tex is not an option
-    else:
-        run = [engine_path, *_TEX_FLAGS, f"./{tex.name}"]
-        await _tex(run, context, cwd)
-        errors, _ = _latex_log(tex, context.workspace)
-        if not errors and bibliography != "none":
-            tool = bibliography if bibliography != "auto" else (
-                "biber" if tex.with_suffix(".bcf").exists() else
-                "bibtex" if "\\bibdata" in _read_aux(tex) else None)
-            if tool:
-                program = system_program(tool, brew=tool if tool == "biber" else "--cask mactex-no-gui",
-                                         apt=tool if tool == "biber" else "texlive-binaries",
-                                         conda=tool if tool == "biber" else "texlive-core")
-                await _tex([program, f"./{tex.stem}"], context, cwd)
-                await _tex(run, context, cwd)
-        if not errors:
+    # argv lists, never a shell; ./ so that a name like -x.tex is not read as an option
+    run = [engine_path, *_TEX_FLAGS, f"./{tex.name}"]
+    await _tex(run, context, cwd)
+    errors, _ = _latex_log(tex, context.workspace)
+    if not errors:
+        tool = None if bibliography == "none" else bibliography if bibliography != "auto" else (
+            "biber" if tex.with_suffix(".bcf").exists() else
+            "bibtex" if "\\bibdata" in _read_aux(tex) else None)
+        helpers = []
+        if tool:
+            helpers.append([system_program(tool, **({"brew": "biber", "apt": "biber", "conda": "biber"}
+                                                    if tool == "biber" else _TEX_TOOL_INSTALL)),
+                            f"./{tex.stem}"])
+        if tex.with_suffix(".idx").exists():  # only the document's own index (\makeindex)
+            helpers.append([system_program("makeindex", **_TEX_TOOL_INSTALL), f"./{tex.stem}.idx"])
+        for argv in helpers:
+            await _tex(argv, context, cwd)
+        if helpers:  # one pass to read what they made
             await _tex(run, context, cwd)
+        await _tex(run, context, cwd)  # and one to settle references
     errors, warnings = _latex_log(tex, context.workspace)
     if not pdf.exists():
         detail = "; ".join(f"{e['file']}:{e['line']}: {e['message']}" for e in errors[:3]) or \
@@ -506,5 +503,5 @@ EXTRAS: dict[str, tuple[str, ...]] = {
 PROGRAMS: dict[str, tuple[str, ...]] = {
     "convert_document": ("pandoc",),
     "markdown_to_pdf": ("pandoc", "pdflatex"),
-    "compile_latex": ("pdflatex", "xelatex", "lualatex", "latexmk", "bibtex", "biber"),
+    "compile_latex": ("pdflatex", "xelatex", "lualatex", "bibtex", "biber", "makeindex"),
 }

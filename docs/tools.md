@@ -841,17 +841,16 @@ Read PDFs, Word files and tables; convert documents; compile LaTeX.
 
 Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files stay there too).
 
-``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. With latexmk installed it runs the passes
-and bibliography tool the document needs; without it the engine runs, then bibtex (or biber if the
-document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
-``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
-escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
-but it can read any file the user can. The file name may use only letters, digits, spaces and
-``. _ + -``.
+``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
+the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
+twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
+tool and ``none`` skips it. No program runs through a shell, shell escape is off and TeX may not
+write outside the workspace, but it can read any file the user can. The file name may use only
+letters, digits, spaces and ``. _ + -``.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 
-**Programs:** `pdflatex`, `xelatex`, `lualatex`, `latexmk`, `bibtex`, `biber`  
+**Programs:** `pdflatex`, `xelatex`, `lualatex`, `bibtex`, `biber`, `makeindex`  
 **Runs code as you.**
 
 | parameter | type | required | default |

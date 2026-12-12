@@ -382,8 +382,8 @@ def test_compile_latex_resolves_citations(ctx):
     assert "[?]" not in text and "Knuth" in text
 
 
-def test_compile_latex_without_latexmk(ctx, tmp_path, monkeypatch):
-    """The engine + bibtex + engine x2 path, with only those programs on PATH."""
+def test_compile_latex_needs_only_the_engine_and_bibtex(ctx, tmp_path, monkeypatch):
+    """engine + bibtex + engine x2, with only those programs on PATH."""
     for prog in ("pdflatex", "bibtex"):
         need(prog, NEEDS_TEX)
     bin_dir = tmp_path / "bin"
@@ -394,7 +394,6 @@ def test_compile_latex_without_latexmk(ctx, tmp_path, monkeypatch):
     (ctx.workspace / "refs.bib").write_text(BIB)
     with monkeypatch.context() as m:
         m.setenv("PATH", str(bin_dir))
-        assert shutil.which("latexmk") is None
         out = call(ctx, "compile_latex", path="paper.tex")
     assert out["errors"] == []
     assert "[?]" not in pdftotext(ctx.workspace / "paper.pdf")
@@ -419,25 +418,40 @@ def test_compile_latex_shell_escape_is_off(ctx):
     assert not (ctx.workspace / "pwned").exists()
 
 
-@pytest.mark.parametrize("rc", ["latexmkrc", ".latexmkrc"])
-def test_compile_latex_does_not_run_a_latexmkrc_in_the_workspace(ctx, rc):
-    """latexmk evaluates its rc files as Perl: one in the workspace would run code. Skips without
-    latexmk, the only program that reads them."""
+def test_compile_latex_runs_makeindex_for_an_index(ctx):
     need("pdflatex", NEEDS_TEX)
-    if shutil.which("latexmk") is None:
-        pytest.skip("latexmk is not installed, so no rc file can be read")
-    (ctx.workspace / rc).write_text('open(my $f, ">", "rc_ran"); close $f;\n')
-    (ctx.workspace / "d.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    result = call(ctx, "compile_latex", path="d.tex")
-    print(result)
-    assert result["pdf"] == "d.pdf" and not (ctx.workspace / "rc_ran").exists()
+    need("makeindex", NEEDS_TEX)
+    (ctx.workspace / "ix.tex").write_text(
+        "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n"
+        "Zebras\\index{zebra} are striped.\n\\printindex\n\\end{document}\n")
+    out = call(ctx, "compile_latex", path="ix.tex")
+    text = pdftotext(ctx.workspace / "ix.pdf")
+    print(out, text)
+    assert out["errors"] == [] and "Index" in text and "zebra, 1" in text
+
+
+def test_compile_latex_runs_no_command_named_by_a_file_the_document_writes(ctx):
+    """An ordinarily named document writes an index file whose name holds a backtick command; a
+    build tool that puts such names into a shell command line (as latexmk did) would run it."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "doc.tex").write_text(
+        "\\documentclass{article}\n\\newwrite\\f\n"
+        "\\immediate\\openout\\f=\"x`touch marker`.idx\"\n"
+        "\\immediate\\write\\f{\\string\\indexentry{x}{1}}\n\\immediate\\closeout\\f\n"
+        "\\begin{document}x\\end{document}\n")
+    result = call(ctx, "compile_latex", path="doc.tex")
+    print(result, sorted(p.name for p in ctx.workspace.iterdir()))
+    assert result["pdf"] == "doc.pdf"
+    assert (ctx.workspace / "x`touch marker`.idx").exists(), "the test document wrote its file"
+    assert not (ctx.workspace / "marker").exists()
 
 
 @pytest.mark.parametrize("name", ["a`touch marker`.tex", "a$(touch marker).tex", 'a";touch marker;".tex',
                                   "a;touch marker.tex", "a|b.tex", "a&b.tex", "a<b.tex", "a\\b.tex",
                                   "a\nb.tex"])
 def test_compile_latex_refuses_file_names_a_shell_would_read(ctx, name):
-    """latexmk puts the file name into a shell command line: a backtick in it ran a command."""
+    """TeX reads its command line as TeX input; a name with these characters could be read as
+    something other than a file name (latexmk, used before, also ran a backtick command in it)."""
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / name).write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
     with pytest.raises(ToolError, match=r"rename the file"):
