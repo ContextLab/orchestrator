@@ -85,6 +85,8 @@ _TEX_ENV = {"openout_any": "p"}  # TeX may not write outside the working folder 
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
 # a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
+# latexmk builds a shell command line from the file name, which then reaches bibtex/biber too
+_TEX_NAME = re.compile(r"[\w.+ -]+")
 _FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
 _TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra latexmk", "conda": "texlive-core"}
 _LATEXMK_ENGINE_FLAG = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
@@ -419,7 +421,8 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
     ``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
     escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
-    but it can read any file the user can.
+    but it can read any file the user can. The file name may use only letters, digits, spaces and
+    ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -428,6 +431,9 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         raise ToolError(f"unknown bibliography '{bibliography}': use one of {', '.join(BIBLIOGRAPHY_MODES)}")
     engine_path = system_program(engine, **_TEX_INSTALL)
     tex = _existing_file(context, path)
+    if not _TEX_NAME.fullmatch(tex.name):
+        raise ToolError(f"the file name {tex.name!r} has characters a shell would read (only letters, "
+                        "digits, spaces and . _ + - are allowed): rename the file and compile again")
     latexmk = shutil.which("latexmk")
     pdf = tex.with_suffix(".pdf")
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one

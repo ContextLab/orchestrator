@@ -433,6 +433,26 @@ def test_compile_latex_does_not_run_a_latexmkrc_in_the_workspace(ctx, rc):
     assert result["pdf"] == "d.pdf" and not (ctx.workspace / "rc_ran").exists()
 
 
+@pytest.mark.parametrize("name", ["a`touch marker`.tex", "a$(touch marker).tex", 'a";touch marker;".tex',
+                                  "a;touch marker.tex", "a|b.tex", "a&b.tex", "a<b.tex", "a\\b.tex",
+                                  "a\nb.tex"])
+def test_compile_latex_refuses_file_names_a_shell_would_read(ctx, name):
+    """latexmk puts the file name into a shell command line: a backtick in it ran a command."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / name).write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError, match=r"rename the file"):
+        call(ctx, "compile_latex", path=name)
+    assert not (ctx.workspace / "marker").exists()
+    assert sorted(p.name for p in ctx.workspace.iterdir()) == [name], "nothing ran"
+
+
+def test_compile_latex_takes_ordinary_names_with_spaces_and_plus(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "my paper+v2.tex").write_text(
+        "\\documentclass{article}\\begin{document}x\\end{document}\n")
+    assert call(ctx, "compile_latex", path="my paper+v2.tex")["pdf"] == "my paper+v2.pdf"
+
+
 def test_compile_latex_takes_a_file_whose_name_starts_with_a_dash(ctx):
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / "-d.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")

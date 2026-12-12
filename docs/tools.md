@@ -846,7 +846,8 @@ and bibliography tool the document needs; without it the engine runs, then bibte
 document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
 ``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
 escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
-but it can read any file the user can.
+but it can read any file the user can. The file name may use only letters, digits, spaces and
+``. _ + -``.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 
