@@ -122,12 +122,14 @@ async def _guard_response(response: Any) -> None:
     blocked, whatever the name resolved to when it was checked (DNS rebinding)."""
     stream = response.extensions.get("network_stream")
     server = stream.get_extra_info("server_addr") if stream is not None else None
-    if server:
-        try:
-            _refuse_blocked_address(str(server[0]), response.request.url.host)
-        except ToolError:
-            await response.aclose()
-            raise
+    try:
+        if not server:  # fail closed: an answer from an address that cannot be checked is refused
+            raise ToolError(f"the address {response.request.url.host} connected to could not be "
+                            "verified, so its answer is refused: try again, or without a proxy")
+        _refuse_blocked_address(str(server[0]), response.request.url.host)
+    except ToolError:
+        await response.aclose()
+        raise
 
 
 @contextlib.asynccontextmanager
@@ -476,6 +478,14 @@ async def _launch(context: ToolContext, pw_api: Any) -> None:
     context.browser.update(playwright=playwright, browser=browser, page=page)
 
 
+async def _check_frames(page: Any) -> None:
+    """Refuse when the page or any of its frames is at a refused address."""
+    for frame_url in [page.url, *(f.url for f in page.frames)]:
+        parts = urllib.parse.urlsplit(frame_url)
+        if parts.scheme in ("http", "https"):
+            await _refuse_metadata_host(parts.hostname or "")
+
+
 async def _settle(page: Any, pw_api: Any, context: ToolContext) -> None:
     """Wait for the page's network activity to calm down, but never fail or wait long for it."""
     with contextlib.suppress(pw_api.Error):
@@ -522,12 +532,7 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
                 await _settle(page, pw_api, context)
             elif action == "type":
                 await page.fill(selector, text)
-            # a redirect is not routed again: check where the page and its frames ended up before
-            # reading anything
-            for frame_url in [page.url, *(f.url for f in page.frames)]:
-                parts = urllib.parse.urlsplit(frame_url)
-                if parts.scheme in ("http", "https"):
-                    await _refuse_metadata_host(parts.hostname or "")
+            await _check_frames(page)  # before reading anything: a redirect is not routed again
             result_text = None
             if action == "text":
                 locator = page.locator(selector) if selector else page.locator("body")
@@ -535,8 +540,15 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
             if shot is not None:
                 shot.parent.mkdir(parents=True, exist_ok=True)
                 await page.screenshot(path=str(shot))
-            return {"url": page.url, "title": await page.title(), "text": result_text,
-                    "screenshot": output if shot is not None else None}
+            result = {"url": page.url, "title": await page.title(), "text": result_text,
+                      "screenshot": output if shot is not None else None}
+            try:  # and again after: the page may have navigated while it was read
+                await _check_frames(page)
+            except ToolError:
+                if shot is not None:
+                    shot.unlink(missing_ok=True)
+                raise
+            return result
         except pw_api.Error as exc:
             what = f" on '{selector}'" if selector and action in ("click", "type", "text") else ""
             raise ToolError(f"browser {action}{what} failed: {str(exc).splitlines()[0]}: check the "

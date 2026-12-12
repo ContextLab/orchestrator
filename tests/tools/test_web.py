@@ -737,3 +737,14 @@ def test_download_file_never_writes_through_a_part_symlink(ctx, server, tmp_path
     assert (ctx.workspace / "big.bin").stat().st_size == 3_000_000
     assert sorted(p.name for p in ctx.workspace.iterdir()) == ["big.bin", "big.bin.part"], \
         "no temporary file may be left beside the download"
+
+
+def test_an_answer_whose_connected_address_is_unknown_is_refused():
+    """Fail closed: a response that carries no connection (so no address to check) is refused."""
+    import httpx
+
+    from orchestrator.tools.web import _guard_response
+
+    response = httpx.Response(200, request=httpx.Request("GET", "http://example.org/"), text="hi")
+    with pytest.raises(ToolError, match="example.org connected to could not be verified"):
+        asyncio.run(_guard_response(response))
