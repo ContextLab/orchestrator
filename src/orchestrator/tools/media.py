@@ -11,6 +11,7 @@ or hosts is refused. No tool here runs code: none is a code tool.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import math
 import os
@@ -20,7 +21,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .._lazy import lazy_import
 from .core import ToolContext, ToolError, ToolSpec, _truncate, run_process, system_program, tool_from_function
@@ -46,6 +47,18 @@ MAX_TRANSCRIBE_SECONDS = 2 * 3600  # longer audio is refused while it is decoded
 TRANSCRIBE_RATE = 16000
 MAX_TRANSCRIPT_CHARS = 8_000  # the text and the segments each carry it: both fit in 20 000
 HF_VIDEO_MODEL = "Wan-AI/Wan2.2-TI2V-5B"  # served by fal-ai and wavespeed on HF Inference
+# the local video path: Wan 2.2 5B in diffusers format, run on the GPU of this computer
+LOCAL_VIDEO_MODEL = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+LOCAL_VIDEO_FILES = ["*.json", "*.safetensors", "*.txt", "*.model"]  # weights and configs; no pickle, no code
+LOCAL_VIDEO_FPS = 24
+LOCAL_VIDEO_SIZE = (480, 832)  # height, width (multiples of 32); 512x320 came out with artifacts
+LOCAL_VIDEO_STEPS = 25
+LOCAL_VIDEO_GUIDANCE = 5.0
+LOCAL_VIDEO_NEGATIVE = "blurry, low quality, static"
+MAX_LOCAL_VIDEO_SECONDS = 5.0
+LOCAL_VIDEO_TIMEOUT = 900.0  # a 2 s clip took about 10 minutes of generation and 35 s of loading on an M2 Max
+MIN_LOCAL_VIDEO_GB = 36.0  # free memory needed before loading: the run peaked at 31 GB
+LOCAL_VIDEO_DOWNLOAD_MB = 40_000  # the weights are 34 GB
 WHISPER_FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 _LANGUAGE = re.compile(r"[a-z]{2,3}")
 _WHISPER_SIZE = re.compile(r"[a-z0-9][a-z0-9.\-]*")
@@ -503,6 +516,7 @@ async def describe_video(path: str, question: str, frames: int = 8, *,
 class GenerateVideoResult(TypedDict):
     output: str
     model: str
+    revision: NotRequired[str]  # the commit of the model that was run (local path only)
 
 
 def _hf_video(prompt: str, model: str, token: str, seconds: float, timeout: float) -> bytes:
@@ -516,22 +530,142 @@ def _hf_video(prompt: str, model: str, token: str, seconds: float, timeout: floa
         raise hf_inference_error(exc, "video generation", timeout) from None
 
 
+def _is_local_video(model: str | None) -> bool:
+    return model in ("local", LOCAL_VIDEO_MODEL)
+
+
+def _local_frames(seconds: float) -> int:
+    """The frame count nearest ``seconds`` at 24 fps that the model accepts (4k + 1, at least 5)."""
+    return max(5, 4 * round((seconds * LOCAL_VIDEO_FPS - 1) / 4) + 1)
+
+
+def _local_device() -> str | None:
+    """``mps`` or ``cuda`` when this computer has that GPU, else None."""
+    torch = lazy_import("torch", "video-local", "generating videos on this computer")
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cuda" if torch.cuda.is_available() else None
+
+
+def _check_local_video(context: ToolContext, length: float) -> str:
+    """Refuse a local run that cannot succeed, before anything is loaded; returns the device."""
+    if length > MAX_LOCAL_VIDEO_SECONDS:
+        raise ToolError(f"seconds must be at most {MAX_LOCAL_VIDEO_SECONDS:g} for the local model: ask for "
+                        "a shorter video")
+    if context.shell_timeout < LOCAL_VIDEO_TIMEOUT:
+        raise ToolError(f"local video generation takes about 10 minutes, but the step's shell_timeout is "
+                        f"{context.shell_timeout:g} s: raise it to at least {LOCAL_VIDEO_TIMEOUT:g}, or use "
+                        "the hosted path (leave model out)")
+    device = _local_device()
+    if device is None:
+        raise ToolError("local video generation needs a GPU (MPS or CUDA): use the hosted path (leave "
+                        "model out)")
+    available = lazy_import("psutil", "video-local", "checking free memory").virtual_memory().available
+    if available < MIN_LOCAL_VIDEO_GB * 1024**3:
+        raise ToolError(f"local video generation needs about {MIN_LOCAL_VIDEO_GB:g} GB of free memory but "
+                        f"{available / 1024**3:.0f} GB is available: free memory (unload a model in LM "
+                        "Studio or Ollama, close large programs), or use the hosted path")
+    return device
+
+
+def _local_video(prompt: str, repo: str, revision: str, device: str, frames: int, partial: Path,
+                 deadline: float) -> None:
+    """Run the model in diffusers and write the frames to ``partial`` (in a worker thread)."""
+    torch = lazy_import("torch", "video-local", "generating videos on this computer")
+    diffusers = lazy_import("diffusers", "video-local", "generating videos on this computer")
+    hub = lazy_import("huggingface_hub", "video-local", "generating videos on this computer")
+    av = lazy_import("av", "video-local", "writing the video")
+    # the snapshot of the pinned commit, safetensors and configs only; from_pretrained gets its absolute
+    # path, which it can only read, and never trust_remote_code
+    snapshot = hub.snapshot_download(repo, revision=revision, allow_patterns=LOCAL_VIDEO_FILES)
+    pipe = None
+    try:
+        vae = diffusers.AutoencoderKLWan.from_pretrained(snapshot, subfolder="vae", torch_dtype=torch.float32,
+                                                         use_safetensors=True, local_files_only=True)
+        pipe = diffusers.WanPipeline.from_pretrained(snapshot, vae=vae, torch_dtype=torch.bfloat16,
+                                                     use_safetensors=True, local_files_only=True).to(device)
+
+        def stop_when_late(pipeline: Any, step: int, timestep: Any, kwargs: dict) -> dict:
+            if time.monotonic() > deadline:  # a timed-out call must not leave the GPU busy for minutes
+                raise TimeoutError
+            return kwargs
+
+        height, width = LOCAL_VIDEO_SIZE
+        video = pipe(prompt=prompt, negative_prompt=LOCAL_VIDEO_NEGATIVE, height=height, width=width,
+                     num_frames=frames, guidance_scale=LOCAL_VIDEO_GUIDANCE,
+                     num_inference_steps=LOCAL_VIDEO_STEPS, output_type="np",
+                     callback_on_step_end=stop_when_late).frames[0]
+    finally:
+        # the pipeline is not kept between calls: it holds about 31 GB
+        del pipe
+        gc.collect()
+        if device == "mps":
+            torch.mps.empty_cache()
+        else:
+            torch.cuda.empty_cache()
+    pixels = (video.clip(0, 1) * 255).round().astype("uint8")
+    with av.open(str(partial), "w") as container:
+        stream = container.add_stream("libx264", rate=LOCAL_VIDEO_FPS)
+        stream.width, stream.height, stream.pix_fmt = pixels.shape[2], pixels.shape[1], "yuv420p"
+        for picture in pixels:
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")))
+        container.mux(stream.encode())
+
+
+async def _generate_local_video(context: ToolContext, prompt: str, output: str, dest: Path,
+                                length: float) -> GenerateVideoResult:
+    device = _check_local_video(context, length)
+    hub = lazy_import("huggingface_hub", "video-local", "generating videos on this computer")
+    from .hf import pinned_safetensors_model
+
+    revision = pinned_safetensors_model(hub, LOCAL_VIDEO_MODEL, "local video generation",
+                                        LOCAL_VIDEO_DOWNLOAD_MB)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = _partial(dest)
+    timeout = context.shell_timeout
+    deadline = time.monotonic() + timeout
+    try:
+        try:
+            async with asyncio.timeout(timeout):
+                await asyncio.to_thread(_local_video, prompt, LOCAL_VIDEO_MODEL, revision, device,
+                                        _local_frames(length), partial, deadline)
+        except TimeoutError:
+            raise ToolError(f"local video generation timed out after {timeout:g} s: raise the step's "
+                            "shell_timeout, ask for a shorter video, or use the hosted path") from None
+        except (ImportError, RuntimeError, ValueError, OSError) as exc:  # torch and diffusers errors
+            raise ToolError(f"local video generation failed: {exc}: check the memory and the "
+                            "video-local extra, or use the hosted path") from exc
+        await _probe(context, partial, "the generated video")
+        _finish(partial, dest)
+    finally:
+        partial.unlink(missing_ok=True)
+    return {"output": output, "model": LOCAL_VIDEO_MODEL, "revision": revision}
+
+
 async def generate_video(prompt: str, output: str, model: str | None = None, seconds: float = 4, *,
                          context: ToolContext) -> GenerateVideoResult:
     """Make a short video from a text prompt with a model on Hugging Face Inference and save it to
     ``output`` (.mp4, .mkv, .webm, .mov or .avi). This sends the prompt to an outside service, needs
     HF_TOKEN in the environment, takes minutes and may cost money. ``model`` is a Hugging Face model
     id "owner/name" (default Wan-AI/Wan2.2-TI2V-5B); ``seconds`` (above 0, at most 10) is the length
-    asked for, which a provider may round. Returns the model that made the video."""
+    asked for, which a provider may round. Returns the model that made the video.
+
+    ``model="local"`` (or ``Wan-AI/Wan2.2-TI2V-5B-Diffusers``) runs Wan 2.2 5B on this computer instead:
+    832x480 at 24 fps, ``seconds`` rounded to a frame count the model takes, at most 5. It needs a GPU
+    (Apple MPS or CUDA), about 36 GB of free memory, a one-time 32 GB download, a shell timeout of at
+    least 900 s, and takes about 10 minutes; nothing is sent out except the model download. The
+    result also has the model's ``revision`` (commit) that was run. Needs the ``video-local`` extra."""
     if not prompt.strip():
         raise ToolError("prompt is empty: describe the video you want")
     length = _finite(seconds, "seconds")
     if not 0 < length <= MAX_VIDEO_SECONDS:
         raise ToolError(f"seconds must be above 0 and at most {MAX_VIDEO_SECONDS:g}: ask for a shorter "
                         "video")
-    if model is not None and not HUB_ID.fullmatch(model):
+    if model is not None and not _is_local_video(model) and not HUB_ID.fullmatch(model):
         raise ToolError(f"bad model '{model}': use a Hugging Face model id 'owner/name' (not a URL)")
     dest = _output_file(context, output, VIDEO_OUTPUTS)
+    if _is_local_video(model):
+        return await _generate_local_video(context, prompt, output, dest, length)
     token = _clean_secret("HF_TOKEN")
     if not token:
         raise ToolError("generate_video needs HF_TOKEN: set it in the environment to a Hugging Face "

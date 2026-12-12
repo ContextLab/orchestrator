@@ -532,6 +532,110 @@ def test_generate_video_maps_http_errors():
         assert word in str(hf_inference_error(failure(status), "video generation", 60))
 
 
+# ------------------------------------------------------------------ generate_video, local path
+LOCAL_ARGS = dict(prompt="a red ball bouncing on a wooden floor", output="v.mp4")
+
+
+def test_local_video_selection():
+    from orchestrator.tools.media import LOCAL_VIDEO_MODEL, _is_local_video
+
+    assert _is_local_video("local") and _is_local_video(LOCAL_VIDEO_MODEL)
+    assert not _is_local_video(None)  # local is never chosen silently
+    assert not _is_local_video("Wan-AI/Wan2.2-TI2V-5B")  # the hosted default
+    assert not _is_local_video("owner/other")
+
+
+def test_local_video_frames_round_to_4k_plus_1():
+    from orchestrator.tools.media import _local_frames
+
+    assert _local_frames(2) == 49 and _local_frames(1) == 25 and _local_frames(5) == 121
+    assert _local_frames(0.01) == 5  # at least a few frames
+    for seconds in (0.3, 0.77, 1.3, 2.9, 4.4, 5):
+        assert (_local_frames(seconds) - 1) % 4 == 0
+
+
+def test_local_video_refuses_small_timeout(ctx):
+    message = err("generate_video", ctx, model="local", seconds=2, **LOCAL_ARGS)  # ctx timeout: 120
+    assert "shell_timeout" in message and "900" in message and "hosted" in message
+    ctx.shell_timeout = 899
+    assert "900" in err("generate_video", ctx, model="local", **LOCAL_ARGS)
+
+
+def test_local_video_refuses_more_than_cap(ctx):
+    ctx.shell_timeout = 3600
+    assert "seconds" in err("generate_video", ctx, model="local", seconds=6, **LOCAL_ARGS)
+
+
+def test_local_video_device_check_is_real():
+    pytest.importorskip("torch")
+    from orchestrator.tools.media import _local_device
+
+    device = _local_device()
+    print("device:", device)
+    assert device in ("mps", "cuda", None)
+
+
+def test_local_video_refuses_without_gpu(ctx):
+    pytest.importorskip("torch")
+    from orchestrator.tools.media import _local_device
+
+    if _local_device() is not None:
+        pytest.skip("this computer has a GPU (MPS or CUDA), so the no-GPU refusal cannot happen here")
+    ctx.shell_timeout = 3600
+    assert "needs a GPU" in err("generate_video", ctx, model="local", **LOCAL_ARGS)
+
+
+def test_local_video_refuses_low_memory(ctx, monkeypatch):
+    pytest.importorskip("torch")
+    from orchestrator.tools import media
+    from orchestrator.tools.media import _local_device
+
+    if _local_device() is None:
+        pytest.skip("no GPU here: the GPU refusal comes before the memory check")
+    ctx.shell_timeout = 3600
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 1_000_000)  # more than any computer has
+    message = err("generate_video", ctx, model="local", **LOCAL_ARGS)
+    assert "memory" in message and "free" in message
+
+
+def test_local_video_refuses_folder_shadowing_the_repo(ctx, monkeypatch):
+    pytest.importorskip("torch")
+    from orchestrator.tools import media
+    from orchestrator.tools.media import _local_device
+
+    if _local_device() is None:
+        pytest.skip("no GPU here: the GPU refusal comes before the folder check")
+    ctx.shell_timeout = 3600
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 0)  # this test is about the folder only
+    (ctx.workspace / "Wan-AI" / "Wan2.2-TI2V-5B-Diffusers").mkdir(parents=True)
+    monkeypatch.chdir(ctx.workspace)
+    assert "folder" in err("generate_video", ctx, model="local", **LOCAL_ARGS)
+
+
+@pytest.mark.live
+def test_generate_video_local_live(ctx):
+    if os.environ.get("ORCHESTRATOR_TEST_VIDEO_LOCAL") != "1":
+        pytest.skip("set ORCHESTRATOR_TEST_VIDEO_LOCAL=1 to run Wan 2.2 5B on this computer "
+                    "(about 10 minutes, 31 GB of memory)")
+    import time
+
+    ctx.shell_timeout = 3600
+    started = time.monotonic()
+    result = call("generate_video", ctx, model="local", seconds=2, **LOCAL_ARGS)
+    print(result, f"{time.monotonic() - started:.0f} s")
+    assert result["model"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers" and len(result["revision"]) == 40
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                          "-show_entries", "stream=width,height,nb_read_frames,codec_name",
+                          "-show_entries", "format=duration", "-of", "json",
+                          str(ctx.workspace / "v.mp4")], capture_output=True, text=True, check=True)
+    info = json.loads(out.stdout)
+    print(info)
+    stream = info["streams"][0]
+    assert (stream["width"], stream["height"]) == (832, 480)
+    assert int(stream["nb_read_frames"]) == 49
+    assert abs(float(info["format"]["duration"]) - 49 / 24) < 0.2
+
+
 @pytest.mark.live
 @pytest.mark.network
 def test_generate_video_live(ctx):
