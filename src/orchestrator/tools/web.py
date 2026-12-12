@@ -2,13 +2,19 @@
 weather, stock quotes, news and Wikipedia.
 
 Every network call is bounded by the context's ``fetch_timeout`` (30 s by default); a downloaded file
-is bounded by its size cap instead of a total time. Failures raise ToolError."""
+is bounded by its size cap instead of a total time. Failures raise ToolError.
+
+Every tool here but ``http_request`` (a code tool) refuses link-local and cloud-metadata addresses
+(169.254.0.0/16, fe80::/10, fd00:ec2::254, metadata.google.internal), after resolving the host name and
+on every redirect, so a pipeline cannot read a cloud machine's credentials. localhost and private
+network addresses (10.x, 192.168.x, ...) stay reachable."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import datetime
+import ipaddress
 import json as _json
 import os
 import re
@@ -25,6 +31,7 @@ from .documents import html_text_to_markdown
 
 _USER_AGENT = "Mozilla/5.0 (compatible; orchestrator-pipeline/2.0)"
 WEB_FETCH_CHARS = 40_000  # web_fetch returns more than the usual cap: pages are long
+WEB_FETCH_BYTES = 10_000_000  # web_fetch reads at most this much of a body
 _CHUNK = 64 * 1024
 CODE: set[str] = {"http_request"}  # $NAME in a header sends any environment variable anywhere
 
@@ -35,11 +42,45 @@ def _check_url(url: str) -> None:
         raise ToolError("url must start with http:// or https://")
 
 
+_METADATA_NAMES = {"metadata.google.internal", "metadata.goog"}
+_BLOCKED_NETWORKS = [ipaddress.ip_network(n) for n in ("169.254.0.0/16", "fe80::/10", "fd00:ec2::254/128")]
+
+
+async def _refuse_metadata_host(host: str) -> None:
+    """Refuse a host that is, or resolves to, a link-local or cloud-metadata address. A host that does
+    not resolve is left to fail when it is fetched."""
+    name = host.strip("[]").rstrip(".").lower()
+    if name in _METADATA_NAMES:
+        addresses = [name]
+    else:
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(name, None)
+        except OSError:
+            return
+        addresses = [info[4][0] for info in infos]
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address.split("%")[0])
+        except ValueError:  # a metadata name
+            ip = None
+        if ip is not None and isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip is None or any(ip in net for net in _BLOCKED_NETWORKS):
+            raise ToolError(f"{host} is a link-local or cloud-metadata address ({address}), which web "
+                            "tools may not reach: use a public or local-network address")
+
+
+async def _guard_request(request: Any) -> None:
+    """httpx request hook: refuse link-local and metadata addresses, redirects included."""
+    await _refuse_metadata_host(request.url.host)
+
+
 @contextlib.asynccontextmanager
 async def _network(context: ToolContext, what: str, *, total: bool = True,
-                   follow: bool = True) -> AsyncIterator[Any]:
+                   follow: bool = True, guard: bool = True) -> AsyncIterator[Any]:
     """An httpx client for one network operation. httpx's timeouts and (``total``) a limit on the
-    whole operation are ``context.fetch_timeout``; httpx errors become ToolErrors."""
+    whole operation are ``context.fetch_timeout``; httpx errors become ToolErrors. With ``guard``
+    every request (redirects too) to a link-local or cloud-metadata address is refused."""
     import httpx
 
     limit = context.fetch_timeout
@@ -48,7 +89,8 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
             if total:
                 await stack.enter_async_context(asyncio.timeout(limit))
             client = await stack.enter_async_context(httpx.AsyncClient(
-                follow_redirects=follow, timeout=limit, headers={"User-Agent": _USER_AGENT}))
+                follow_redirects=follow, timeout=limit, headers={"User-Agent": _USER_AGENT},
+                event_hooks={"request": [_guard_request] if guard else []}))
             yield client
     except (httpx.TimeoutException, TimeoutError):
         raise ToolError(f"{what} timed out after {limit:g} s: check that the host is reachable "
@@ -116,32 +158,44 @@ class WebFetchResult(TypedDict):
 
 async def web_fetch(url: str, format: str = "text", *, context: ToolContext) -> WebFetchResult:
     """Fetch a web page and return it. ``format`` is ``text`` (readable text, the default),
-    ``markdown`` or ``html`` (the page's source). The page's text is capped at 40 000 characters."""
+    ``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read, and its
+    text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
+    localhost and private network addresses are reachable."""
     from bs4 import BeautifulSoup
 
     _check_url(url)
     if format not in _FETCH_FORMATS:
         raise ToolError(f"unknown format '{format}': use one of {', '.join(_FETCH_FORMATS)}")
+    body = bytearray()
     async with _network(context, "fetch") as client:
-        resp = await client.get(url)
+        async with client.stream("GET", url) as resp:
+            async for chunk in resp.aiter_bytes(_CHUNK):
+                body += chunk
+                if len(body) > WEB_FETCH_BYTES:
+                    break
+    cut = len(body) > WEB_FETCH_BYTES
+    del body[WEB_FETCH_BYTES:]
+    page = body.decode(resp.encoding or "utf-8", errors="replace")
     content_type = resp.headers.get("content-type", "")
     if "html" in content_type:
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(page, "html.parser")
         title = soup.title.get_text(strip=True) if soup.title else ""
         if format == "html":
-            text = resp.text
+            text = page
         elif format == "markdown":
-            text = html_text_to_markdown(resp.text)
+            text = html_text_to_markdown(page)
         else:
             for tag in soup(["script", "style", "nav", "footer", "header", "noscript"]):
                 tag.decompose()
             text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
     elif content_type.startswith("text/") or any(k in content_type for k in _TEXT_LIKE):
-        title, text = "", resp.text
+        title, text = "", page
     else:
-        title, text = "", f"[non-text content: {content_type}, {len(resp.content)} bytes]"
-    return {"url": str(resp.url), "status": resp.status_code, "title": title,
-            "text": _truncate(text, WEB_FETCH_CHARS)}
+        title, text = "", f"[non-text content: {content_type}, {len(body)}{'+' if cut else ''} bytes]"
+    text = _truncate(text, WEB_FETCH_CHARS)
+    if cut:
+        text += f"\n[the page was cut at {WEB_FETCH_BYTES:,} bytes: only its start was read]"
+    return {"url": str(resp.url), "status": resp.status_code, "title": title, "text": text}
 
 
 # ------------------------------------------------------------------ download_file
@@ -299,7 +353,7 @@ async def http_request(method: str, url: str, headers: str | None = None, json: 
     elif body is not None:
         kwargs["content"] = body.encode()
     try:
-        async with _network(context, "request", follow=not secret_names) as client:
+        async with _network(context, "request", follow=not secret_names, guard=False) as client:
             if secret_names:
                 resp = await _send_following(client, method, url, sent_headers, secret_names, kwargs)
             else:
@@ -363,18 +417,22 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
     build their content with JavaScript can be read. ``action`` is ``open`` (go to ``url``), ``click``
     (the CSS ``selector``), ``type`` (``text`` into the field ``selector``), ``text`` (the page's
     visible text, or the ``selector``'s; capped at 20 000 characters) or ``screenshot`` (a PNG saved to
-    ``output``). A ``url`` given with any action opens that page first. Returns the page's ``url`` and
-    ``title`` after the action. Needs the ``browser`` extra and `playwright install chromium`."""
+    ``output``, a ``.png`` file name). A ``url`` given with any action opens that page first. Returns
+    the page's ``url`` and ``title`` after the action. Needs the ``browser`` extra and
+    `playwright install chromium`."""
     if action not in _BROWSER_ACTIONS:
         raise ToolError(f"unknown action '{action}': use one of {', '.join(_BROWSER_ACTIONS)}")
     if url is not None:
         _check_url(url)
+        await _refuse_metadata_host(urllib.parse.urlsplit(url).hostname or "")
     needs = {"open": ("url", url), "click": ("selector", selector), "type": ("selector", selector),
              "screenshot": ("output", output)}
     if action in needs and needs[action][1] is None:
         raise ToolError(f"action {action} needs {needs[action][0]}: pass it")
     if action == "type" and text is None:
         raise ToolError("action type needs text: pass the text to type")
+    if action == "screenshot" and Path(output or "").suffix.lower() != ".png":
+        raise ToolError(f"output '{output}' must be a .png file name: name the screenshot like shot.png")
     shot = context.path(output) if output is not None and action == "screenshot" else None
     pw_api = lazy_import("playwright.async_api", "browser", "driving a browser")
     async with context.browser_lock:

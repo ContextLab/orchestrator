@@ -67,7 +67,7 @@ def test_registered_schemas():
 def test_read_lines_2_to_3_of_5(ctx):
     write(ctx, "f.txt", "one\ntwo\nthree\nfour\nfive\n")
     assert call(ctx, "read_file", path="f.txt", start_line=2, end_line=3) == {
-        "path": "f.txt", "content": "two\nthree\n", "total_lines": 5}
+        "path": "f.txt", "content": "two\nthree\n", "total_lines": 5, "truncated": False}
     assert call(ctx, "read_file", path="f.txt", start_line=4)["content"] == "four\nfive\n"
     assert call(ctx, "read_file", path="f.txt", end_line=1)["content"] == "one\n"
     assert call(ctx, "read_file", path="f.txt", end_line=99)["content"].count("\n") == 5
@@ -84,8 +84,44 @@ def test_read_bad_ranges(ctx, start, end, message):
 
 def test_read_output_is_capped(ctx):
     write(ctx, "big.txt", "x" * 50_000)
-    content = call(ctx, "read_file", path="big.txt")["content"]
-    assert len(content) < 21_000 and "characters omitted" in content
+    result = call(ctx, "read_file", path="big.txt")
+    print(result["content"][-200:])
+    assert len(result["content"]) < 21_000 and result["truncated"] is True
+    assert "start_line" in result["content"][-200:] and result["total_lines"] == 1
+
+
+def test_read_counts_lines_like_universal_newlines(ctx):
+    (ctx.workspace / "nl.txt").write_bytes(b"a\r\nb\rc\nd")
+    result = call(ctx, "read_file", path="nl.txt")
+    assert result == {"path": "nl.txt", "content": "a\nb\nc\nd", "total_lines": 4, "truncated": False}
+    assert call(ctx, "read_file", path="nl.txt", start_line=4)["content"] == "d"
+
+
+def test_read_a_few_lines_of_a_large_file_streams_it(ctx):
+    """Lines 1-3 of a 60 MB file: read_file must not hold the whole file in memory."""
+    import time
+    import tracemalloc
+
+    line = "0123456789" * 9 + "\n"  # 91 bytes
+    with (ctx.workspace / "large.txt").open("w") as f:
+        for _ in range(60):
+            f.write(line * 11_000)
+    lines = 60 * 11_000
+    tracemalloc.start()
+    start = time.monotonic()
+    try:
+        result = call(ctx, "read_file", path="large.txt", start_line=1, end_line=3)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    took = time.monotonic() - start
+    print(f"took {took:.2f}s, peak {peak / 1e6:.1f} MB")
+    assert result == {"path": "large.txt", "content": line * 3, "total_lines": lines, "truncated": False}
+    assert peak < 10_000_000 and took < 10
+    whole = call(ctx, "read_file", path="large.txt")
+    assert whole["truncated"] is True and whole["total_lines"] == lines
+    assert "start_line" in whole["content"][-200:]
+    assert len(whole["content"]) < 21_000
 
 
 def test_edit_replace_all_changes_three(ctx):

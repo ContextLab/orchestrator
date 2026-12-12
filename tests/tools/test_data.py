@@ -655,6 +655,29 @@ def test_stats_formula_adversarial_inputs_are_refused(ctx, stats_data, formula):
         stat(ctx, "regression", "clean.csv", [], options={"formula": formula})
 
 
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "body_mass_g ~ I(9**9**9**9)",
+        "body_mass_g ~ I(flipper_length_mm ** 99999999)",
+        "body_mass_g ~ I(flipper_length_mm ** 2 ** 9)",
+        "body_mass_g ~ I((9) ** 9)",
+    ],
+)
+def test_stats_formula_refuses_powers_that_could_freeze_the_process(ctx, stats_data, formula):
+    """A power is evaluated in-process, where a huge integer power holds the GIL and nothing can time it
+    out: only a single small number may follow ``**``, and nothing but a column or bracket before it."""
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(ToolError, match=r"not allowed \('\*\*' needs"):
+        stat(ctx, "regression", "clean.csv", [], options={"formula": formula})
+    assert time.monotonic() - start < 5
+    ok = stat(ctx, "regression", "clean.csv", [],
+              options={"formula": "body_mass_g ~ (flipper_length_mm + bill_length_mm) ** 2"})
+    assert ok["test"] == "regression"
+
+
 def test_stats_formula_functions_come_from_a_minimal_environment(ctx, stats_data):
     """Second guard: calling the engine directly (skipping the formula check), module globals and
     Python builtins are not reachable from a formula."""

@@ -27,7 +27,8 @@ def ctx(tmp_path):
 
 class _Echo(http.server.BaseHTTPRequestHandler):
     """Answers every request with the method, path, headers and body it received as JSON, and serves
-    /big (3 MB, no Content-Length), /sized (3 MB with Content-Length) and /page (HTML that builds its
+    /big (3 MB, no Content-Length), /huge (40 MB, no Content-Length), /to-metadata (a redirect to the
+    cloud metadata address), /sized (3 MB with Content-Length) and /page (HTML that builds its
     text with JavaScript)."""
 
     def log_message(self, *args):
@@ -49,6 +50,22 @@ class _Echo(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(size).decode() if size else ""
         if self.path == "/big":
             return self._send(b"x" * 3_000_000, "application/octet-stream", length=False)
+        if self.path == "/huge":  # 40 MB, no Content-Length
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(40):
+                    self.wfile.write(b"y" * 1_000_000)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return None
+        if self.path == "/to-metadata":
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
         if self.path == "/sized":
             return self._send(b"x" * 3_000_000, "application/octet-stream")
         if self.path == "/page":
@@ -95,6 +112,56 @@ def test_web_fetch_formats(ctx, server):
 def test_web_fetch_rejects_an_unknown_format(ctx, server):
     with pytest.raises(ToolError, match="format"):
         asyncio.run(call(ctx, "web_fetch", url=f"{server}/page", format="pdf"))
+
+
+def test_web_fetch_stops_reading_a_huge_body_at_its_byte_cap(ctx, server):
+    from orchestrator.tools.web import WEB_FETCH_BYTES
+
+    began = time.monotonic()
+    result = asyncio.run(call(ctx, "web_fetch", url=f"{server}/huge"))
+    print(result["text"][-300:], time.monotonic() - began)
+    assert WEB_FETCH_BYTES < 40_000_000
+    assert result["status"] == 200 and result["text"].startswith("yyyy")
+    assert f"cut at {WEB_FETCH_BYTES:,} bytes" in result["text"][-200:]
+    small = asyncio.run(call(ctx, "web_fetch", url=f"{server}/big"))
+    assert "cut at" not in small["text"]
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("web_fetch", {}),
+    ("download_file", {"path": "x.bin"}),
+])
+@pytest.mark.parametrize("url", [
+    "http://169.254.169.254/latest/meta-data/",
+    "http://[fd00:ec2::254]/latest/meta-data/",
+    "http://metadata.google.internal/computeMetadata/v1/",
+    "http://[::ffff:169.254.169.254]/",
+])
+def test_web_tools_refuse_link_local_and_cloud_metadata_addresses(ctx, tool, args, url):
+    began = time.monotonic()
+    with pytest.raises(ToolError, match="link-local or cloud-metadata address"):
+        asyncio.run(call(ctx, tool, url=url, **args))
+    assert time.monotonic() - began < 5  # refused before any connection is tried
+
+
+def test_web_fetch_refuses_a_redirect_to_the_metadata_address(ctx, server):
+    with pytest.raises(ToolError, match="link-local or cloud-metadata address"):
+        asyncio.run(call(ctx, "web_fetch", url=f"{server}/to-metadata"))
+    # localhost stays reachable (only link-local and metadata addresses are refused)
+    assert asyncio.run(call(ctx, "web_fetch", url=f"{server}/x"))["status"] == 200
+
+
+def test_browser_screenshot_must_be_a_png(ctx, server):
+    """Checked before the browser starts, so it holds without playwright installed."""
+    (ctx.workspace / "notes.txt").write_text("keep me")
+    with pytest.raises(ToolError, match="must be a .png file name"):
+        asyncio.run(call(ctx, "browser", action="screenshot", url=f"{server}/page", output="notes.txt"))
+    assert (ctx.workspace / "notes.txt").read_text() == "keep me"
+
+
+def test_browser_refuses_the_metadata_address(ctx):
+    with pytest.raises(ToolError, match="link-local or cloud-metadata address"):
+        asyncio.run(call(ctx, "browser", action="open", url="http://169.254.169.254/"))
 
 
 # ------------------------------------------------------------------ download_file

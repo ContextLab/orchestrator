@@ -819,6 +819,7 @@ def _ols(formula: str, df: Any) -> Any:
 
 
 _FORMULA_TOKEN = re.compile(r"\s*(?:([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d+)?)|(\*\*|[-+*/:|(),%]))")
+_MAX_POWER = 10  # the largest power a formula may raise to
 _FORMULA_PREFIX = {None, "+", "-", "*", "/", ":", "|", "(", ",", "%", "**"}
 
 
@@ -850,26 +851,40 @@ def _check_formula(formula: Any, columns: list[str]) -> str:
             pos = match.end()
         if not tokens:
             raise refuse("a side of the formula is empty")
-        depth = 0
+        # whether each open bracket holds a column; a power of numbers alone is a Python integer
+        # power, which runs in-process holding the GIL and could not be timed out
+        groups: list[bool] = [False]
+        closed_has_column = False
         for i, (kind, value) in enumerate(tokens):
             before = tokens[i - 1] if i else (None, None)
-            is_call = kind == "name" and i + 1 < len(tokens) and tokens[i + 1][1] == "("
+            after = tokens[i + 1] if i + 1 < len(tokens) else (None, None)
+            is_call = kind == "name" and after[1] == "("
             if kind == "name":
                 if is_call and value not in _FORMULA_CALLS:
                     raise refuse(f"'{value}' is not an allowed function")
                 if not is_call and value not in columns:
                     raise refuse(f"'{value}' is not a column")
+                groups[-1] = groups[-1] or not is_call
             elif value == "(":
                 if before[1] not in _FORMULA_PREFIX and before[0] != "name":
                     raise refuse("a bracket may not follow a value")
-                depth += 1
+                groups.append(False)
             elif value == ")":
-                depth -= 1
-                if depth < 0:
+                if len(groups) == 1:
                     raise refuse("unbalanced brackets")
-            elif value == "," and depth == 0:
+                closed_has_column = groups.pop()
+                groups[-1] = groups[-1] or closed_has_column
+            elif value == "," and len(groups) == 1:
                 raise refuse("a comma outside brackets")
-        if depth:
+            elif value == "**":
+                base_ok = (before[0] == "name" and before[1] in columns) or (
+                    before[1] == ")" and closed_has_column)
+                exponent = tokens[i + 2] if i + 2 < len(tokens) else (None, None)
+                if not (base_ok and after[0] == "number" and float(after[1]) <= _MAX_POWER
+                        and exponent[1] != "**"):
+                    raise refuse(f"'**' needs a column or a bracket with a column before it and a "
+                                 f"single number up to {_MAX_POWER} after it")
+        if len(groups) != 1:
             raise refuse("unbalanced brackets")
     return formula
 

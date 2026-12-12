@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from ..types import INTEGER, STRING, Type, list_of, obj
-from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, ToolSpec, _schema, _truncate, tool_from_function
+from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, ToolSpec, _schema, tool_from_function
 
 
 class ReadFileResult(TypedDict):
     path: str
     content: str
     total_lines: int
+    truncated: bool
 
 
 class EditFileResult(TypedDict):
@@ -94,20 +95,47 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     """Read a text file from the workspace.
 
     ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
-    file. ``total_lines`` is the number of lines in the file."""
-    lines = _existing_file(context, path).read_text(errors="replace").splitlines(keepends=True)
-    if start_line is None and end_line is None:
-        return {"path": path, "content": _truncate("".join(lines)), "total_lines": len(lines)}
+    file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
+    ``truncated`` is true when the selection was longer, and the content then ends with a note
+    saying which line to read on from."""
+    p = _existing_file(context, path)
     start = 1 if start_line is None else start_line
     if start < 1:
         raise ToolError(f"bad start_line {start}: lines count from 1")
-    if start > len(lines):
-        raise ToolError(f"start_line {start} is past the end of {path}, which has {len(lines)} lines: "
-                        f"use a start_line of at most {len(lines)}")
-    end = len(lines) if end_line is None else end_line
-    if end < start:
-        raise ToolError(f"bad line range {start}-{end}: end_line must not be before start_line")
-    return {"path": path, "content": _truncate("".join(lines[start - 1:end])), "total_lines": len(lines)}
+    if end_line is not None and end_line < start:
+        raise ToolError(f"bad line range {start}-{end_line}: end_line must not be before start_line")
+    parts: list[str] = []
+    size = 0
+    truncated = False
+    total = 0
+    # streamed, so a few lines of a huge file never load all of it; newline=None splits lines on
+    # \n, \r\n and \r, as read_text does
+    with p.open(errors="replace", newline=None) as f:
+        at_line_start = True
+        while not truncated and (end_line is None or total < end_line):
+            piece = f.readline(MAX_OUTPUT_CHARS)  # a bounded piece of one line
+            if not piece:
+                break
+            total += at_line_start
+            at_line_start = piece.endswith("\n")
+            if total >= start:
+                room = MAX_OUTPUT_CHARS - size
+                parts.append(piece[:room])
+                size += min(len(piece), room)
+                truncated = len(piece) > room
+        # the rest of the file is only counted, a block at a time
+        while block := f.read(1 << 20):
+            total += at_line_start + block.count("\n") - block.endswith("\n")
+            at_line_start = block.endswith("\n")
+    if start > total and (start_line is not None or end_line is not None):
+        raise ToolError(f"start_line {start} is past the end of {path}, which has {total} lines: "
+                        f"use a start_line of at most {total}")
+    content = "".join(parts)
+    if truncated:
+        line = start + content.count("\n")
+        content += (f"\n... [truncated at {MAX_OUTPUT_CHARS} characters: read on with start_line "
+                    f"{line}] ...")
+    return {"path": path, "content": content, "total_lines": total, "truncated": truncated}
 
 
 def edit_file(path: str, old: str, new: str, replace_all: bool = False, *,

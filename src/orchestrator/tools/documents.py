@@ -130,9 +130,11 @@ def read_pdf(path: str, first_page: int = 1, last_page: int | None = None, *,
             if len(clipped) < len(text):
                 return {"pages": pages, "total_pages": total, "truncated": True}
         return {"pages": pages, "total_pages": total, "truncated": False}
-    except pypdf.errors.PyPdfError as exc:
-        raise ToolError(f"{path} is not a readable PDF ({exc}): check that it is a complete, "
-                        "valid PDF") from None
+    except ToolError:
+        raise
+    except Exception as exc:  # pypdf raises more than PyPdfError on broken files (TypeError, ValueError, ...)
+        raise ToolError(f"{path} is not a readable PDF ({type(exc).__name__}: {str(exc)[:200]}): check "
+                        "that it is a complete, valid PDF") from None
 
 
 def read_docx(path: str, *, context: ToolContext) -> ReadDocxResult:

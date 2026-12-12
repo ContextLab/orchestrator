@@ -86,6 +86,35 @@ def test_read_pdf_page_range_of_a_600_page_pdf(ctx):
     assert sum(len(p["text"]) for p in whole["pages"]) <= MAX_OUTPUT_CHARS
 
 
+def minimal_pdf(content: bytes) -> bytes:
+    """A one-page PDF, written by hand, whose page shows the content stream ``content``."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
+
+
+def test_read_pdf_turns_any_parse_failure_into_a_tool_error(ctx):
+    """A font operand that is an array makes pypdf raise a TypeError (not a PdfReadError) while
+    extracting text: read_pdf must still raise ToolError, so fetch_paper goes on to the next URL."""
+    (ctx.workspace / "good.pdf").write_bytes(minimal_pdf(b"BT /F1 24 Tf 72 700 Td (Hello) Tj ET"))
+    assert call(ctx, "read_pdf", path="good.pdf")["pages"][0]["text"] == "Hello"
+    (ctx.workspace / "bad.pdf").write_bytes(minimal_pdf(b"BT [1] 24 Tf 72 700 Td (Hello) Tj ET"))
+    with pytest.raises(ToolError, match="bad.pdf is not a readable PDF .*TypeError"):
+        call(ctx, "read_pdf", path="bad.pdf")
+
+
 def test_read_pdf_bad_ranges_and_files(ctx):
     pdf = make_pdf(ctx, "doc", "hello")
     with pytest.raises(ToolError, match="first_page"):
