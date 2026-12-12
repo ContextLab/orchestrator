@@ -77,7 +77,7 @@ asked for, which a provider may round. Returns the model that made the video.
 (Apple MPS or CUDA), about 36 GB of free memory and the model's weights downloaded beforehand (32
 GiB, once: ``hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision
 b8fff7315c768468a5333511427288870b2e9635``; the tool never downloads them), and takes about 10
-minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out but a
+minutes (a call may run up to 30 minutes, longer than other tools' 5); nothing is sent out but a
 lookup of the model's files on the Hub. The result also has the model's ``revision`` (commit) that
 was run. Needs the ``video-local`` extra.
 
@@ -677,7 +677,7 @@ collection errors and fixture errors, and ``failures`` lists the failed and erro
 ``--durations N``, ``--lf``, ``--ff``, ``--co``, ``--collect-only``, ``--sw``, ``--stepwise``,
 ``--no-header`` and ``-p no:cacheprovider``; anything else is refused, and the remaining arguments
 are test paths or node ids that must stay inside the workspace.
-The tests run as you, limited by the step's shell timeout.
+The tests run as you, for at most 5 minutes (the fixed limit for one call).
 
 **Extra:** `build`  
 **Runs code as you.**
@@ -1886,9 +1886,9 @@ Ask the person at the terminal a question, or send a message out of band.
 Ask the person at the terminal a question and return ``{answer}``. With ``choices`` the answer
 is validated: they are shown numbered, the person types a number or the exact text, and the
 answer returned is the choice's text (a wrong answer is asked again, up to 3 tries). Without
-choices any non-empty text is accepted. Waits up to the step's shell timeout for each question;
-questions asked at the same time are put one after another. Needs an interactive run: with no
-terminal it is an error straight away.
+choices any non-empty text is accepted. Waits up to an hour for each question; questions asked at
+the same time are put one after another, each waiting up to an hour for its turn. Needs an
+interactive run: with no terminal it is an error straight away.
 
 | parameter | type | required | default |
 |-|-|-|-|

@@ -314,13 +314,15 @@ read and write the workspace, reach the network and devices, and run fixed progr
 
 The web tools other than `http_request` refuse link-local and cloud-metadata addresses
 (169.254.0.0/16, fe80::/10, the AWS, GCP, Alibaba and Oracle metadata addresses, and IPv6 forms that
-embed them), checked after the host name is resolved and again on every redirect; a host that does
-not resolve is refused too. localhost and private network addresses (10.x, 192.168.x, ...) stay
-reachable. This guard has known limits: the name is resolved once to check it and again to connect,
-so a DNS server that answers differently the second time (DNS rebinding) gets past it, and the
-`browser` tool checks each request it can intercept and the page's final address, not every
-redirect hop of a sub-request. Closing those gaps needs a connection made only to the checked
-address, or a filtering proxy, which the tools do not have.
+embed them). The host name is checked after it is resolved, on every redirect, and a host that does
+not resolve is refused; the tools that fetch with httpx also check the address they actually
+connected to before reading the answer. localhost and private network addresses (10.x, 192.168.x,
+...) stay reachable. The `browser` tool checks every request it can intercept, blocks service
+workers, and checks the page's and its frames' final addresses before returning anything, but it has
+known gaps: Chromium resolves names itself, so a DNS server that answers differently after the check
+(DNS rebinding) can point a page or sub-request at a refused address, and a sub-request's redirect is
+not intercepted again. Closing those needs a filtering proxy in front of the browser, which the tools
+do not have.
 
 ### Scratchpad, memory and task list
 

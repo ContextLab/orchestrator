@@ -250,3 +250,26 @@ def test_web_search_with_no_hits_returns_an_empty_list(ctx):
     result = call(ctx, "web_search", query='"qzxv-vrrq-8812-wplk-ttzz-0093"', max_results=3)
     print(result)
     assert result == {"results": []}
+
+
+def test_part_file_never_follows_a_planted_link_and_leaves_nothing_on_failure(tmp_path):
+    """The shared part-file writer (images, web, media, hf): a fresh random name, never a prepared one."""
+    from orchestrator.tools.core import part_file
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    folder = tmp_path / "ws"
+    folder.mkdir()
+    dest = folder / "out.bin"
+    dest.write_text("old")
+    (folder / "out.bin.part").symlink_to(outside)  # the name the hf bucket download used to write
+    with part_file(dest) as partial:
+        assert partial.parent == folder and partial.name.startswith(".out.bin.") and not partial.is_symlink()
+        partial.write_text("new")
+    assert dest.read_text() == "new" and outside.read_text() == "keep"
+    assert oct(dest.stat().st_mode & 0o777) == "0o644"
+    with pytest.raises(RuntimeError), part_file(dest) as partial:
+        partial.write_text("half")
+        raise RuntimeError("failed midway")
+    assert dest.read_text() == "new"
+    assert sorted(p.name for p in folder.iterdir()) == ["out.bin", "out.bin.part"]

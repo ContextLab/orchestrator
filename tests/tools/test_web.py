@@ -93,6 +93,14 @@ class _Echo(http.server.BaseHTTPRequestHandler):
                     ".then(() => document.title = 'reached', () => document.title = 'blocked')"
                     "</script></body></html>")
             return self._send(html.encode(), "text/html")
+        if self.path == "/sw.js":
+            return self._send(b"self.addEventListener('fetch', () => {});", "text/javascript")
+        if self.path == "/registers-a-service-worker":
+            html = ("<html><head><title>waiting</title></head><body><script>"
+                    "navigator.serviceWorker.register('/sw.js');"
+                    "navigator.serviceWorker.ready.then(() => document.title = 'active')"
+                    "</script></body></html>")
+            return self._send(html.encode(), "text/html")
         if self.path == "/to-metadata":
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
@@ -276,6 +284,39 @@ def test_browser_refuses_content_after_a_redirect_to_the_metadata_address(tmp_pa
     message = asyncio.run(scenario())
     print(message)
     assert "browser text failed" in message or "link-local or cloud-metadata" in message
+
+
+def test_the_address_actually_connected_to_is_checked(ctx, server, monkeypatch):
+    """The name passes the check (192.0.2.1, a documentation address), but the connection goes to
+    127.0.0.1 (here through a proxy, as DNS rebinding would send it): with 127.0.0.0/8 blocked for the
+    test, the answer is refused before its body is read."""
+    import ipaddress
+
+    from orchestrator.tools import web
+
+    monkeypatch.setenv("HTTP_PROXY", server)  # the echo server answers the proxied request
+    monkeypatch.setenv("NO_PROXY", "")
+    assert asyncio.run(call(ctx, "web_fetch", url="http://192.0.2.1/x"))["status"] == 200  # reached
+    monkeypatch.setattr(web, "_BLOCKED_NETWORKS", [*web._BLOCKED_NETWORKS,
+                                                   ipaddress.ip_network("127.0.0.0/8")])
+    with pytest.raises(ToolError, match="192.0.2.1 is a link-local or cloud-metadata address"):
+        asyncio.run(call(ctx, "web_fetch", url="http://192.0.2.1/x"))
+
+
+def test_browser_blocks_service_workers(ctx, server):
+    """A blocked worker never becomes active (with workers allowed, Chromium activates this one within
+    a second and the page's title turns to 'active'), so after 3 s the page is still waiting."""
+    _playwright_or_skip()
+
+    async def scenario():
+        try:
+            await call(ctx, "browser", action="open", url=f"{server}/registers-a-service-worker")
+            await asyncio.sleep(3)
+            return (await call(ctx, "browser", action="text"))["title"]
+        finally:
+            await ctx.close()
+
+    assert asyncio.run(scenario()) == "waiting"
 
 
 def test_browser_screenshot_must_be_a_png(ctx, server):

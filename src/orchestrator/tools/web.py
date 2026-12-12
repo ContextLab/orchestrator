@@ -5,9 +5,10 @@ Every network call is bounded by the context's ``fetch_timeout`` (30 s by defaul
 is bounded by its size cap instead of a total time. Failures raise ToolError.
 
 Every tool here but ``http_request`` (a code tool) refuses link-local and cloud-metadata addresses
-(169.254.0.0/16, fe80::/10, fd00:ec2::254, metadata.google.internal), after resolving the host name and
-on every redirect, so a pipeline cannot read a cloud machine's credentials. localhost and private
-network addresses (10.x, 192.168.x, ...) stay reachable."""
+(see ``_BLOCKED_NETWORKS`` and ``_METADATA_NAMES``): the host is checked after it is resolved and on
+every redirect, and httpx answers also by the address actually connected to. localhost and private
+network addresses (10.x, 192.168.x, ...) stay reachable. The browser's remaining gaps are described in
+docs/pipelines.md (Tools)."""
 
 from __future__ import annotations
 
@@ -91,24 +92,42 @@ async def _refuse_metadata_host(host: str) -> None:
     """Refuse a host that is, or resolves to, a link-local or cloud-metadata address, or that cannot
     be resolved (it could not be checked)."""
     name = host.strip("[]").rstrip(".").lower()
-    refused = ToolError(f"{host} is a link-local or cloud-metadata address, which web tools may not "
-                        "reach: use a public or local-network address")
     if name in _METADATA_NAMES:
-        raise refused
+        raise ToolError(f"{host} is a link-local or cloud-metadata address, which web tools may not "
+                        "reach: use a public or local-network address")
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(name, None)
     except OSError as exc:
         raise ToolError(f"cannot look up the host {host} ({exc}): check the URL and the network "
                         "connection") from None
     for info in infos:
-        ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
-        if any(a in net for a in _addresses_of(ip) for net in _BLOCKED_NETWORKS):
-            raise refused
+        _refuse_blocked_address(str(info[4][0]), host)
+
+
+def _refuse_blocked_address(address: str, host: str) -> None:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if any(a in net for a in _addresses_of(ip) for net in _BLOCKED_NETWORKS):
+        raise ToolError(f"{host} is a link-local or cloud-metadata address, which web tools may not "
+                        "reach: use a public or local-network address")
 
 
 async def _guard_request(request: Any) -> None:
-    """httpx request hook: refuse link-local and metadata addresses, redirects included."""
-    await _refuse_metadata_host(request.url.host)
+    """httpx request hook: refuse link-local and metadata addresses, redirects included. The host as
+    sent (IDNA-encoded), not as decoded for display."""
+    await _refuse_metadata_host(request.url.raw_host.decode("ascii"))
+
+
+async def _guard_response(response: Any) -> None:
+    """httpx response hook, before the body is read: refuse when the address actually connected to is
+    blocked, whatever the name resolved to when it was checked (DNS rebinding)."""
+    stream = response.extensions.get("network_stream")
+    server = stream.get_extra_info("server_addr") if stream is not None else None
+    if server:
+        try:
+            _refuse_blocked_address(str(server[0]), response.request.url.host)
+        except ToolError:
+            await response.aclose()
+            raise
 
 
 @contextlib.asynccontextmanager
@@ -126,7 +145,8 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
                 await stack.enter_async_context(asyncio.timeout(limit))
             client = await stack.enter_async_context(httpx.AsyncClient(
                 follow_redirects=follow, timeout=limit, headers={"User-Agent": _USER_AGENT},
-                event_hooks={"request": [_guard_request] if guard else []}))
+                event_hooks={"request": [_guard_request] if guard else [],
+                             "response": [_guard_response] if guard else []}))
             yield client
     except (httpx.TimeoutException, TimeoutError):
         raise ToolError(f"{what} timed out after {limit:g} s: check that the host is reachable "
@@ -437,7 +457,8 @@ async def _launch(context: ToolContext, pw_api: Any) -> None:
     except BaseException:
         await playwright.stop()
         raise
-    page = await browser.new_page()
+    # service workers could fetch outside the routes below
+    page = await (await browser.new_context(service_workers="block")).new_page()
     page.set_default_timeout(context.fetch_timeout * 1000)
 
     async def guard(route: Any) -> None:
@@ -501,9 +522,12 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
                 await _settle(page, pw_api, context)
             elif action == "type":
                 await page.fill(selector, text)
-            # a redirect is not routed again: check where the page ended up before reading it
-            if urllib.parse.urlsplit(page.url).scheme in ("http", "https"):
-                await _refuse_metadata_host(urllib.parse.urlsplit(page.url).hostname or "")
+            # a redirect is not routed again: check where the page and its frames ended up before
+            # reading anything
+            for frame_url in [page.url, *(f.url for f in page.frames)]:
+                parts = urllib.parse.urlsplit(frame_url)
+                if parts.scheme in ("http", "https"):
+                    await _refuse_metadata_host(parts.hostname or "")
             result_text = None
             if action == "text":
                 locator = page.locator(selector) if selector else page.locator("body")
