@@ -554,9 +554,15 @@ def test_local_video_frames_round_to_4k_plus_1():
         assert (_local_frames(seconds) - 1) % 4 == 0
 
 
-def test_local_video_default_timeout_passes_the_check():
+def test_local_video_default_timeout_passes_the_check(monkeypatch):
+    """The default limits pass the check on a GPU machine. Free memory is this machine's state at the
+    moment, so its thresholds are 0 here; the memory refusal has its own test."""
     pytest.importorskip("torch")
+    from orchestrator.tools import media
     from orchestrator.tools.media import _check_local_video, _local_device
+
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 0)
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_VRAM_GB", 0)
 
     default = ToolContext(Path("."))  # what a pipeline run gets: 300 s
     assert default.shell_timeout == 300

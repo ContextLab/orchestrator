@@ -112,7 +112,8 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     # \n, \r\n and \r, as read_text does
     with p.open(errors="replace", newline=None) as f:
         at_line_start = True
-        while not truncated and (end_line is None or total < end_line):
+        # (a line split into pieces is read to its end, so a cut inside line end_line is noticed)
+        while not truncated and (end_line is None or total < end_line or not at_line_start):
             piece = f.readline(MAX_OUTPUT_CHARS)  # a bounded piece of one line
             if not piece:
                 break

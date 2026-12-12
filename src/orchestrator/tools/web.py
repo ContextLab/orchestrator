@@ -151,8 +151,8 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
                              "response": [_guard_response] if guard else []}))
             yield client
     except (httpx.TimeoutException, TimeoutError):
-        raise ToolError(f"{what} timed out after {limit:g} s: check that the host is reachable "
-                        "or raise the step's fetch timeout") from None
+        raise ToolError(f"{what} timed out after {limit:g} s (the fixed limit for one request): check "
+                        "that the host is reachable, or try again later") from None
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise ToolError(f"{what} failed: {type(exc).__name__}: {exc}: check the URL and the "
                         "network connection") from exc
@@ -537,17 +537,13 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
             if action == "text":
                 locator = page.locator(selector) if selector else page.locator("body")
                 result_text = _truncate(await locator.first.inner_text())
-            if shot is not None:
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                await page.screenshot(path=str(shot))
+            png = await page.screenshot() if shot is not None else None  # in memory until checked
             result = {"url": page.url, "title": await page.title(), "text": result_text,
                       "screenshot": output if shot is not None else None}
-            try:  # and again after: the page may have navigated while it was read
-                await _check_frames(page)
-            except ToolError:
-                if shot is not None:
-                    shot.unlink(missing_ok=True)
-                raise
+            await _check_frames(page)  # and again after: the page may have navigated while it was read
+            if shot is not None:  # only now is a file (perhaps one already there) written
+                with part_file(shot) as partial:
+                    partial.write_bytes(png)
             return result
         except pw_api.Error as exc:
             what = f" on '{selector}'" if selector and action in ("click", "type", "text") else ""

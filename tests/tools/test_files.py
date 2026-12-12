@@ -90,6 +90,17 @@ def test_read_output_is_capped(ctx):
     assert "start_line" in result["content"][-200:] and result["total_lines"] == 1
 
 
+def test_a_range_that_ends_on_a_long_line_says_it_was_cut(ctx):
+    write(ctx, "long.txt", "a\n" + "x" * 30000 + "\nlast\n")
+    result = call(ctx, "read_file", path="long.txt", start_line=2, end_line=2)
+    print(result["content"][-200:], result["truncated"], result["total_lines"])
+    assert result["truncated"] is True and result["total_lines"] == 3
+    assert result["content"].startswith("x" * 20000)
+    assert "read on with start_line 2" in result["content"][-200:]
+    whole = call(ctx, "read_file", path="long.txt", start_line=3, end_line=3)
+    assert whole == {"path": "long.txt", "content": "last\n", "total_lines": 3, "truncated": False}
+
+
 def test_read_counts_lines_like_universal_newlines(ctx):
     (ctx.workspace / "nl.txt").write_bytes(b"a\r\nb\rc\nd")
     result = call(ctx, "read_file", path="nl.txt")

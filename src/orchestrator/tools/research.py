@@ -563,8 +563,8 @@ async def dataset_search(query: str, source: str = "huggingface", limit: int = 2
         async with asyncio.timeout(context.fetch_timeout):
             found = await asyncio.to_thread(search)
     except TimeoutError:
-        raise ToolError(f"dataset search timed out after {context.fetch_timeout:g} s: try again or raise "
-                        "the step's fetch timeout") from None
+        raise ToolError(f"dataset search timed out after {context.fetch_timeout:g} s (the fixed limit "
+                        "for one search): try again later, or with a more specific query") from None
     except Exception as exc:  # the Hub library raises its own and requests'/httpx's exception types
         raise _hub_error(exc, "dataset search") from exc
     hits: list[DatasetHit] = [
@@ -612,8 +612,8 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
 
     def overdue() -> ToolError:
         limit = context.fetch_timeout * DATASET_TIME_FACTOR
-        return ToolError(f"download of {id} took longer than {limit:g} s: "
-                         "try again, pick a smaller dataset or raise the step's fetch timeout")
+        return ToolError(f"download of {id} took longer than {limit:g} s (the fixed limit for one "
+                         "download): try again, or pick a smaller dataset")
 
     def snapshot() -> None:
         """The dataset's own files at one pinned revision, into ``scratch``; refuses a dataset whose

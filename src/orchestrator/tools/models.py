@@ -181,8 +181,8 @@ async def embed_index(paths: list[str], index: str = "default",
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"indexing took longer than {limit:g} s: index fewer files or raise the "
-                        "step's fetch timeout") from None
+        raise ToolError(f"indexing took longer than {limit:g} s (the fixed limit for one call): index "
+                        "fewer or smaller files") from None
     except Exception as exc:  # torch, MPS and the Hub library raise their own types
         raise ToolError(f"indexing with {model} failed: {type(exc).__name__}: {exc}: try a smaller "
                         "model or fewer files") from exc
@@ -245,7 +245,8 @@ async def embed_search(query: str, index: str = "default", k: int = 5, *,
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"searching took longer than {limit:g} s: raise the step's fetch timeout") from None
+        raise ToolError(f"searching took longer than {limit:g} s (the fixed limit for one call): search a "
+                        "smaller index, or try again") from None
     except Exception as exc:  # torch, MPS and the Hub library raise their own types
         raise ToolError(f"searching with {stored['model']} failed: {type(exc).__name__}: {exc}: "
                         "try again or rebuild the index with embed_index") from exc

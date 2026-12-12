@@ -107,6 +107,12 @@ class _Echo(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return None
+        if self.path.startswith("/to-ipv6-loopback?port="):  # see the browser redirect test
+            self.send_response(302)
+            self.send_header("Location", f"http://[::1]:{self.path.split('=')[1]}/page")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
         if self.path == "/sized":
             return self._send(b"x" * 3_000_000, "application/octet-stream")
         if self.path == "/page":
@@ -267,23 +273,81 @@ def test_browser_aborts_a_script_request_to_the_metadata_address(ctx, server):
     assert asyncio.run(scenario()) == "blocked"
 
 
-def test_browser_refuses_content_after_a_redirect_to_the_metadata_address(tmp_path, server):
-    """Playwright does not route a redirect again, so where the page ended up is checked; either way
-    no content of the metadata address comes back."""
-    _playwright_or_skip()
-    ctx = ToolContext(tmp_path, fetch_timeout=3)
+def test_browser_refuses_content_after_a_redirect_to_a_refused_address(tmp_path, server, monkeypatch):
+    """Playwright does not route a redirect again, so the page's final address is checked before its
+    content is read. The redirect goes to a page really served at [::1] (the metadata address cannot be
+    served in a test), with ::1 refused for the test; the first address, 127.0.0.1, is allowed."""
+    import ipaddress
+    import socket
 
-    async def scenario():
+    from orchestrator.tools import web
+
+    _playwright_or_skip()
+
+    class _V6(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    v6 = _V6(("::1", 0), _Echo)
+    threading.Thread(target=v6.serve_forever, daemon=True).start()
+    ctx = ToolContext(tmp_path, fetch_timeout=10)
+
+    async def scenario(url):
         try:
-            with pytest.raises(ToolError) as exc:
-                await call(ctx, "browser", action="text", url=f"{server}/to-metadata")
-            return str(exc.value)
+            return await call(ctx, "browser", action="text", url=url)
         finally:
             await ctx.close()
 
-    message = asyncio.run(scenario())
-    print(message)
-    assert "browser text failed" in message or "link-local or cloud-metadata" in message
+    try:
+        url = f"{server}/to-ipv6-loopback?port={v6.server_port}"
+        reached = asyncio.run(scenario(url))  # not refused yet: the redirect is followed
+        assert reached["url"].startswith("http://[::1]:") and "Built by JavaScript" in reached["text"]
+        monkeypatch.setattr(web, "_BLOCKED_NETWORKS", [*web._BLOCKED_NETWORKS,
+                                                       ipaddress.ip_network("::1/128")])
+        with pytest.raises(ToolError) as exc:
+            asyncio.run(scenario(url))
+    finally:
+        v6.shutdown()
+        v6.server_close()
+    print(exc.value)
+    assert str(exc.value).startswith("::1 is a link-local or cloud-metadata address")
+
+
+def test_a_refused_screenshot_leaves_an_existing_file_as_it_was(tmp_path, server, monkeypatch):
+    """The screenshot is held in memory and written only once every check has passed."""
+    import ipaddress
+    import socket
+
+    from orchestrator.tools import web
+
+    _playwright_or_skip()
+
+    class _V6(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    v6 = _V6(("::1", 0), _Echo)
+    threading.Thread(target=v6.serve_forever, daemon=True).start()
+    ctx = ToolContext(tmp_path, fetch_timeout=10)
+    (tmp_path / "shot.png").write_bytes(b"an older screenshot")
+
+    async def scenario(url):
+        try:
+            return await call(ctx, "browser", action="screenshot", url=url, output="shot.png")
+        finally:
+            await ctx.close()
+
+    monkeypatch.setattr(web, "_BLOCKED_NETWORKS", [*web._BLOCKED_NETWORKS, ipaddress.ip_network("::1/128")])
+    try:
+        with pytest.raises(ToolError, match=r"^::1 is a link-local or cloud-metadata address"):
+            asyncio.run(scenario(f"{server}/to-ipv6-loopback?port={v6.server_port}"))
+        assert (tmp_path / "shot.png").read_bytes() == b"an older screenshot"
+        assert [p.name for p in tmp_path.iterdir()] == ["shot.png"], "no part file is left behind"
+        written = asyncio.run(scenario(f"{server}/page"))
+    finally:
+        v6.shutdown()
+        v6.server_close()
+    print(written)
+    assert written["screenshot"] == "shot.png"
+    assert (tmp_path / "shot.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_the_address_actually_connected_to_is_checked(ctx, server, monkeypatch):

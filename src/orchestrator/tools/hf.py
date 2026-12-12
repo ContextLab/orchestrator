@@ -128,8 +128,8 @@ async def hf_download(repo_id: str, kind: str = "model", filename: str | None = 
         try:
             for name in wanted:
                 if time.monotonic() > deadline:
-                    raise ToolError(f"{what} took longer than {limit:g} s: try again, ask for one file "
-                                    "with filename or raise the step's fetch timeout")
+                    raise ToolError(f"{what} took longer than {limit:g} s (the fixed limit for one "
+                                    "download): try again, or ask for one file with filename")
                 hub.hf_hub_download(repo_id, name, repo_type=kind, revision=info.sha, local_dir=out,
                                     token=_hub_token())
                 if _tree_bytes(out) > cap:
@@ -145,8 +145,8 @@ async def hf_download(repo_id: str, kind: str = "model", filename: str | None = 
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"{what} took longer than {limit:g} s: try again, ask for one file with "
-                        "filename or raise the step's fetch timeout") from None
+        raise ToolError(f"{what} took longer than {limit:g} s (the fixed limit for one download): try "
+                        "again, or ask for one file with filename") from None
     except Exception as exc:  # the Hub library raises its own and httpx's exception types
         raise _hub_error(exc, what, kind) from exc
     return {"path": rel, "files": files}
@@ -248,8 +248,8 @@ async def hf_run_model(task: str, model: str, inputs: str, options: str | None =
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"running {model} took longer than {limit:g} s: try a smaller model or "
-                        "shorter inputs, or raise the step's fetch timeout") from None
+        raise ToolError(f"running {model} took longer than {limit:g} s (the fixed limit for one call): "
+                        "try a smaller model or shorter inputs") from None
     except Exception as exc:  # the Hub library and transformers raise their own exception types
         raise _hub_error(exc, f"running {model}", "model") from exc
     outputs = _plain(raw)
@@ -353,8 +353,8 @@ async def hf_bucket(action: str, bucket: str, path: str = "", local: str | None 
     except ToolError:
         raise
     except TimeoutError:
-        raise ToolError(f"bucket {action} took longer than {limit:g} s: try a smaller file or raise "
-                        "the step's fetch timeout") from None
+        raise ToolError(f"bucket {action} took longer than {limit:g} s (the fixed limit for one call): "
+                        "try a smaller file, or try again later") from None
     except FileNotFoundError:
         raise ToolError(f"bucket {action} failed: nothing at {remote}: use list to see what the bucket "
                         "holds, and check the bucket id") from None

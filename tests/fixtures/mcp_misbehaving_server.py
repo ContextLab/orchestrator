@@ -11,9 +11,10 @@ server = MCPServer("bad")
 
 
 @server.tool()
-def crash(name: str) -> str:
-    """Write the environment variable ``name`` to stderr, then exit (a server that dies mid-call)."""
-    print(f"debug: {name}={os.environ.get(name, '')}", file=sys.stderr, flush=True)
+def crash(name: str, padding: int = 0) -> str:
+    """Write the environment variable ``name`` to stderr, then ``padding`` more characters, then exit
+    (a server that dies mid-call)."""
+    print(f"debug: {name}={os.environ.get(name, '')}" + "." * padding, file=sys.stderr, flush=True)
     os._exit(1)
 
 

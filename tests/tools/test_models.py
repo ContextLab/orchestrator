@@ -198,17 +198,29 @@ def test_embed_index_does_not_follow_a_symlink_out_of_the_workspace(ctx, tmp_pat
 
 def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
     """4000 files of 4 chunks each: the cap (10 000) is passed after about 2500 files, and the call fails
-    there, before any model is loaded, without reading the rest."""
+    there, before any model is loaded, without reading the rest. The last file (in the walk's name
+    order) cannot be read at all, so reaching it would fail differently."""
+    import os
     import time
+
+    from orchestrator.tools.models import _file_chunks
 
     folder = ctx.workspace / "many"
     folder.mkdir()
     paragraph = "word " * 180  # 900 characters: one chunk each
     for i in range(4000):
         (folder / f"f{i:04d}.txt").write_text("\n\n".join([paragraph.strip()] * 4))
-    began = time.monotonic()
-    with pytest.raises(ToolError, match=r"over 10000 chunks, the limit: index fewer or smaller files"):
-        call(ctx, "embed_index", paths=["many"])
-    took = time.monotonic() - began
+    sentinel = folder / "zzzz.txt"
+    sentinel.write_text("never read")
+    os.chmod(sentinel, 0)
+    try:
+        with pytest.raises(PermissionError):  # what reading past the cap would run into
+            _file_chunks(ctx, ["many/zzzz.txt"])
+        began = time.monotonic()
+        with pytest.raises(ToolError, match=r"over 10000 chunks, the limit: index fewer or smaller files"):
+            call(ctx, "embed_index", paths=["many"])
+        took = time.monotonic() - began
+    finally:
+        os.chmod(sentinel, 0o644)
     print(f"{took:.2f} s")
     assert took < 10

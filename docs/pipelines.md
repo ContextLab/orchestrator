@@ -416,7 +416,8 @@ safe variables from your environment (such as `HOME` and `PATH`), and this Pytho
 first on its `PATH`, so `python` is the Python that runs orchestrator. Write `$$` for a literal `$` in
 an `env:` value. The values are never logged, and the parts taken from your environment (`$NAME`)
 are hidden as `[redacted:NAME]` wherever a server's error output, a tool error or the run's files
-would show them. A tool call that gets no answer within 5
+would show them, except ordinary variables such as `$HOME`, `$PATH`, `$USER` and `$TMPDIR`, and
+values shorter than 8 characters, which are never hidden. A tool call that gets no answer within 5
 minutes fails.
 
 `orchestrator validate` and every run start each server and list its tools, so a misspelled tool

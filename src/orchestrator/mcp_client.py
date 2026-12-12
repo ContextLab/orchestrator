@@ -32,6 +32,10 @@ from .types import ANY
 
 START_TIMEOUT = 20.0  # seconds for a server to start and list its tools
 STDERR_TAIL = 2000  # characters of a failed server's stderr shown in the error
+NOT_SECRET = frozenset({"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL",
+                        "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "TERM", "HOSTNAME", "XDG_CONFIG_HOME",
+                        "XDG_CACHE_HOME", "XDG_DATA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX"})
+# ordinary variables an env: value may use: not hidden, or every home path would be [redacted:HOME]
 _REQUEST_TIMEOUT = -32001  # the JSON-RPC error code the SDK raises when a request times out
 
 
@@ -50,15 +54,16 @@ def _describe(exc: BaseException) -> str:
 def _env(name: str, server: McpServer) -> dict[str, str]:
     """The server's environment over the SDK's safe defaults: PATH with this Python first (as for the
     shell tools, so ``python`` is this environment's), then ``env:`` with ``$NAME`` taken from the
-    environment. Values are never logged; each variable a value takes from the environment is
-    registered as a secret, so the run record, tool errors and the console hide its value as
-    [redacted:VARIABLE]. Errors name only the variable."""
+    environment. Values are never logged; each variable a value takes from the environment (other
+    than the ordinary ones in NOT_SECRET) is registered as a secret, so the run record, tool errors
+    and the console hide its value as [redacted:VARIABLE]; values under 8 characters are never
+    hidden. Errors name only the variable."""
     env = {"PATH": _process_env()["PATH"]}
     for key, value in server.env.items():
         try:
             template = string.Template(value)
             env[key] = template.substitute(os.environ)
-            for source in template.get_identifiers():  # what comes from the environment is secret
+            for source in set(template.get_identifiers()) - NOT_SECRET:
                 register_secret(source, os.environ[source])
         except KeyError as exc:
             raise ToolError(f"MCP server '{name}': env {key} uses ${exc.args[0]}, which is not set") from None
@@ -82,7 +87,8 @@ class _Server:
 
     def stderr_tail(self) -> str:
         self.stderr.seek(0)
-        tail = redact(self.stderr.read()[-STDERR_TAIL:].strip(), secrets_in_environment())
+        # redacted before it is cut, so a secret split by the cut is still found whole
+        tail = redact(self.stderr.read(), secrets_in_environment())[-STDERR_TAIL:].strip()
         if not tail:
             return ""
         return "\n  server stderr (last lines):\n" + "\n".join(f"    {line}" for line in tail.splitlines())

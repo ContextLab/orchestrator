@@ -427,8 +427,8 @@ def _transcribe(file: Path, repo: str, language: str | None, deadline: float) ->
     found, _info = model.transcribe(samples, language=language)
     for seg in found:
         if time.monotonic() > deadline:
-            raise ToolError("transcription timed out: use a shorter clip or raise the step's shell "
-                            "timeout")
+            raise ToolError("transcription timed out (the fixed limit for one call): use a shorter "
+                            "clip (cut one out with video_edit) or a smaller model")
         text = seg.text.strip()
         if size + len(text) > MAX_TRANSCRIPT_CHARS:
             return segments, True

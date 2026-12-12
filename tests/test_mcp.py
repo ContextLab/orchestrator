@@ -427,3 +427,48 @@ def test_a_tool_call_that_never_answers_times_out(tmp_path):
     print(message, f"{took:.1f} s")
     assert message.startswith("bad.sleep did not answer within 2 s")
     assert took < 10
+
+
+def test_a_secret_cut_by_the_stderr_tail_is_still_hidden(write_pipeline, tmp_path, monkeypatch):
+    """The tail is the last 2000 characters: a secret printed just before that point must not show
+    its end, so the text is redacted before it is cut."""
+    shutil.copy(FIXTURES / BAD_SERVER, tmp_path / BAD_SERVER)
+    secret = "hunter2-correct-horse-battery"
+    monkeypatch.setenv("ORCH_TEST_PASS_SOURCE", secret)
+    p = write_pipeline(f"""
+        name: mcp-cut
+        mcp:
+          bad:
+            command: [python, {BAD_SERVER}]
+            env: {{API_PASS: "$ORCH_TEST_PASS_SOURCE"}}
+        steps:
+          - {{id: boom, tool: bad.crash, args: {{name: API_PASS, padding: 1990}}}}
+    """)
+    with pytest.raises(RunFailed) as exc:
+        run_quiet(p)
+    message = str(exc.value)
+    print(message[:400])
+    assert "server stderr" in message
+    assert secret[-10:] not in message and "battery" not in message
+
+
+def test_env_values_from_ordinary_variables_are_not_hidden(mcp_pipeline, monkeypatch, tmp_path):
+    """$HOME and the like are not secrets: hiding them would turn every home path in the record into
+    [redacted:HOME] and stop resume from reusing steps."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home-folder-of-the-test"))
+    p = mcp_pipeline(f"""
+        name: mcp-home
+        mcp:
+          calc:
+            command: [python, {SERVER}]
+            env: {{LIB: "$HOME/lib"}}
+        steps:
+          - {{id: lib, tool: calc.getenv, args: {{name: LIB}}}}
+        outputs: {{lib: $lib.result}}
+    """)
+    result = run_quiet(p)
+    record = (result.run_dir / "events.jsonl").read_text()
+    print(record[-600:])
+    assert result.outputs == {"lib": f"{tmp_path}/home-folder-of-the-test/lib"}
+    assert "[redacted:HOME]" not in record and "home-folder-of-the-test/lib" in record
+    assert '"fingerprint"' in record, "a step whose output was not redacted can be reused on resume"
