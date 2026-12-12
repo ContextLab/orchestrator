@@ -107,28 +107,133 @@ def test_each_tool_example_is_a_valid_step(name, step, tmp_path):
     assert f"tool: {name}" in step
 
 
-def test_declared_extras_and_programs_match_the_code():
-    """A tool module lists what its tools need in EXTRAS and PROGRAMS; the lazy_import and
-    system_program calls in its source must agree, and every extra must exist in pyproject.toml."""
+def _reached_needs(spec):
+    """``(extras, programs, unresolved)`` a tool can reach: lazy_import and system_program calls in its
+    function and, transitively, in every function of orchestrator.tools it names (a bare name or
+    ``module.name``), found by walking the source. A call whose extra or program is not a string
+    literal is *unresolved*, unless the extra is a parameter of its function (a helper like
+    ``_dataframe(context, path, extra)``): then the string literals at each call of the helper count."""
     import ast
+    import inspect
+    import textwrap
+    import types
+
+    extras, programs, unresolved, seen = set(), set(), [], set()
+
+    def tools_function(obj):
+        return (isinstance(obj, types.FunctionType) and obj.__module__.startswith("orchestrator.tools")
+                and not obj.__module__.endswith("tools.core"))
+
+    def walk(fn, extra_args=()):
+        if (fn, extra_args) in seen:
+            return
+        seen.add((fn, extra_args))
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        params = {a.arg for a in ast.walk(tree.body[0].args) if isinstance(a, ast.arg)}
+        called = {id(c.func): c for c in ast.walk(tree) if isinstance(c, ast.Call)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id == "lazy_import":
+                    arg = node.args[1]
+                    if isinstance(arg, ast.Constant):
+                        extras.add(arg.value)
+                    elif isinstance(arg, ast.Name) and arg.id in params:
+                        extras.update(extra_args)
+                    else:
+                        unresolved.append(f"{fn.__qualname__}: lazy_import({ast.unparse(arg)})")
+                elif node.func.id == "system_program":
+                    arg = node.args[0]
+                    if isinstance(arg, ast.Constant):
+                        programs.add(arg.value)
+                    else:
+                        unresolved.append(f"{fn.__qualname__}: system_program({ast.unparse(arg)})")
+            target = None
+            if isinstance(node, ast.Name):
+                target = fn.__globals__.get(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                owner = fn.__globals__.get(node.value.id)
+                target = getattr(owner, node.attr, None) if isinstance(owner, types.ModuleType) else None
+            if tools_function(target):
+                # string literals passed to the helper stand for an extra it takes as a parameter
+                call = called.get(id(node))
+                literals = tuple(a.value for a in [*call.args, *(k.value for k in call.keywords)]
+                                 if isinstance(a, ast.Constant) and isinstance(a.value, str)) if call else ()
+                walk(target, literals)
+
+    if not spec.fn.__module__.endswith("tools.core"):  # a hand-written tool; else a wrapper
+        walk(spec.fn)
+    for cell in spec.fn.__closure__ or ():  # tool_from_function's wrapper holds the function it wraps
+        if tools_function(cell.cell_contents):
+            walk(cell.cell_contents)
+    return extras, programs, unresolved
+
+
+# system_program calls whose program is a variable: the programs they can be given
+DYNAMIC_PROGRAMS = {"compile_latex": {"pdflatex", "xelatex", "lualatex", "bibtex", "biber"}}
+
+
+def test_declared_extras_and_programs_match_what_each_tool_reaches():
+    """Per tool: the EXTRAS declared for it are exactly the extras its code (and the helpers it calls,
+    in any tool module) import, its PROGRAMS cover every program it looks up with system_program, and
+    every extra exists in pyproject.toml. Nothing that cannot be resolved passes silently."""
     import tomllib
 
     from orchestrator.tools import _MODULES
 
-    declared_extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    pyproject_extras = set(tomllib.loads((ROOT / "pyproject.toml").read_text())
+                           ["project"]["optional-dependencies"])
+    problems = []
     for module in _MODULES:
+        extras_decl, programs_decl = getattr(module, "EXTRAS", {}), getattr(module, "PROGRAMS", {})
         tools = {t.name for t in module.TOOLS}
-        extras, programs = getattr(module, "EXTRAS", {}), getattr(module, "PROGRAMS", {})
-        assert set(extras) | set(programs) <= tools, module.__name__
-        used_extras, used_programs = set(), set()
-        for node in ast.walk(ast.parse(Path(module.__file__).read_text())):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
-                if node.func.id == "lazy_import" and isinstance(node.args[1], ast.Constant):
-                    used_extras.add(node.args[1].value)
-                if node.func.id == "system_program" and isinstance(node.args[0], ast.Constant):
-                    used_programs.add(node.args[0].value)
-        listed_extras = {e for v in extras.values() for e in v}
-        listed_programs = {p for v in programs.values() for p in v}
-        assert used_extras <= listed_extras, (module.__name__, used_extras - listed_extras)
-        assert used_programs <= listed_programs, (module.__name__, used_programs - listed_programs)
-        assert listed_extras <= set(declared_extras), (module.__name__, listed_extras - set(declared_extras))
+        if unknown := (set(extras_decl) | set(programs_decl)) - tools:
+            problems.append(f"{module.__name__}: declarations for unknown tools {sorted(unknown)}")
+        for spec in module.TOOLS:
+            extras, programs, unresolved = _reached_needs(spec)
+            dynamic = DYNAMIC_PROGRAMS.get(spec.name, set())
+            if dynamic:  # its variable system_program calls are covered by DYNAMIC_PROGRAMS
+                unresolved = [u for u in unresolved if "system_program(" not in u]
+            declared_e = set(extras_decl.get(spec.name, ()))
+            declared_p = set(programs_decl.get(spec.name, ()))
+            if unresolved:
+                problems.append(f"{spec.name}: cannot resolve {unresolved}")
+            if extras != declared_e:
+                problems.append(f"{spec.name}: code needs extras {sorted(extras)}, "
+                                f"declared {sorted(declared_e)}")
+            if missing := (programs | dynamic) - declared_p:
+                problems.append(f"{spec.name}: programs {sorted(missing)} undeclared")
+            if declared_e - pyproject_extras:
+                problems.append(f"{spec.name}: no such extra {sorted(declared_e - pyproject_extras)}")
+    assert not problems, "\n".join(problems)
+
+
+def test_the_latex_engines_are_the_declared_dynamic_programs():
+    from orchestrator.tools.documents import BIBLIOGRAPHY_MODES, LATEX_ENGINES
+
+    bibliography_tools = set(BIBLIOGRAPHY_MODES) & {"bibtex", "biber"}
+    assert set(LATEX_ENGINES) | bibliography_tools == DYNAMIC_PROGRAMS["compile_latex"]
+
+
+def test_pipelines_md_lists_every_builtin_tool_once_in_its_kinds_table():
+    from orchestrator.tools import BUILTIN_TOOLS
+
+    text = (ROOT / "docs" / "pipelines.md").read_text()
+    section = text[text.index("\n## Tools\n"):text.index("\n### Scratchpad")]
+    rows = "\n".join(line for line in section.splitlines() if line.startswith("| ") and "`" in line)
+    listed = re.findall(r"`([a-z_0-9]+)`", rows)
+    assert sorted(listed) == sorted(BUILTIN_TOOLS), (
+        "missing or listed twice", set(listed) ^ set(BUILTIN_TOOLS))
+
+
+def test_the_drafting_reference_has_every_tool_signature_and_stays_small():
+    from orchestrator.drafting import syntax_reference
+    from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS
+    from orchestrator.tools.core import tool_signature
+
+    reference = syntax_reference()
+    for name, spec in sorted(BUILTIN_TOOLS.items()):
+        assert tool_signature(spec, name in CODE_TOOLS) in reference, name
+    assert "read_file(path: string, start_line?: integer = null, end_line?: integer = null) -> {" in reference
+    signatures = reference[reference.index("## Tool signatures"):]
+    print(f"reference {len(reference)} characters, signatures {len(signatures)}")
+    assert len(signatures) < 25_000 and len(reference) < 50_000  # the old table alone was 39 000

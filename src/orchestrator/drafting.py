@@ -23,7 +23,8 @@ from typing import Any
 import yaml
 
 from ._lazy import lazy_import
-from .tools import BUILTIN_TOOLS
+from .tools import BUILTIN_TOOLS, CODE_TOOLS
+from .tools.core import tool_signature
 from .validate import problems
 
 DRAFT_PIPELINE = Path(__file__).parent / "pipelines" / "draft.yaml"
@@ -252,15 +253,18 @@ def yaml_matches_plan(output: dict[str, Any], plan: dict[str, Any]) -> list[str]
 
 
 def syntax_reference() -> str:
-    """The pipeline syntax reference, for agents that write pipelines.
+    """The pipeline syntax reference, for agents that write pipelines, ending with one line per
+    built-in tool: its signature (``opt?: type = default`` for a parameter that may be left out), its
+    result fields and its first sentence, ``[code]`` marking tools that run code.
 
-    Installed packages carry it as ``orchestrator/reference.md``; a source checkout reads
+    Installed packages carry the syntax as ``orchestrator/reference.md``; a source checkout reads
     ``docs/pipelines.md``.
     """
     packaged = resources.files("orchestrator").joinpath("reference.md")
-    if packaged.is_file():
-        return packaged.read_text()
-    return (Path(__file__).resolve().parents[2] / "docs" / "pipelines.md").read_text()
+    syntax = (packaged.read_text() if packaged.is_file()
+              else (Path(__file__).resolve().parents[2] / "docs" / "pipelines.md").read_text())
+    lines = (tool_signature(BUILTIN_TOOLS[name], name in CODE_TOOLS) for name in sorted(BUILTIN_TOOLS))
+    return f"{syntax}\n## Tool signatures\n\n```text\n" + "\n".join(lines) + "\n```\n"
 
 
 def _ids(steps: list[Any]) -> list[str]:

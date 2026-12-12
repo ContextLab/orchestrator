@@ -687,7 +687,7 @@ TOOLS = [tool_from_function(fn.__name__, fn) for fn in (
 # and programs that must be installed (found with system_program); tests/test_docs.py checks them
 EXTRAS: dict[str, tuple[str, ...]] = {
     "arxiv_search": ("research",),
-    "fetch_paper": ("research",),
+    "fetch_paper": ("research", "documents"),
     "dataset_search": ("hf",),
-    "download_dataset": ("hf",),
+    "download_dataset": ("hf", "documents"),
 }

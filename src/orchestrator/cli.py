@@ -29,6 +29,7 @@ from .spec import (
     load_pipeline_file,
 )
 from .tools import BUILTIN_TOOLS, CODE_TOOLS, saved_tools
+from .tools.core import first_sentence
 from .validate import validate
 
 
@@ -273,17 +274,10 @@ def _tool_new(args: argparse.Namespace) -> int:
 def _tool_list() -> int:
     for name, spec in sorted(BUILTIN_TOOLS.items()):
         code = "[code] " if name in CODE_TOOLS else ""
-        print(f"{name:<20} built-in  {code}{_first_sentence(spec.description)}")
+        print(f"{name:<20} built-in  {code}{first_sentence(spec.description)}")
     for name, path, summary in saved_tools(Path(".")):
         print(f"{name:<20} {path}  {summary}")
     return 0
-
-
-def _first_sentence(text: str) -> str:
-    """The first sentence of a description that may wrap over several lines."""
-    flat = " ".join(text.split("\n\n")[0].split())
-    head, dot, _ = flat.partition(". ")
-    return head + dot.strip()
 
 
 if __name__ == "__main__":  # pragma: no cover

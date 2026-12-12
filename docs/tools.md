@@ -2056,7 +2056,7 @@ times the fetch timeout (10 minutes by default), checked between files, so one v
 can overrun it. Dataset loading scripts are never run (``datasets`` 4 or later does not support
 them). ``HF_TOKEN`` from the environment, if set, is used for private or gated datasets.
 
-**Extra:** `hf`
+**Extra:** `hf`, `documents`
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -2091,7 +2091,7 @@ error), read with ``read_pdf`` and deleted again. ``pages`` is the paper's page 
 the text of ``first_page`` to ``last_page`` (default the whole paper), capped at 20 000
 characters, and ``truncated`` says it was cut: ask for a later page range to read on.
 
-**Extra:** `research`
+**Extra:** `research`, `documents`
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -2538,6 +2538,8 @@ Example:
 
 Fetch a web page and return it. ``format`` is ``text`` (readable text, the default),
 ``markdown`` or ``html`` (the page's source). The page's text is capped at 40 000 characters.
+
+**Extra:** `documents`
 
 | parameter | type | required | default |
 |-|-|-|-|

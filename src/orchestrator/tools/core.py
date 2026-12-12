@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import os
 import shutil
 import signal
@@ -239,3 +240,41 @@ def system_program(name: str, *, brew: str, apt: str, conda: str) -> str:
             f"`apt-get install -y {apt}` (Debian/Ubuntu) or `conda install {conda}`."
         )
     return path
+
+
+# ------------------------------------------------------------------ descriptions of tools
+def first_sentence(text: str) -> str:
+    """The first sentence of a description that may wrap over several lines."""
+    flat = " ".join(text.split("\n\n")[0].split())
+    head, dot, _ = flat.partition(". ")
+    return head + dot.strip()
+
+
+def schema_type_name(schema: dict[str, Any]) -> str:
+    """A parameter's type as written in docs: ``string``, ``list[integer]``, ``string or number``."""
+    if "anyOf" in schema:  # a cell that may be text, a number, true/false or null
+        return " or ".join(schema_type_name(alt) for alt in schema["anyOf"])
+    kind = schema["type"]
+    kinds = [k for k in (kind if isinstance(kind, list) else [kind]) if k != "null" or kind == "null"]
+    name = kinds[0]
+    return f"list[{schema_type_name(schema['items'])}]" if name == "array" else name
+
+
+def default_text(value: Any) -> str:
+    """A parameter default as written in docs (JSON: ``"eng"``, ``8``, ``null``)."""
+    try:
+        return json.dumps(value)
+    except TypeError:
+        return repr(value)
+
+
+def tool_signature(spec: ToolSpec, code: bool = False) -> str:
+    """``name(param: type, opt?: type = default) -> {result fields}  [code]`` and the first sentence
+    of the description; what a model needs to call the tool and use its result."""
+    props = spec.parameters["properties"]
+    params = ", ".join(
+        f"{p}: {schema_type_name(sc)}" if p not in spec.optional
+        else f"{p}?: {schema_type_name(sc)} = {default_text(spec.defaults.get(p))}"
+        for p, sc in props.items())
+    mark = "  [code]" if code else ""
+    return f"{spec.name}({params}) -> {spec.result_type}{mark}  {first_sentence(spec.description)}"

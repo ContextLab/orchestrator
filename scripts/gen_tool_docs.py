@@ -11,9 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from orchestrator.cli import _first_sentence
 from orchestrator.tools import _MODULES, BUILTIN_TOOLS, CODE_TOOLS
-from orchestrator.tools.core import ToolSpec
+from orchestrator.tools.core import ToolSpec, default_text, first_sentence, schema_type_name
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "tools.md"
 
@@ -41,28 +40,12 @@ tools, so it can never run code (see [sub-pipelines](pipelines.md#pipeline-sub-p
 
 def _category(module: Any) -> tuple[str, str]:
     """``(title, blurb)`` from the first sentence of a tool module's docstring (``Title: blurb.``)."""
-    title, _, blurb = _first_sentence(module.__doc__.strip()).partition(":")
+    title, _, blurb = first_sentence(module.__doc__.strip()).partition(":")
     return title.strip(), blurb.strip()
 
 
-def _type_name(schema: dict[str, Any]) -> str:
-    if "anyOf" in schema:  # a cell that may be text, a number, true/false or null
-        return " or ".join(_type_name(alt) for alt in schema["anyOf"])
-    kind = schema["type"]
-    kinds = [k for k in (kind if isinstance(kind, list) else [kind]) if k != "null" or kind == "null"]
-    name = kinds[0]
-    return f"list[{_type_name(schema['items'])}]" if name == "array" else name
-
-
-def _default(value: Any) -> str:
-    try:
-        return f"`{json.dumps(value)}`"
-    except TypeError:
-        return f"`{value!r}`"
-
-
 def _placeholder(schema: dict[str, Any], name: str) -> Any:
-    kind = _type_name(schema)
+    kind = schema_type_name(schema)
     if kind.startswith("list["):
         return [_placeholder(schema["items"], name)]
     return {"integer": 1, "number": 1, "boolean": True}.get(kind, f"<{name}>")
@@ -100,8 +83,9 @@ def _tool_section(spec: ToolSpec, module: Any) -> str:
         out += ["| parameter | type | required | default |", "|-|-|-|-|"]
         for p, schema in props.items():
             required = p not in spec.optional
-            default = "" if required else _default(spec.defaults.get(p))
-            out.append(f"| `{p}` | `{_type_name(schema)}` | {'yes' if required else 'no'} | {default} |")
+            default = "" if required else f"`{default_text(spec.defaults.get(p))}`"
+            kind = schema_type_name(schema)
+            out.append(f"| `{p}` | `{kind}` | {'yes' if required else 'no'} | {default} |")
         out.append("")
     else:
         out += ["No parameters.", ""]
@@ -120,7 +104,7 @@ def render() -> str:
         names = sorted(t.name for t in module.TOOLS)
         out += [f"## {title}", "", blurb[:1].upper() + blurb[1:], "",
                 "| tool | does |", "|-|-|"]
-        summaries = {n: _first_sentence(BUILTIN_TOOLS[n].description).replace("|", "\\|") for n in names}
+        summaries = {n: first_sentence(BUILTIN_TOOLS[n].description).replace("|", "\\|") for n in names}
         out += [f"| [`{n}`](#{n}) | {summaries[n]} |" for n in names]
         out.append("")
         out += [_tool_section(BUILTIN_TOOLS[n], module) for n in names]
