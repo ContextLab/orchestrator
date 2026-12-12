@@ -384,3 +384,11 @@ async def github(action: str, repo: str, args: str = "{}", *, context: ToolConte
 
 TOOLS: list[ToolSpec] = [tool_from_function(fn.__name__, fn) for fn in (git, github)]
 CODE: set[str] = {"git", "github"}  # git runs repository hooks; gh posts to GitHub
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+PROGRAMS: dict[str, tuple[str, ...]] = {
+    "git": ("git",),
+    "github": ("gh",),
+}

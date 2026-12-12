@@ -681,3 +681,13 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
 
 TOOLS = [tool_from_function(fn.__name__, fn) for fn in (
     arxiv_search, semantic_scholar_search, fetch_paper, check_citation, dataset_search, download_dataset)]
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "arxiv_search": ("research",),
+    "fetch_paper": ("research",),
+    "dataset_search": ("hf",),
+    "download_dataset": ("hf",),
+}

@@ -28,7 +28,7 @@ from .spec import (
     ValueStep,
     load_pipeline_file,
 )
-from .tools import BUILTIN_TOOLS, saved_tools
+from .tools import BUILTIN_TOOLS, CODE_TOOLS, saved_tools
 from .validate import validate
 
 
@@ -272,7 +272,8 @@ def _tool_new(args: argparse.Namespace) -> int:
 
 def _tool_list() -> int:
     for name, spec in sorted(BUILTIN_TOOLS.items()):
-        print(f"{name:<20} built-in  {_first_sentence(spec.description)}")
+        code = "[code] " if name in CODE_TOOLS else ""
+        print(f"{name:<20} built-in  {code}{_first_sentence(spec.description)}")
     for name, path, summary in saved_tools(Path(".")):
         print(f"{name:<20} {path}  {summary}")
     return 0

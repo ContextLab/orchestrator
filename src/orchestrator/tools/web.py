@@ -612,3 +612,11 @@ async def wikipedia(title: str | None = None, search: str | None = None, languag
 TOOLS = [tool_from_function(fn.__name__, fn) for fn in (
     web_search, web_fetch, download_file, http_request, browser, weather, stock_quote, news_headlines,
     wikipedia)]
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "browser": ("browser",),
+    "news_headlines": ("research",),
+}

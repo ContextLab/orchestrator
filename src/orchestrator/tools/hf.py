@@ -369,3 +369,12 @@ async def hf_bucket(action: str, bucket: str, path: str = "", local: str | None 
 
 
 TOOLS = [tool_from_function(fn.__name__, fn) for fn in (hf_download, hf_run_model, hf_bucket)]
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "hf_download": ("hf",),
+    "hf_run_model": ("hf",),
+    "hf_bucket": ("hf",),
+}

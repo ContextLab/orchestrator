@@ -401,3 +401,16 @@ TOOLS: list[ToolSpec] = [tool_from_function("view_image", view_image),
                          tool_from_function("ocr", ocr),
                          tool_from_function("generate_image", generate_image)]
 CODE: set[str] = set()
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "view_image": ("images",),
+    "image_edit": ("images",),
+    "ocr": ("images",),
+    "generate_image": ("images",),
+}
+PROGRAMS: dict[str, tuple[str, ...]] = {
+    "ocr": ("tesseract",),
+}

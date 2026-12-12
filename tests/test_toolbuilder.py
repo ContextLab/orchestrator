@@ -25,7 +25,7 @@ from orchestrator.drafting import (
     tool_plan_problems,
     tool_problems,
 )
-from orchestrator.tools import BUILTIN_TOOLS
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS
 from orchestrator.validate import validate
 
 CODE = '''
@@ -226,6 +226,9 @@ def test_tool_list_shows_builtin_and_saved(tmp_path, monkeypatch, capsys):
     assert len(lines) == len(BUILTIN_TOOLS) + 2
     assert any(line.startswith("read_file") and "built-in  Read a text file from the workspace." in line
                for line in lines)
+    shell_line = next(line for line in lines if line.startswith("shell "))
+    assert shell_line.split()[1:4] == ["built-in", "[code]", "Run"]
+    assert sum("[code]" in line for line in lines) == len(CODE_TOOLS)
     assert lines[-2].split() == ["word_count", "tools/word_count.py", "Count", "the", "whitespace-separated",
                                  "words", "in", "a", "text", "file", "in", "the", "workspace."]
     assert lines[-1].endswith("shout.py  Upper-case some text.") and lines[-1].startswith("shout ")

@@ -1,4 +1,4 @@
-"""Process tools: run a shell command or a Python program in the workspace."""
+"""Shell tools: run a shell command or a Python program in the workspace."""
 
 from __future__ import annotations
 

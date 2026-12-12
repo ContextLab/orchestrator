@@ -1015,3 +1015,15 @@ TOOLS: list[ToolSpec] = [
 # sql_query runs SQL with file and network access switched off; calculate and regression formulas
 # are parsed against an allowlist, so none of these tools run arbitrary code
 CODE: set[str] = set()
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "sql_query": ("data",),
+    "describe_table": ("documents", "stats"),
+    "json_query": ("data",),
+    "calculate": ("data",),
+    "plot": ("documents", "plot"),
+    "stats": ("documents", "stats"),
+}

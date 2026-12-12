@@ -72,6 +72,7 @@ examples
 :caption: Reference
 
 pipelines
+tools
 models
 cli
 api

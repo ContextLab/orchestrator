@@ -476,3 +476,19 @@ TOOLS: list[ToolSpec] = [
     _write_table_tool(),
 ]
 CODE: set[str] = {"convert_document", "markdown_to_pdf", "compile_latex"}  # run pandoc, TeX
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "read_pdf": ("documents",),
+    "read_docx": ("documents",),
+    "html_to_markdown": ("documents",),
+    "read_table": ("documents",),
+    "write_table": ("documents",),
+}
+PROGRAMS: dict[str, tuple[str, ...]] = {
+    "convert_document": ("pandoc",),
+    "markdown_to_pdf": ("pandoc", "pdflatex"),
+    "compile_latex": ("pdflatex", "xelatex", "lualatex", "latexmk", "bibtex", "biber"),
+}

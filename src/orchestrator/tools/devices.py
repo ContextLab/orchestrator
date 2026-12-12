@@ -392,3 +392,12 @@ async def lsl(action: str, stream: str | None = None, type: str | None = None,
 
 TOOLS: list[ToolSpec] = [tool_from_function(fn.__name__, fn) for fn in (serial_port, bluetooth, lsl)]
 CODE: set[str] = set()  # they act on hardware and the local network but run no code
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "serial_port": ("devices",),
+    "bluetooth": ("devices",),
+    "lsl": ("devices",),
+}

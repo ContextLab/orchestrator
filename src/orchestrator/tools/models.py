@@ -266,3 +266,11 @@ async def embed_search(query: str, index: str = "default", k: int = 5, *,
 
 
 TOOLS = [tool_from_function(fn.__name__, fn) for fn in (ask_model, embed_index, embed_search)]
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "embed_index": ("embeddings", "hf"),
+    "embed_search": ("embeddings", "hf"),
+}

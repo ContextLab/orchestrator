@@ -719,3 +719,17 @@ TOOLS: list[ToolSpec] = [tool_from_function("transcribe", transcribe),
                          tool_from_function("describe_video", describe_video),
                          tool_from_function("generate_video", generate_video)]
 CODE: set[str] = set()  # fixed programs and the step's own model: no code of the caller's runs
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "transcribe": ("audio",),
+    "generate_video": ("video", "video-local"),
+}
+PROGRAMS: dict[str, tuple[str, ...]] = {
+    "video_frames": ("ffmpeg", "ffprobe"),
+    "video_edit": ("ffmpeg", "ffprobe"),
+    "describe_video": ("ffmpeg", "ffprobe"),
+    "generate_video": ("ffprobe",),
+}

@@ -97,6 +97,7 @@ class ToolSpec:
     # parameters a tool step may leave out (they have defaults); models pass null for them instead,
     # since strict schemas list every parameter as required
     optional: frozenset[str] = frozenset()
+    defaults: dict[str, Any] = field(default_factory=dict)  # of each optional parameter, for the docs
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
@@ -205,6 +206,7 @@ def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type |
             raise TypeError(f"tool '{name}': parameter '{pname}' needs a type annotation")
         props[pname] = _annotation_schema(hints[pname], f"tool '{name}'")
     optional = frozenset(p for p in props if sig.parameters[p].default is not inspect.Parameter.empty)
+    defaults = {p: sig.parameters[p].default for p in sorted(optional)}
     for pname in optional:
         if "null" not in props[pname]["type"]:
             props[pname]["type"] = [props[pname]["type"], "null"]
@@ -225,7 +227,7 @@ def tool_from_function(name: str, fn: Callable[..., Any], *, result_type: Type |
               "additionalProperties": False}
     description = description or inspect.getdoc(fn) or f"Custom tool {name}."
     return ToolSpec(name, description, params, result_type or from_annotation(hints.get("return")), run,
-                    optional=optional)
+                    optional=optional, defaults=defaults)
 
 
 def system_program(name: str, *, brew: str, apt: str, conda: str) -> str:

@@ -1,4 +1,4 @@
-"""Tools that run code: Python in a throwaway venv, notebooks, pytest and ruff."""
+"""Development tools: Python in a throwaway venv, notebooks, pytest and ruff."""
 
 from __future__ import annotations
 
@@ -368,3 +368,14 @@ TOOLS: list[ToolSpec] = [
     tool_from_function(fn.__name__, fn) for fn in (python_env, run_notebook, run_tests, lint)
 ]
 CODE: set[str] = {"python_env", "run_notebook", "run_tests", "lint"}  # run Python, a kernel, pytest, ruff
+
+
+# what the tools need: optional libraries (the extras of pyproject.toml, imported with lazy_import)
+# and programs that must be installed (found with system_program); tests/test_docs.py checks them
+EXTRAS: dict[str, tuple[str, ...]] = {
+    "run_notebook": ("notebooks",),
+    "run_tests": ("build",),
+}
+PROGRAMS: dict[str, tuple[str, ...]] = {
+    "lint": ("ruff",),
+}
