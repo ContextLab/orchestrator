@@ -844,9 +844,9 @@ Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files st
 ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
 the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
 twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
-tool and ``none`` skips it. No program runs through a shell, shell escape is off and TeX may not
-write outside the workspace, but it can read any file the user can. The file name may use only
-letters, digits, spaces and ``. _ + -``.
+tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
+``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
+can. The file name may use only letters, digits, spaces and ``. _ + -``.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 

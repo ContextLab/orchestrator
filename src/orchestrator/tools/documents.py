@@ -420,9 +420,9 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
     the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
     twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
-    tool and ``none`` skips it. No program runs through a shell, shell escape is off and TeX may not
-    write outside the workspace, but it can read any file the user can. The file name may use only
-    letters, digits, spaces and ``. _ + -``.
+    tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
+    ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
+    can. The file name may use only letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -448,10 +448,12 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
             "biber" if tex.with_suffix(".bcf").exists() else
             "bibtex" if "\\bibdata" in _read_aux(tex) else None)
         helpers = []
-        if tool:
-            helpers.append([system_program(tool, **({"brew": "biber", "apt": "biber", "conda": "biber"}
-                                                    if tool == "biber" else _TEX_TOOL_INSTALL)),
+        if tool == "biber":  # --noconf: a biber.conf in the folder could send its files anywhere
+            helpers.append([system_program("biber", brew="biber", apt="biber", conda="biber"), "--noconf",
+                            "--output-file", f"./{tex.stem}.bbl", "--logfile", f"./{tex.stem}",
                             f"./{tex.stem}"])
+        elif tool:
+            helpers.append([system_program(tool, **_TEX_TOOL_INSTALL), f"./{tex.stem}"])
         if tex.with_suffix(".idx").exists():  # only the document's own index (\makeindex)
             helpers.append([system_program("makeindex", **_TEX_TOOL_INSTALL), f"./{tex.stem}.idx"])
         for argv in helpers:

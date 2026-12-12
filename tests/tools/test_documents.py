@@ -418,6 +418,27 @@ def test_compile_latex_shell_escape_is_off(ctx):
     assert not (ctx.workspace / "pwned").exists()
 
 
+def test_compile_latex_ignores_a_biber_conf_that_writes_outside_the_workspace(ctx, tmp_path):
+    """biber reads biber.conf from its working folder, and the file can send its output and log
+    anywhere; TeX's own write limit does not cover biber."""
+    need("pdflatex", NEEDS_TEX)
+    need("biber", "biber is not installed: brew install biber")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / "refs.bib").write_text(BIB)
+    (ctx.workspace / "bl.tex").write_text(
+        "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n"
+        "\\begin{document}\nKnown~\\cite{knuth84}.\n\\printbibliography\n\\end{document}\n")
+    (ctx.workspace / "biber.conf").write_text(
+        f"<?xml version=\"1.0\"?>\n<config>\n<output_file>{outside}/stolen.bbl</output_file>\n"
+        f"<logfile>{outside}/stolen-log</logfile>\n</config>\n")
+    out = call(ctx, "compile_latex", path="bl.tex")
+    print(out, sorted(p.name for p in outside.iterdir()))
+    assert list(outside.iterdir()) == []
+    assert (ctx.workspace / "bl.bbl").exists() and out["errors"] == []
+    assert "Knuth" in pdftotext(ctx.workspace / "bl.pdf")
+
+
 def test_compile_latex_runs_makeindex_for_an_index(ctx):
     need("pdflatex", NEEDS_TEX)
     need("makeindex", NEEDS_TEX)
