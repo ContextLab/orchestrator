@@ -19,6 +19,7 @@ from ..functions import FunctionLoadError, FunctionMissing, load_function
 from . import (
     data,
     dev,
+    devices,
     documents,
     files,
     hf,
@@ -37,7 +38,7 @@ from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 if TYPE_CHECKING:
     from ..spec import Pipeline
 
-_MODULES = (data, dev, documents, files, hf, images, media, memory, models, process, research, shell,
+_MODULES = (data, dev, devices, documents, files, hf, images, media, memory, models, process, research, shell,
             vcs, web)
 
 
