@@ -27,9 +27,11 @@ from . import (
     media,
     memory,
     models,
+    people,
     process,
     research,
     shell,
+    util,
     vcs,
     web,
 )
@@ -38,8 +40,8 @@ from .core import ToolContext, ToolError, ToolSpec, tool_from_function
 if TYPE_CHECKING:
     from ..spec import Pipeline
 
-_MODULES = (data, dev, devices, documents, files, hf, images, media, memory, models, process, research, shell,
-            vcs, web)
+_MODULES = (data, dev, devices, documents, files, hf, images, media, memory, models, people, process,
+            research, shell, util, vcs, web)
 
 
 def assemble(groups: dict[str, list[ToolSpec]]) -> dict[str, ToolSpec]:
