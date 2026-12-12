@@ -305,3 +305,115 @@ def test_lsl_missing_liblsl_names_the_installs(pylsl, tmp_path):
     assert "TOOLERROR" in done.stdout
     for hint in ("brew install", "apt-get install", "conda install"):
         assert hint in done.stdout
+
+
+# ---------------------------------------------------------------------------- fix round 1
+def _flags(fd: int) -> tuple[int, int]:
+    import termios
+    attrs = termios.tcgetattr(fd)
+    return attrs[3] & termios.ECHO, attrs[3] & termios.ICANON
+
+
+def test_serial_refuses_dev_tty(ctx):
+    assert "terminal" in err("serial_port", ctx, action="read", port="/dev/tty")
+
+
+def test_serial_refuses_the_terminal_this_process_runs_in(ctx, pty_pair):
+    """A child whose stdin is the pty slave must be refused when it names that very slave."""
+    _master, slave, path = pty_pair
+    script = ("import asyncio, pathlib, sys\n"
+              "from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError\n"
+              "try:\n"
+              "    asyncio.run(BUILTIN_TOOLS['serial_port'].fn(ToolContext(pathlib.Path('.')), "
+              "action='read', port=sys.argv[1], timeout=0.2))\n"
+              "    print('OPENED')\n"
+              "except ToolError as exc:\n"
+              "    print('TOOLERROR', exc)\n")
+    done = subprocess.run([sys.executable, "-c", script, path], stdin=slave, capture_output=True,
+                          text=True, timeout=60)
+    print(done.stdout, done.stderr[-300:])
+    assert "TOOLERROR" in done.stdout and "terminal this program is running in" in done.stdout
+
+
+def test_serial_restores_terminal_settings(ctx, pty_pair):
+    master, slave, path = pty_pair
+    import termios
+    attrs = termios.tcgetattr(slave)
+    attrs[3] |= termios.ECHO | termios.ICANON
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
+    before = _flags(slave)
+    assert all(before)
+    threading.Timer(0.2, os.write, (master, b"x\n")).start()
+    call("serial_port", ctx, action="read", port=path, timeout=3)
+    assert _flags(slave) == before
+    call("serial_port", ctx, action="write", port=path, data="y")
+    assert _flags(slave) == before
+
+
+def test_serial_read_stops_at_the_overall_timeout(ctx, pty_pair):
+    """Bytes keep arriving every 50 ms (never a 0.1 s gap); the read still ends near `timeout`."""
+    master, _slave, path = pty_pair
+    stop = threading.Event()
+
+    def trickle():
+        while not stop.is_set():
+            os.write(master, b"a")
+            time.sleep(0.05)
+
+    thread = threading.Thread(target=trickle)
+    thread.start()
+    start = time.monotonic()
+    try:
+        out = call("serial_port", ctx, action="read", port=path, timeout=1)
+    finally:
+        stop.set()
+        thread.join()
+    print(out, time.monotonic() - start)
+    assert 0 < out["bytes"] < 100
+    assert time.monotonic() - start < 3
+
+
+def _lsl_pull_from(pylsl, ctx, name: str, channels: int, rows: list[list[float]], **args):
+    holder = [pylsl.StreamOutlet(pylsl.StreamInfo(name, "Test", channels, 0, pylsl.cf_float32, name))]
+
+    def feed():
+        holder[0].wait_for_consumers(15)
+        for row in rows:
+            holder[0].push_sample(row)
+
+    thread = threading.Thread(target=feed)
+    thread.start()
+    try:
+        return call("lsl", ctx, action="pull", stream=name, seconds=3, **args)
+    finally:
+        thread.join()
+        holder.clear()
+
+
+def test_lsl_pull_refuses_a_very_wide_stream(ctx, pylsl):
+    outlet = pylsl.StreamOutlet(pylsl.StreamInfo("orc-wide", "Test", 3000, 0, pylsl.cf_float32, "wide"))
+    start = time.monotonic()
+    msg = err("lsl", ctx, action="pull", stream="orc-wide", seconds=2)
+    del outlet
+    assert "3000 channels" in msg
+    assert time.monotonic() - start < 15
+
+
+def test_lsl_pull_cuts_big_output_and_ends(ctx, pylsl):
+    rows = [[float(i)] * 64 for i in range(900)]
+    start = time.monotonic()
+    out = _lsl_pull_from(pylsl, ctx, "orc-big", 64, rows)
+    print(len(out["samples"]), time.monotonic() - start)
+    assert out["truncated"] is True
+    assert 0 < len(out["samples"]) < 900
+    assert len(str(out["samples"])) + len(str(out["timestamps"])) <= 20_000
+    assert len(out["samples"]) == len(out["timestamps"])
+    assert out["samples"][0] == [0.0] * 64
+
+
+def test_lsl_pull_maps_non_finite_values_to_null(ctx, pylsl):
+    nan, inf = float("nan"), float("inf")
+    out = _lsl_pull_from(pylsl, ctx, "orc-nan", 3, [[1.0, nan, inf], [2.0, 3.0, -inf]])
+    print(out)
+    assert out["samples"] == [[1.0, None, None], [2.0, 3.0, None]]
+    json.dumps(out, allow_nan=False)

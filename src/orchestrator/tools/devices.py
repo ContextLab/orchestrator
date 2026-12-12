@@ -88,36 +88,64 @@ def _serial_device(port: str | None) -> str:
     if not _DEVICE.fullmatch(port):
         raise ToolError(f"'{port}' is not a serial device name: use /dev/tty*, /dev/cu*, /dev/pts/N or "
                         "COMn, as shown by serial_port with action 'list'")
-    if not port.startswith("COM"):
+    if not (os.name == "nt" and port.startswith("COM")):
         try:
-            mode = os.stat(port).st_mode
+            info = os.stat(port)
         except OSError:
             raise ToolError(f"cannot find serial device {port}: plug it in and call serial_port with "
                             "action 'list' to see the ports") from None
-        if not stat.S_ISCHR(mode):
+        if not stat.S_ISCHR(info.st_mode):
             raise ToolError(f"{port} is not a serial device (it is not a character device): "
                             "call serial_port with action 'list' to see the ports")
+        if port == "/dev/tty" or any(_is_own_terminal(fd, info) for fd in (0, 1, 2)):
+            raise ToolError(f"{port} is a terminal this program is running in: opening it as a serial "
+                            "port would change its settings and steal keystrokes; use a USB or "
+                            "Bluetooth serial device from action 'list'")
     return port
+
+
+def _is_own_terminal(fd: int, port_info: os.stat_result) -> bool:
+    try:
+        return os.isatty(fd) and os.fstat(fd).st_rdev == port_info.st_rdev
+    except OSError:
+        return False
 
 
 def _serial_io(action: str, port: str, baudrate: int, raw: bytes, timeout: float) -> dict[str, Any]:
     serial = lazy_import("serial", "devices", "talk to a serial port")
+    saved = None  # pyserial leaves ECHO and ICANON off: put the terminal settings back afterwards
+    guard = -1
+    if os.name != "nt" and not port.startswith("COM"):
+        import termios
+        try:
+            guard = os.open(port, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            saved = termios.tcgetattr(guard)
+        except (OSError, termios.error):
+            saved = None  # not a terminal (or not openable: pyserial then reports why)
     try:
         with serial.Serial(port, baudrate, timeout=timeout, write_timeout=max(timeout, 1.0)) as conn:
             if action == "write":
                 written = conn.write(raw)
                 return {"written": written}
+            deadline = time.monotonic() + timeout
             got = conn.read(1)  # waits up to the timeout for the first byte
-            if got:
-                conn.timeout = 0.1  # then takes what follows until the line goes quiet
-                while len(got) < MAX_BYTES:
-                    more = conn.read(min(conn.in_waiting or 1, MAX_BYTES - len(got)))
-                    if not more:
-                        break
-                    got += more
+            while got and len(got) < MAX_BYTES:  # then takes what follows until the line goes quiet
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                conn.timeout = min(0.1, left)
+                more = conn.read(min(conn.in_waiting or 1, MAX_BYTES - len(got)))
+                if not more:
+                    break
+                got += more
     except (serial.SerialException, OSError, ValueError) as exc:
         raise ToolError(f"cannot {action} serial port {port}: {exc}: check the port, the baudrate and "
                         "that no other program has it open") from None
+    finally:
+        if guard >= 0:
+            if saved is not None:
+                termios.tcsetattr(guard, termios.TCSANOW, saved)
+            os.close(guard)
     text, encoding = _decode(got)
     return {"data": text, "encoding": encoding, "bytes": len(got)}
 
@@ -273,6 +301,9 @@ def _lsl_pull(pylsl: Any, stream: str | None, kind: str | None, wait: float) -> 
     if info.channel_format() == pylsl.cf_string:
         raise ToolError(f"stream {info.name()!r} carries text, not numbers: only numeric streams can "
                         "be pulled")
+    if info.channel_count() > MAX_CHANNELS:
+        raise ToolError(f"stream {info.name()!r} has {info.channel_count()} channels: pull handles at "
+                        f"most {MAX_CHANNELS}")
     inlet = pylsl.StreamInlet(info, max_buflen=60)
     try:
         inlet.open_stream(timeout=max(wait, 1.0))
@@ -282,16 +313,14 @@ def _lsl_pull(pylsl: Any, stream: str | None, kind: str | None, wait: float) -> 
         while len(samples) < MAX_SAMPLES and time.monotonic() < end:
             chunk, times = inlet.pull_chunk(timeout=min(0.1, max(end - time.monotonic(), 0.0)),
                                             max_samples=MAX_SAMPLES - len(samples))
-            samples.extend([float(v) for v in row] for row in chunk)
+            samples.extend([float(v) if math.isfinite(v) else None for v in row] for row in chunk)
             stamps.extend(times)
     finally:
         inlet.close_stream()
-    size = len(str(samples)) + len(str(stamps))
-    truncated = len(samples) >= MAX_SAMPLES or size > MAX_OUTPUT_CHARS
-    while samples and len(str(samples)) + len(str(stamps)) > MAX_OUTPUT_CHARS:
-        keep = max(1, len(samples) * MAX_OUTPUT_CHARS // (size * 2))
-        samples, stamps = samples[:keep], stamps[:keep]
-        size = len(str(samples)) + len(str(stamps))
+    truncated = len(samples) >= MAX_SAMPLES
+    while len(samples) > 1 and len(str(samples)) + len(str(stamps)) > MAX_OUTPUT_CHARS:
+        samples, stamps = samples[:len(samples) // 2], stamps[:len(samples) // 2]  # always shrinks
+        truncated = True
     return {"stream": info.name(), "channels": info.channel_count(), "rate": info.nominal_srate(),
             "samples": samples, "timestamps": stamps, "truncated": truncated}
 
@@ -343,7 +372,8 @@ async def lsl(action: str, stream: str | None = None, type: str | None = None,
     `seconds`, optionally only those with this `stream` name or `type`: {streams: [{name, type,
     channels, rate, source_id}]}; none gives []); 'pull' (connect to the stream called `stream` (or
     of `type`) and collect its numeric samples for `seconds`, at most 1000: {stream, channels, rate,
-    samples, timestamps, truncated}; only samples sent after the connection arrive); 'push' (make a
+    samples, timestamps, truncated; NaN or infinity
+    is null}; only samples sent after the connection arrive); 'push' (make a
     new float stream called `stream`, wait up to `seconds` for a receiver to connect, send `samples`
     (rows of one number per channel, at most 1000 rows of 64) and close it: {pushed, stream,
     channels}; with no receiver it is an error, because the samples would be lost). `seconds` is 0
