@@ -474,3 +474,82 @@ def test_notify_config_line_breaks_and_port_465(ctx, config):
     assert "'to'" in err("notify", ctx, channel="m", message="hi")
     config("m:\n  smtp:\n    host: h\n    port: 465\n    from: a@b.c\n    to: d@e.f\n")
     assert "465" in err("notify", ctx, channel="m", message="hi")
+
+
+_MANY = """
+import asyncio, sys, time
+from pathlib import Path
+from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError
+
+async def main():
+    n, timeout = int(sys.argv[1]), float(sys.argv[2])
+    ctx = ToolContext(Path('.'), shell_timeout=timeout)
+    ask = BUILTIN_TOOLS['ask_human'].fn
+    tasks = [asyncio.create_task(ask(ctx, question=f'Question {i}?')) for i in range(n)]
+    await asyncio.sleep(1.5)
+    start = time.monotonic()
+    await asyncio.to_thread(lambda: 1)
+    print('POOL', round(time.monotonic() - start, 2), flush=True)
+    if timeout > 100:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        print('CANCELLED', flush=True)
+    else:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        print('ERRORS', sum(isinstance(r, ToolError) and 'waiting for an answer' in str(r) for r in results),
+              flush=True)
+
+asyncio.run(main())
+"""
+
+
+def _run_many(n: int, timeout: float, wall: float):
+    master, slave = pty.openpty()
+
+    def adopt():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    start = time.monotonic()
+    proc = subprocess.Popen([sys.executable, "-c", _MANY, str(n), str(timeout)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=adopt, text=True)
+
+    def drain():  # a terminal nobody reads can hold its last process back at exit
+        while True:
+            try:
+                if not select.select([master], [], [], 0.2)[0]:
+                    if proc.poll() is not None:
+                        return
+                elif not os.read(master, 65536):
+                    return
+            except (OSError, ValueError):
+                return
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    try:
+        out, errs = proc.communicate(timeout=wall)
+        reader.join(5)
+    finally:
+        proc.kill()
+        os.close(master)
+        os.close(slave)
+    print(out, errs, time.monotonic() - start)
+    return out, time.monotonic() - start
+
+
+def test_queued_asks_hold_no_threads_and_cancel_promptly():
+    """40 asks (more than the thread pool) and nobody answers: other threaded work still runs, and
+    cancelling everything ends the process at once."""
+    out, took = _run_many(40, 300, wall=40)
+    assert "CANCELLED" in out
+    pool = float(out.split("POOL")[1].split()[0])
+    assert pool < 1.0
+    assert took < 15
+
+
+def test_a_queued_ask_times_out_with_a_tool_error():
+    out, took = _run_many(3, 3, wall=40)
+    assert "ERRORS 2" in out  # the holder times out reading; the other two give up while queued
+    assert took < 15

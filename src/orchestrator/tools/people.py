@@ -25,6 +25,7 @@ import ssl
 import sys
 import threading
 import time
+import weakref
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, TypedDict
@@ -40,7 +41,8 @@ CODE: set[str] = set()
 MAX_TRIES = 3  # answers ask_human accepts before it gives up
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but newline and tab: no escape sequences
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")  # text-direction controls can fake prompt lines
-_ASKING = threading.Lock()  # one question on the terminal at a time (parallel tool calls, steps)
+_ASKING = threading.Lock()  # guards the terminal across event loops; the asyncio lock below queues
+_QUEUES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 
 # ------------------------------------------------------------------ ask_human
@@ -126,10 +128,13 @@ def _converse(fd: int, question: str, choices: list[str] | None, timeout: float,
 
 
 def _ask(question: str, choices: list[str] | None, timeout: float, stop: threading.Event) -> str:
-    """The whole exchange, in a worker thread: wait for our turn, open the terminal, ask, close it."""
-    while not _ASKING.acquire(timeout=0.2):
-        if stop.is_set():
-            raise ToolError("ask_human was cancelled before an answer arrived")
+    """The whole exchange, in a worker thread: open the terminal, ask, close it. The caller has
+    already waited for its turn, so taking the thread lock is instant unless another event loop is
+    asking (then it waits at most 5 s)."""
+    if stop.is_set():
+        raise ToolError("ask_human was cancelled before an answer arrived")
+    if not _ASKING.acquire(timeout=5):
+        raise ToolError("another question is waiting for an answer on the terminal: ask again later")
     try:
         fd, owned = _terminal()
         try:
@@ -157,11 +162,19 @@ async def ask_human(question: str, choices: list[str] | None = None, *,
         if not choices or any(not c for c in choices) or len(set(choices)) != len(choices):
             raise ToolError("choices must be a non-empty list of distinct, non-empty texts: fix the "
                             "list, or leave choices out to take free text")
+    queue = _QUEUES.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+    try:  # waiting for our turn holds no thread
+        async with asyncio.timeout(context.shell_timeout):
+            await queue.acquire()
+    except TimeoutError:
+        raise ToolError(f"another question is waiting for an answer, and this one waited "
+                        f"{context.shell_timeout:g} s for its turn: answer it, or ask again later") from None
     stop = threading.Event()
     try:
         answer = await asyncio.to_thread(_ask, _truncate(question), choices, context.shell_timeout, stop)
     finally:
         stop.set()
+        queue.release()
     return {"answer": answer}
 
 
