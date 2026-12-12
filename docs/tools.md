@@ -845,7 +845,8 @@ Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files st
 and bibliography tool the document needs; without it the engine runs, then bibtex (or biber if the
 document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
 ``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
-escape is off and TeX may not write outside the workspace, but it can read any file the user can.
+escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
+but it can read any file the user can.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 

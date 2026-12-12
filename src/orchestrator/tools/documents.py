@@ -84,6 +84,8 @@ BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
 _TEX_ENV = {"openout_any": "p"}  # TeX may not write outside the working folder (it can still read files)
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
+# a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
+_FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
 _TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra latexmk", "conda": "texlive-core"}
 _LATEXMK_ENGINE_FLAG = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
 _LATEX_ERROR = re.compile(r"^(.+?):(\d+): (.*)$")
@@ -199,6 +201,9 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
                         "use markdown_to_pdf to make a PDF from Markdown")
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = _FORMAT_ALIASES.get(to.lower(), to)
+    if not _FORMAT_NAME.fullmatch(fmt):
+        raise ToolError(f"'{to}' is not a pandoc output format name: use one such as docx, html, "
+                        "markdown or gfm+smart (`pandoc --list-output-formats`)")
     result = await run_process([pandoc, "--sandbox", str(src), "-t", fmt, "-o", str(dst)],
                                context.workspace, context.shell_timeout)
     _check(result, f"pandoc could not convert {path} to {to}",
@@ -413,7 +418,8 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     and bibliography tool the document needs; without it the engine runs, then bibtex (or biber if the
     document uses biblatex) when it cites, then the engine again. ``bibliography`` (``auto``,
     ``bibtex``, ``biber`` or ``none``) picks the tool in that fallback and ``none`` skips it. Shell
-    escape is off and TeX may not write outside the workspace, but it can read any file the user can.
+    escape is off, latexmk reads no rc file (``-norc``) and TeX may not write outside the workspace,
+    but it can read any file the user can.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -428,12 +434,14 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     tex.with_suffix(".log").unlink(missing_ok=True)
     cwd = tex.parent
     if latexmk:
-        argv = [latexmk, _LATEXMK_ENGINE_FLAG[engine], f"-{engine}={engine} {' '.join(_TEX_FLAGS)} %O %S"]
+        # -norc: an rc file (in the workspace or the user's) is Perl that latexmk would run
+        argv = [latexmk, "-norc", _LATEXMK_ENGINE_FLAG[engine],
+                f"-{engine}={engine} {' '.join(_TEX_FLAGS)} %O %S"]
         if bibliography == "none":
             argv.append("-bibtex-")
-        await _tex([*argv, tex.name], context, cwd)
+        await _tex([*argv, f"./{tex.name}"], context, cwd)  # ./ so a name like -x.tex is not an option
     else:
-        run = [engine_path, *_TEX_FLAGS, tex.name]
+        run = [engine_path, *_TEX_FLAGS, f"./{tex.name}"]
         await _tex(run, context, cwd)
         errors, _ = _latex_log(tex, context.workspace)
         if not errors and bibliography != "none":
@@ -444,7 +452,7 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
                 program = system_program(tool, brew=tool if tool == "biber" else "--cask mactex-no-gui",
                                          apt=tool if tool == "biber" else "texlive-binaries",
                                          conda=tool if tool == "biber" else "texlive-core")
-                await _tex([program, tex.stem], context, cwd)
+                await _tex([program, f"./{tex.stem}"], context, cwd)
                 await _tex(run, context, cwd)
         if not errors:
             await _tex(run, context, cwd)

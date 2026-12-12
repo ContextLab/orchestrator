@@ -213,6 +213,21 @@ def test_convert_document_errors(ctx):
         call(ctx, "convert_document", path="in.md", to="nosuchformat", output="o.x")
 
 
+@pytest.mark.parametrize("to", ["evil.lua", "./evil.lua", "sub/evil.lua", "-L"])
+def test_convert_document_takes_only_format_names(ctx, to):
+    """pandoc reads a ``-t`` value with '.' or '/' as a Lua writer script and runs it."""
+    need("pandoc", NEEDS_PANDOC)
+    (ctx.workspace / "in.md").write_text("# hi\n")
+    lua = 'local f = io.open("lua_ran", "w"); f:write("x"); f:close()\nfunction Writer() return "" end\n'
+    (ctx.workspace / "evil.lua").write_text(lua)
+    (ctx.workspace / "sub").mkdir(exist_ok=True)
+    (ctx.workspace / "sub" / "evil.lua").write_text(lua)
+    with pytest.raises(ToolError, match=r"is not a pandoc output format name"):
+        call(ctx, "convert_document", path="in.md", to=to, output="out.txt")
+    assert not (ctx.workspace / "lua_ran").exists()
+    assert call(ctx, "convert_document", path="in.md", to="gfm+smart", output="ok.md")
+
+
 def test_convert_document_does_not_read_files_outside_the_input(ctx, tmp_path):
     need("pandoc", NEEDS_PANDOC)
     secret = tmp_path / "secret.txt"
@@ -402,6 +417,26 @@ def test_compile_latex_shell_escape_is_off(ctx):
                                          "\\immediate\\write18{touch pwned}\nx\n\\end{document}\n")
     call(ctx, "compile_latex", path="e.tex")
     assert not (ctx.workspace / "pwned").exists()
+
+
+@pytest.mark.parametrize("rc", ["latexmkrc", ".latexmkrc"])
+def test_compile_latex_does_not_run_a_latexmkrc_in_the_workspace(ctx, rc):
+    """latexmk evaluates its rc files as Perl: one in the workspace would run code. Skips without
+    latexmk, the only program that reads them."""
+    need("pdflatex", NEEDS_TEX)
+    if shutil.which("latexmk") is None:
+        pytest.skip("latexmk is not installed, so no rc file can be read")
+    (ctx.workspace / rc).write_text('open(my $f, ">", "rc_ran"); close $f;\n')
+    (ctx.workspace / "d.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    result = call(ctx, "compile_latex", path="d.tex")
+    print(result)
+    assert result["pdf"] == "d.pdf" and not (ctx.workspace / "rc_ran").exists()
+
+
+def test_compile_latex_takes_a_file_whose_name_starts_with_a_dash(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "-d.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    assert call(ctx, "compile_latex", path="-d.tex")["pdf"] == "-d.pdf"
 
 
 def test_compile_latex_cannot_write_outside_the_workspace(ctx, tmp_path):

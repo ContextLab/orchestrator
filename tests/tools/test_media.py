@@ -114,6 +114,20 @@ def test_video_frames_every_seconds(ctx):
     assert len(set(result["frames"])) == 4
 
 
+def test_video_frames_replace_a_planted_link_instead_of_writing_through_it(ctx, tmp_path):
+    sample_video(ctx.workspace / "clip.mp4", seconds=2)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("precious")
+    (ctx.workspace / "frames").mkdir()
+    (ctx.workspace / "frames" / "frame_0001.png").symlink_to(outside)
+    result = call("video_frames", ctx, path="clip.mp4", output_dir="frames", times=[0.5])
+    frame = ctx.workspace / "frames" / "frame_0001.png"
+    print(result, sorted(p.name for p in frame.parent.iterdir()))
+    assert outside.read_text() == "precious"
+    assert not frame.is_symlink() and frame.read_bytes().startswith(b"\x89PNG")
+    assert sorted(p.name for p in frame.parent.iterdir()) == ["frame_0001.png"], "no part file left"
+
+
 def test_video_frames_at_times(ctx):
     sample_video(ctx.workspace / "clip.mp4", seconds=4)
     result = call("video_frames", ctx, path="clip.mp4", output_dir="f", times=[0.0, 1.5, 3.2])

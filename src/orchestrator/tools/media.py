@@ -184,6 +184,11 @@ def _frame_times(duration: float, every_seconds: float | None, times: list[float
     return found
 
 
+def _has_bytes(file: Path) -> bool:
+    """Whether ffmpeg wrote anything to ``file`` (it may leave it empty, or remove it)."""
+    return file.exists() and file.stat().st_size > 0
+
+
 async def _extract_frames(context: ToolContext, file: Path, duration: float, times: list[float],
                           folder: Path) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
@@ -193,17 +198,19 @@ async def _extract_frames(context: ToolContext, file: Path, duration: float, tim
         for i, t in enumerate(times):
             frame = folder / f"frame_{i + 1:04d}.png"
             at = max(0.0, min(t, duration - 0.05))  # a seek at the very end can find no frame
-            await _ffmpeg(context, ["-ss", f"{at:.3f}", *_input(file), "-frames:v", "1", "-vf", scale,
-                                    "-fs", str(MAX_OUTPUT_BYTES), f"file:{frame}"],
-                          f"taking the frame at {t:g} s")
-            if not frame.is_file() and t >= duration - 1:
-                # the last frame of a video with few frames ends before the seek point; keep the last
-                # one decoded from the final seconds
-                await _ffmpeg(context, ["-ss", f"{max(0.0, duration - 5):.3f}", *_input(file), "-vf",
-                                        scale, "-update", "1", "-fs", str(MAX_OUTPUT_BYTES),
-                                        f"file:{frame}"], f"taking the last frame (at {t:g} s)")
-            if not frame.is_file():
-                raise ToolError(f"ffmpeg found no frame at {t:g} s: ask for a time inside the video")
+            # through a new file that replaces the frame: never written through a link planted there
+            with part_file(frame, ".part.png") as partial:
+                await _ffmpeg(context, ["-ss", f"{at:.3f}", *_input(file), "-frames:v", "1", "-vf",
+                                        scale, "-fs", str(MAX_OUTPUT_BYTES), f"file:{partial}"],
+                              f"taking the frame at {t:g} s")
+                if not _has_bytes(partial) and t >= duration - 1:
+                    # the last frame of a video with few frames ends before the seek point; keep the
+                    # last one decoded from the final seconds
+                    await _ffmpeg(context, ["-ss", f"{max(0.0, duration - 5):.3f}", *_input(file), "-vf",
+                                            scale, "-update", "1", "-fs", str(MAX_OUTPUT_BYTES),
+                                            f"file:{partial}"], f"taking the last frame (at {t:g} s)")
+                if not _has_bytes(partial):
+                    raise ToolError(f"ffmpeg found no frame at {t:g} s: ask for a time inside the video")
             made.append(frame)
     except BaseException:
         for frame in made:
