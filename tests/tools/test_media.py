@@ -554,11 +554,15 @@ def test_local_video_frames_round_to_4k_plus_1():
         assert (_local_frames(seconds) - 1) % 4 == 0
 
 
-def test_local_video_refuses_small_timeout(ctx):
-    message = err("generate_video", ctx, model="local", seconds=2, **LOCAL_ARGS)  # ctx timeout: 120
-    assert "shell_timeout" in message and "900" in message and "hosted" in message
-    ctx.shell_timeout = 899
-    assert "900" in err("generate_video", ctx, model="local", **LOCAL_ARGS)
+def test_local_video_default_timeout_passes_the_check():
+    pytest.importorskip("torch")
+    from orchestrator.tools.media import _check_local_video, _local_device
+
+    default = ToolContext(Path("."))  # what a pipeline run gets: 300 s
+    assert default.shell_timeout == 300
+    if _local_device() is None:
+        pytest.skip("no GPU here")
+    print("device:", _check_local_video(default, 2))  # raises if the timeout were refused
 
 
 def test_local_video_refuses_more_than_cap(ctx):
@@ -593,9 +597,12 @@ def test_local_video_refuses_low_memory(ctx, monkeypatch):
     if _local_device() is None:
         pytest.skip("no GPU here: the GPU refusal comes before the memory check")
     ctx.shell_timeout = 3600
-    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 1_000_000)  # more than any computer has
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 1_000_000)  # more than any computer has (MPS)
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_VRAM_GB", 1_000_000)  # (CUDA)
     message = err("generate_video", ctx, model="local", **LOCAL_ARGS)
     assert "memory" in message and "free" in message
+    if _local_device() == "cuda":
+        pytest.skip("on CUDA the threshold is MIN_LOCAL_VIDEO_VRAM_GB, tested only on MPS here")
 
 
 def test_local_video_refuses_folder_shadowing_the_repo(ctx, monkeypatch):
@@ -607,9 +614,21 @@ def test_local_video_refuses_folder_shadowing_the_repo(ctx, monkeypatch):
         pytest.skip("no GPU here: the GPU refusal comes before the folder check")
     ctx.shell_timeout = 3600
     monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 0)  # this test is about the folder only
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_VRAM_GB", 0)
     (ctx.workspace / "Wan-AI" / "Wan2.2-TI2V-5B-Diffusers").mkdir(parents=True)
     monkeypatch.chdir(ctx.workspace)
     assert "folder" in err("generate_video", ctx, model="local", **LOCAL_ARGS)
+
+
+@pytest.mark.network
+def test_local_video_pinned_revision_exists_on_the_hub():
+    hub = pytest.importorskip("huggingface_hub")
+    from orchestrator.tools.hf import pinned_safetensors_model
+    from orchestrator.tools.media import LOCAL_VIDEO_DOWNLOAD_MB, LOCAL_VIDEO_MODEL, LOCAL_VIDEO_REVISION
+
+    sha = pinned_safetensors_model(hub, LOCAL_VIDEO_MODEL, "test", LOCAL_VIDEO_DOWNLOAD_MB,
+                                   LOCAL_VIDEO_REVISION)
+    assert sha == LOCAL_VIDEO_REVISION
 
 
 @pytest.mark.live
@@ -623,7 +642,8 @@ def test_generate_video_local_live(ctx):
     started = time.monotonic()
     result = call("generate_video", ctx, model="local", seconds=2, **LOCAL_ARGS)
     print(result, f"{time.monotonic() - started:.0f} s")
-    assert result["model"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers" and len(result["revision"]) == 40
+    assert result["model"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+    assert result["revision"] == "b8fff7315c768468a5333511427288870b2e9635"
     out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
                           "-show_entries", "stream=width,height,nb_read_frames,codec_name",
                           "-show_entries", "format=duration", "-of", "json",

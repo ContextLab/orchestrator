@@ -51,17 +51,19 @@ def _hub_token() -> str | None:
     return os.environ.get("HF_TOKEN") or None
 
 
-def pinned_safetensors_model(hub: Any, model: str, what: str, cap_mb: float = MODEL_MB) -> str:
+def pinned_safetensors_model(hub: Any, model: str, what: str, cap_mb: float = MODEL_MB,
+                             revision: str | None = None) -> str:
     """The commit hash of the Hub model ``model`` (the revision to load, so it cannot change between
     this check and the load), after checking it has ``.safetensors`` weights within ``cap_mb`` and is
     not a folder here. Pickle-based weights (``.bin``, ``.pt``) can run code when loaded, so a model
-    without safetensors is refused."""
+    without safetensors is refused. With ``revision`` (a commit hash) that commit is checked and
+    returned instead of the current one."""
     hub_id(model, "model", bare=True)
     if Path(model).exists():
         raise ToolError(f"'{model}' is also a folder in the working directory, which the loader would "
                         "use instead of the Hub model: run from another directory or pick another model")
     try:
-        info = hub.HfApi().model_info(model, files_metadata=True, token=_hub_token())
+        info = hub.HfApi().model_info(model, revision=revision, files_metadata=True, token=_hub_token())
     except Exception as exc:  # the Hub library raises its own and httpx's exception types
         raise _hub_error(exc, what, "model") from exc
     weights = [s for s in info.siblings or [] if s.rfilename.endswith(".safetensors")]
