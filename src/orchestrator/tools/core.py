@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import os
 import shutil
 import signal
 import sys
+import tempfile
 import types as pytypes
 import typing
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -169,6 +171,23 @@ async def run_process(argv: list[str], cwd: Path, timeout: float, stdin: str | N
         "stderr": _truncate(err.decode(errors="replace")),
         "timed_out": False,
     }
+
+
+@contextlib.contextmanager
+def part_file(dest: Path, suffix: str = ".part") -> Iterator[Path]:
+    """A fresh, hidden, randomly named file next to ``dest`` to write the result into (made by mkstemp,
+    so never a file or link someone prepared). It replaces ``dest`` whole when the block ends without
+    an error and is removed otherwise. ``suffix`` ends its name (ffmpeg picks a format by it)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=suffix)
+    os.close(handle)
+    partial = Path(name)
+    try:
+        yield partial
+        os.chmod(partial, 0o644)
+        os.replace(partial, dest)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------ custom tools

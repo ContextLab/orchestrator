@@ -59,18 +59,18 @@ browser = [
 images = [
     "pillow>=10",
     "pytesseract>=0.3.10",
-    "huggingface_hub>=0.24",  # generate_image (the hf extra adds the heavy libraries)
+    "huggingface_hub>=0.31",  # generate_image; 0.31 routes to Inference Providers by default
 ]
 audio = [
     "faster-whisper>=1.0",
-    "huggingface_hub>=0.24",
+    "huggingface_hub>=0.24",  # model_info and snapshot_download
     "av<17",  # faster-whisper 1.2 passes av.open an option that PyAV 17 removed
 ]
 video = [
-    "huggingface_hub>=0.24",  # generate_video; the other video tools run the ffmpeg program
+    "huggingface_hub>=0.31",  # generate_video (provider routing); the other video tools run ffmpeg
 ]
 video-local = [  # generate_video with model="local" (Wan 2.2 5B on an Apple or CUDA GPU)
-    "huggingface_hub>=0.24",
+    "huggingface_hub>=0.34",  # 0.34 added the `hf download` command the tool tells users to run
     "diffusers>=0.35",  # WanPipeline, AutoencoderKLWan
     "transformers>=4.40",
     "accelerate>=1.0",
@@ -81,13 +81,13 @@ video-local = [  # generate_video with model="local" (Wan 2.2 5B on an Apple or 
     "ftfy>=6",  # Wan's prompt cleaning
 ]
 hf = [
-    "huggingface_hub>=0.24",
+    "huggingface_hub>=1.6",  # hf_bucket: HfFileSystem reads hf://buckets/ from 1.6
     "transformers>=4.40",
     "torch>=2.6",  # the pipelines' backend; 2.6 made torch.load refuse pickled objects by default
     "datasets>=4",
 ]
 embeddings = [
-    "sentence-transformers>=3",
+    "sentence-transformers>=6",  # 6.0 refuses module classes outside sentence_transformers
     "torch>=2.6",
 ]
 devices = [
@@ -126,7 +126,7 @@ all = [
     "pytesseract>=0.3.10",
     "faster-whisper>=1.0",
     "av<17",
-    "huggingface_hub>=0.24",
+    "huggingface_hub>=1.6",
     "diffusers>=0.35",
     "accelerate>=1.0",
     "psutil>=5.9",
@@ -135,7 +135,7 @@ all = [
     "transformers>=4.40",
     "datasets>=4",
     "torch>=2.6",
-    "sentence-transformers>=3",
+    "sentence-transformers>=6",
     "bleak>=0.22",
     "pyserial>=3.5",
     "pylsl>=1.16",

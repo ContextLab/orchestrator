@@ -121,3 +121,31 @@ def lmstudio_vision_model() -> str:
         pytest.skip("no vision model (type vlm) is loaded in LM Studio; load one, for example "
                     f"`lms load {LMSTUDIO_MODEL} -c 65536`")
     return f"lmstudio:{loaded[0]}"
+
+
+@pytest.fixture
+def unreachable_hub_error():
+    """Run a tool in a fresh Python whose Hugging Face endpoint is port 9 (discard) on this computer,
+    which refuses the connection, and return what it raised (``module.Type message``). A fresh
+    process: the Hub library reads HF_ENDPOINT when it is imported and caches provider lookups for the
+    life of the process."""
+    import json
+    import sys
+
+    script = ("import asyncio, json, pathlib, sys\n"
+              "from orchestrator.tools import BUILTIN_TOOLS, ToolContext\n"
+              "try:\n"
+              "    asyncio.run(BUILTIN_TOOLS[sys.argv[1]].fn(ToolContext(pathlib.Path(sys.argv[3])), "
+              "**json.loads(sys.argv[2])))\n"
+              "    print('NO ERROR')\n"
+              "except Exception as exc:\n"
+              "    print(type(exc).__module__ + '.' + type(exc).__name__, exc)\n")
+
+    def run(tool: str, args: dict, workspace: Path) -> str:
+        env = {**os.environ, "HF_ENDPOINT": "http://127.0.0.1:9", "HF_TOKEN": "hf_dummy_token_for_the_test"}
+        done = subprocess.run([sys.executable, "-c", script, tool, json.dumps(args), str(workspace)],
+                              env=env, capture_output=True, text=True, timeout=120)
+        print(done.stdout, done.stderr[-500:])
+        return done.stdout
+
+    return run

@@ -25,6 +25,21 @@ def ctx(tmp_path):
     return ToolContext(tmp_path)
 
 
+def _gzip_bomb() -> bytes:
+    import gzip
+    import io
+
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=9) as f:
+        block = b"\0" * 1_000_000
+        for _ in range(200):
+            f.write(block)
+    return buffer.getvalue()
+
+
+GZIP_BOMB = _gzip_bomb()
+
+
 class _Echo(http.server.BaseHTTPRequestHandler):
     """Answers every request with the method, path, headers and body it received as JSON, and serves
     /big (3 MB, no Content-Length), /huge (40 MB, no Content-Length), /to-metadata (a redirect to the
@@ -60,6 +75,24 @@ class _Echo(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return None
+        if self.path == "/gzip-bomb":  # a 200 KB gzip body that inflates to 200 MB
+            type(self).seen_encoding = self.headers.get("Accept-Encoding")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(GZIP_BOMB)))
+            self.end_headers()
+            try:
+                self.wfile.write(GZIP_BOMB)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return None
+        if self.path == "/script-fetches-metadata":
+            html = ("<html><head><title>waiting</title></head><body><script>"
+                    "fetch('http://169.254.169.254/latest/meta-data/')"
+                    ".then(() => document.title = 'reached', () => document.title = 'blocked')"
+                    "</script></body></html>")
+            return self._send(html.encode(), "text/html")
         if self.path == "/to-metadata":
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
@@ -149,6 +182,100 @@ def test_web_fetch_refuses_a_redirect_to_the_metadata_address(ctx, server):
         asyncio.run(call(ctx, "web_fetch", url=f"{server}/to-metadata"))
     # localhost stays reachable (only link-local and metadata addresses are refused)
     assert asyncio.run(call(ctx, "web_fetch", url=f"{server}/x"))["status"] == 200
+
+
+@pytest.mark.parametrize("url, message", [
+    ("http://example.com\\@169.254.169.254/", "backslashes"),
+    ("http://example.com /x", "spaces"),
+    ("http://example.com/\x00", "control characters"),
+    ("http://example.com/\n", "control characters"),
+    ("http://user:pw@example.com/", "user name or password"),
+    ("http://169.254.169.254@example.com/", "user name or password"),
+    ("http:///nohost", "no host"),
+])
+def test_urls_that_parsers_could_read_two_ways_are_refused(ctx, url, message):
+    for tool, args in (("web_fetch", {}), ("download_file", {"path": "x.bin"})):
+        with pytest.raises(ToolError, match=message):
+            asyncio.run(call(ctx, tool, url=url, **args))
+
+
+def test_clients_get_the_url_rebuilt_from_its_checked_parts():
+    from orchestrator.tools.web import _check_url
+
+    assert _check_url("http://Example.COM:8080/a/b?q=1&r=2#frag") == "http://example.com:8080/a/b?q=1&r=2#frag"
+    assert _check_url("https://[::1]:9/x") == "https://[::1]:9/x"
+
+
+@pytest.mark.parametrize("url", [
+    "http://100.100.100.200/latest/meta-data/",  # Alibaba Cloud
+    "http://192.0.0.192/opc/v2/instance/",  # Oracle Cloud
+    "http://[fd20:ce::254]/computeMetadata/v1/",  # GCP over IPv6
+    "http://[64:ff9b::a9fe:a9fe]/",  # NAT64 of 169.254.169.254
+    "http://[2002:a9fe:a9fe::]/",  # 6to4 of 169.254.169.254
+    "http://[::a9fe:a9fe]/",  # IPv4-compatible 169.254.169.254
+])
+def test_metadata_addresses_of_other_clouds_and_embedded_ipv4_are_refused(ctx, url):
+    with pytest.raises(ToolError, match="link-local or cloud-metadata address"):
+        asyncio.run(call(ctx, "web_fetch", url=url))
+
+
+def test_a_host_that_does_not_resolve_is_refused(ctx):
+    with pytest.raises(ToolError, match="cannot look up the host no-such-host.invalid"):
+        asyncio.run(call(ctx, "web_fetch", url="http://no-such-host.invalid/"))
+
+
+def test_web_fetch_byte_cap_bounds_the_decoded_size_of_a_gzip_bomb(ctx, server):
+    import tracemalloc
+
+    from orchestrator.tools.web import WEB_FETCH_BYTES
+
+    tracemalloc.start()
+    try:
+        result = asyncio.run(call(ctx, "web_fetch", url=f"{server}/gzip-bomb"))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    print(f"bomb {len(GZIP_BOMB)} bytes, peak {peak / 1e6:.1f} MB", result["text"][-120:])
+    assert _Echo.seen_encoding == "identity"
+    assert f"cut at {WEB_FETCH_BYTES:,} bytes" in result["text"]
+    assert peak < 4 * WEB_FETCH_BYTES  # the 200 MB the body inflates to is never held
+
+
+def test_browser_aborts_a_script_request_to_the_metadata_address(ctx, server):
+    _playwright_or_skip()
+
+    async def scenario():
+        try:
+            await call(ctx, "browser", action="open", url=f"{server}/script-fetches-metadata")
+            for _ in range(50):
+                title = (await call(ctx, "browser", action="text"))["title"]
+                if title != "waiting":
+                    return title
+                await asyncio.sleep(0.1)
+            return title
+        finally:
+            await ctx.close()
+
+    assert asyncio.run(scenario()) == "blocked"
+
+
+def test_browser_refuses_content_after_a_redirect_to_the_metadata_address(tmp_path, server):
+    """Playwright does not route a redirect again, so where the page ended up is checked; either way
+    no content of the metadata address comes back."""
+    _playwright_or_skip()
+    ctx = ToolContext(tmp_path, fetch_timeout=3)
+
+    async def scenario():
+        try:
+            with pytest.raises(ToolError) as exc:
+                await call(ctx, "browser", action="text", url=f"{server}/to-metadata")
+            return str(exc.value)
+        finally:
+            await ctx.close()
+
+    message = asyncio.run(scenario())
+    print(message)
+    assert "browser text failed" in message or "link-local or cloud-metadata" in message
 
 
 def test_browser_screenshot_must_be_a_png(ctx, server):

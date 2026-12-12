@@ -561,3 +561,12 @@ def test_generate_image_errors_never_contain_the_key(tmp_path, monkeypatch, name
         call("generate_image", ctx, prompt="a cat", output="o.png", model=model, size="256x256")
     print(err.value)
     assert dummy not in str(err.value)
+
+
+def test_generate_image_unreachable_hub_is_a_tool_error(tmp_path, unreachable_hub_error):
+    """huggingface_hub 2.x raises httpx's ConnectError (not an OSError) when the Hub cannot be reached:
+    it must come back as a ToolError."""
+    pytest.importorskip("huggingface_hub")
+    out = unreachable_hub_error("generate_image", {"prompt": "a cat", "output": "cat.png"}, tmp_path)
+    assert out.startswith("orchestrator.tools.core.ToolError Hugging Face image generation failed")
+    assert "network" in out and not (tmp_path / "cat.png").exists()

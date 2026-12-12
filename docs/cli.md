@@ -138,6 +138,6 @@ Run the saved tests yourself with `pytest tools/test_word_count.py`.
 
 `orchestrator tool list` prints the built-in tools, then the saved tools in `./tools` and
 `~/.config/orchestrator/tools`. Each saved tool is shown with the first line of its docstring, and
-each built-in with the first sentence of its description, marked `[code]` when it runs arbitrary code
-as you (see the [tool reference](tools.md)). A saved tool is a
+each built-in with the first sentence of its description, marked `[code]` when it counts as a code tool
+(see the [tool reference](tools.md)). A saved tool is a
 `<name>.py` file that defines a function `<name>`. The files are read, not run.

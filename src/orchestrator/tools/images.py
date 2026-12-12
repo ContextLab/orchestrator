@@ -15,14 +15,13 @@ import io
 import math
 import os
 import re
-import tempfile
 import warnings
 from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
 from ..runlog import redact, secrets_in_environment
-from .core import ToolContext, ToolError, ToolSpec, system_program, tool_from_function
+from .core import ToolContext, ToolError, ToolSpec, part_file, system_program, tool_from_function
 from .files import _existing_file
 from .research import HUB_ID
 from .web import _network
@@ -42,8 +41,6 @@ _TESSERACT = {"brew": "tesseract", "apt": "tesseract-ocr", "conda": "tesseract"}
 
 
 def _pil_image():
-    from .._lazy import lazy_import
-
     return lazy_import("PIL.Image", "images", "reading images")
 
 
@@ -150,18 +147,11 @@ def _save_image(img, dest: Path, fmt: str) -> None:
     (and an existing ``dest`` is replaced whole)."""
     if fmt == "JPEG" and img.mode not in ("RGB", "L", "CMYK"):
         img = img.convert("RGB")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
-    partial = Path(temp_name)
     try:
-        with os.fdopen(handle, "wb") as out:
+        with part_file(dest) as partial, partial.open("wb") as out:
             img.save(out, fmt)
-        os.chmod(partial, 0o644)
-        os.replace(partial, dest)
     except (OSError, ValueError, KeyError) as exc:
         raise ToolError(f"cannot save the image as {fmt}: {exc}: choose another format") from exc
-    finally:
-        partial.unlink(missing_ok=True)
 
 
 def _ints(value: list[int], count: int, name: str, what: str) -> list[int]:
@@ -315,18 +305,17 @@ def hf_inference_error(exc: Exception, what: str, timeout: float, credits_hint: 
     if isinstance(exc, errors.InferenceTimeoutError | TimeoutError):
         return ToolError(f"Hugging Face {what} timed out after {timeout:g} s: try again or "
                          "use a faster model")
-    return ToolError(f"Hugging Face {what} failed: {redact(str(exc), secrets_in_environment())}"
-                     ": check the model name")
+    return ToolError(f"Hugging Face {what} failed: {type(exc).__name__}: "
+                     f"{redact(str(exc), secrets_in_environment())}: check the network connection and "
+                     "the model name")
 
 
 def _hf_generate(prompt: str, model: str, token: str, width: int, height: int, timeout: float):
     hub = lazy_import("huggingface_hub", "images", "generating images")
-    from huggingface_hub import errors
-
     client = hub.InferenceClient(token=token, timeout=timeout)
     try:
         return client.text_to_image(prompt, model=model, width=width, height=height)
-    except (errors.HfHubHTTPError, errors.InferenceTimeoutError, TimeoutError, ValueError, OSError) as exc:
+    except Exception as exc:  # the Hub library raises its own and httpx's exception types
         raise hf_inference_error(exc, "image generation", timeout,
                                  " or use an OPENAI_API_KEY model") from None
 

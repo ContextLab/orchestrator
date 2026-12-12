@@ -32,9 +32,12 @@ installed on demand the first time the tool needs it, unless `ORCHESTRATOR_AUTO_
 that. A **program** is installed separately (`brew`, `apt` or `conda`); a tool that cannot find one
 fails with the command that installs it.
 
-A tool marked **Runs code as you** counts as a code tool: it can run arbitrary code on your machine
-with your permissions. A pipeline produced during a run (a `pipeline: $expr` step) may not use code
-tools, so it can never run code (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)).
+A tool marked **Runs code as you** counts as a code tool: it runs code or commands the step supplies,
+with your permissions, or (`http_request`) can send any environment variable anywhere. A pipeline
+produced during a run (a `pipeline: $expr` step) may not use code tools, so it cannot run code it
+wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The other tools still act
+on your machine: they read and write the workspace, reach the network and devices, and run fixed
+programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
 """
 
 

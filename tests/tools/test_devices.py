@@ -36,8 +36,10 @@ def ctx(tmp_path):
 
 
 @pytest.fixture
-def pty_pair():
-    """(master fd, slave fd, slave path): the master plays the device, the tool opens the slave path."""
+def pty_pair(monkeypatch):
+    """(master fd, slave fd, slave path): the master plays the device, the tool opens the slave path
+    (ptys are refused unless ORCHESTRATOR_SERIAL_ALLOW_PTY=1, as for a virtual serial port)."""
+    monkeypatch.setenv("ORCHESTRATOR_SERIAL_ALLOW_PTY", "1")
     master, slave = os.openpty()
     path = os.ttyname(slave)
     print("pty slave:", path)
@@ -312,6 +314,23 @@ def _flags(fd: int) -> tuple[int, int]:
     import termios
     attrs = termios.tcgetattr(fd)
     return attrs[3] & termios.ECHO, attrs[3] & termios.ICANON
+
+
+def test_serial_refuses_a_pty_unless_allowed(ctx, monkeypatch):
+    """On macOS a pty slave (/dev/ttysN) is often another Terminal window: refused without the env."""
+    master, slave = os.openpty()
+    path = os.ttyname(slave)
+    try:
+        monkeypatch.delenv("ORCHESTRATOR_SERIAL_ALLOW_PTY", raising=False)
+        for port in (path, "/dev/ttys003", "/dev/ttyp0", "/dev/pts/4"):
+            message = err("serial_port", ctx, action="read", port=port, timeout=0.2)
+            assert "pseudo-terminal" in message and "ORCHESTRATOR_SERIAL_ALLOW_PTY=1" in message
+        monkeypatch.setenv("ORCHESTRATOR_SERIAL_ALLOW_PTY", "1")
+        threading.Timer(0.2, os.write, (master, b"ok\n")).start()
+        assert call("serial_port", ctx, action="read", port=path, timeout=2)["data"].startswith("ok")
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_serial_refuses_dev_tty(ctx):

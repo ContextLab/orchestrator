@@ -1,9 +1,11 @@
 """Device tools: a serial port, Bluetooth Low Energy and Lab Streaming Layer, all on this computer.
 
 A device is not a workspace file, so these tools take a device name instead of a path, and check it
-instead: ``serial_port`` opens only a character device (``/dev/tty*``, ``/dev/cu*``, a pty
-``/dev/pts/N``, ``/dev/serial/...`` or ``COMn``), never a regular file or a folder, so a "port" can
-never turn into a file write. Bluetooth addresses must be a MAC address or a UUID and characteristics
+instead: ``serial_port`` opens only a character device (``/dev/tty*``, ``/dev/cu*``,
+``/dev/serial/...`` or ``COMn``), never a regular file or a folder, so a "port" can never turn into a
+file write. A pseudo-terminal (``/dev/ttysN``, ``/dev/ttyp*``, ``/dev/pts/N``) may be another terminal
+window, so it is refused unless ``ORCHESTRATOR_SERIAL_ALLOW_PTY=1`` is set (for virtual serial ports
+such as socat's). Bluetooth addresses must be a MAC address or a UUID and characteristics
 must be UUIDs. Times and sizes are capped. They act on hardware but run no code: none is a code tool.
 
 ``data`` for ``serial_port`` and ``bluetooth`` is UTF-8 text, or hexadecimal bytes after a ``hex:``
@@ -31,6 +33,9 @@ MAX_SAMPLES = 1000  # one push or pull
 MAX_CHANNELS = 64
 MAX_NOTIFICATIONS = 200
 MIN_BAUDRATE, MAX_BAUDRATE = 50, 4_000_000
+# pseudo-terminals: on macOS /dev/ttysN are other Terminal windows, where someone may type a password
+_PTY = re.compile(r"/dev/(?:ttys\d+|ttyp[0-9a-z]*|pts/\d+)\Z")
+ALLOW_PTY_ENV = "ORCHESTRATOR_SERIAL_ALLOW_PTY"
 _DEVICE = re.compile(r"/dev/(?:(?:tty|cu)[^/\x00]*|pts/\d+|serial/by-(?:id|path)/[^/\x00]+)\Z|COM\d{1,3}\Z")
 _MAC = re.compile(r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\Z")
 _UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
@@ -88,6 +93,10 @@ def _serial_device(port: str | None) -> str:
     if not _DEVICE.fullmatch(port):
         raise ToolError(f"'{port}' is not a serial device name: use /dev/tty*, /dev/cu*, /dev/pts/N or "
                         "COMn, as shown by serial_port with action 'list'")
+    if _PTY.fullmatch(port) and os.environ.get(ALLOW_PTY_ENV) != "1":
+        raise ToolError(f"{port} is a pseudo-terminal, which may be another terminal window (reading it "
+                        "could capture what someone types there): use a real serial device, or set "
+                        f"{ALLOW_PTY_ENV}=1 in the environment to allow ptys (for a virtual serial port)")
     if not (os.name == "nt" and port.startswith("COM")):
         try:
             info = os.stat(port)

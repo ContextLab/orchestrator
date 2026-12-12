@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
-from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, tool_from_function
+from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, part_file, tool_from_function
 from .research import DATASET_TIME_FACTOR, HUB_ID, _fit, _hub_error, _tree_bytes
 
 CODE = {"hf_bucket", "hf_run_model"}  # see the module docstring
@@ -331,20 +331,14 @@ async def hf_bucket(action: str, bucket: str, path: str = "", local: str | None 
         if action == "download":
             if fs.info(remote).get("size", 0) > BUCKET_MB * 1024 * 1024:
                 raise ToolError(f"{path} is over the {BUCKET_MB} MB limit: download a smaller file")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            part = target.with_name(target.name + ".part")
             size = 0
-            try:
-                with fs.open(remote, "rb") as src, part.open("wb") as dst:
-                    while chunk := src.read(CHUNK_BYTES):
-                        size += len(chunk)
-                        if size > BUCKET_MB * 1024 * 1024:
-                            raise ToolError(f"{path} is over the {BUCKET_MB} MB limit: download a "
-                                            "smaller file")
-                        dst.write(chunk)
-                part.replace(target)
-            finally:
-                part.unlink(missing_ok=True)
+            with part_file(target) as part, fs.open(remote, "rb") as src, part.open("wb") as dst:
+                while chunk := src.read(CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > BUCKET_MB * 1024 * 1024:
+                        raise ToolError(f"{path} is over the {BUCKET_MB} MB limit: download a "
+                                        "smaller file")
+                    dst.write(chunk)
             return {"path": local, "bytes_read": size}
         with target.open("rb") as src, fs.open(remote, "wb") as dst:
             size = 0

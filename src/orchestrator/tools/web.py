@@ -18,15 +18,15 @@ import ipaddress
 import json as _json
 import os
 import re
-import tempfile
 import urllib.parse
+import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
 from ..runlog import redact, register_secret, secrets_in_environment
-from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, tool_from_function
+from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, part_file, tool_from_function
 from .documents import html_text_to_markdown
 
 _USER_AGENT = "Mozilla/5.0 (compatible; orchestrator-pipeline/2.0)"
@@ -37,37 +37,73 @@ CODE: set[str] = {"http_request"}  # $NAME in a header sends any environment var
 
 
 # ------------------------------------------------------------------ shared plumbing
-def _check_url(url: str) -> None:
+_URL_FORBIDDEN = re.compile(r"[\\\s\x00-\x1f\x7f]")  # backslashes, whitespace, control characters
+
+
+def _check_url(url: str) -> str:
+    """``url`` rebuilt from its parsed parts, after refusing anything a parser could read two ways:
+    another scheme, backslashes, whitespace, control characters or a ``user@`` part. Clients get the
+    rebuilt URL, so what was checked is what is fetched."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url must start with http:// or https://")
+    if _URL_FORBIDDEN.search(url):
+        raise ToolError("url may not contain backslashes, spaces or control characters: percent-encode "
+                        "them (%5C, %20)")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError as exc:
+        raise ToolError(f"url is not a valid URL ({exc}): check it") from None
+    if "@" in parts.netloc:
+        raise ToolError("url may not contain a user name or password (user@host): pass credentials in a "
+                        "header instead")
+    if not host:
+        raise ToolError("url has no host name: write it as http(s)://host/path")
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 _METADATA_NAMES = {"metadata.google.internal", "metadata.goog"}
-_BLOCKED_NETWORKS = [ipaddress.ip_network(n) for n in ("169.254.0.0/16", "fe80::/10", "fd00:ec2::254/128")]
+_BLOCKED_NETWORKS = [ipaddress.ip_network(n) for n in (
+    "169.254.0.0/16", "fe80::/10",  # link-local (AWS, GCP, Azure, OpenStack metadata: 169.254.169.254)
+    "fd00:ec2::254/128",  # AWS metadata over IPv6
+    "fd20:ce::254/128",  # GCP metadata over IPv6
+    "100.100.100.200/32",  # Alibaba Cloud metadata
+    "192.0.0.192/32",  # Oracle Cloud metadata
+)]
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+
+
+def _addresses_of(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> list[Any]:
+    """``ip`` and the IPv4 address embedded in it (IPv4-mapped, NAT64, 6to4, IPv4-compatible)."""
+    if isinstance(ip, ipaddress.IPv4Address):
+        return [ip]
+    embedded = ip.ipv4_mapped or ip.sixtofour
+    if embedded is None and (ip in _NAT64 or (ip in _IPV4_COMPATIBLE and int(ip) > 1)):
+        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return [ip] if embedded is None else [ip, embedded]
 
 
 async def _refuse_metadata_host(host: str) -> None:
-    """Refuse a host that is, or resolves to, a link-local or cloud-metadata address. A host that does
-    not resolve is left to fail when it is fetched."""
+    """Refuse a host that is, or resolves to, a link-local or cloud-metadata address, or that cannot
+    be resolved (it could not be checked)."""
     name = host.strip("[]").rstrip(".").lower()
+    refused = ToolError(f"{host} is a link-local or cloud-metadata address, which web tools may not "
+                        "reach: use a public or local-network address")
     if name in _METADATA_NAMES:
-        addresses = [name]
-    else:
-        try:
-            infos = await asyncio.get_running_loop().getaddrinfo(name, None)
-        except OSError:
-            return
-        addresses = [info[4][0] for info in infos]
-    for address in addresses:
-        try:
-            ip = ipaddress.ip_address(address.split("%")[0])
-        except ValueError:  # a metadata name
-            ip = None
-        if ip is not None and isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if ip is None or any(ip in net for net in _BLOCKED_NETWORKS):
-            raise ToolError(f"{host} is a link-local or cloud-metadata address ({address}), which web "
-                            "tools may not reach: use a public or local-network address")
+        raise refused
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(name, None)
+    except OSError as exc:
+        raise ToolError(f"cannot look up the host {host} ({exc}): check the URL and the network "
+                        "connection") from None
+    for info in infos:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        if any(a in net for a in _addresses_of(ip) for net in _BLOCKED_NETWORKS):
+            raise refused
 
 
 async def _guard_request(request: Any) -> None:
@@ -163,14 +199,27 @@ async def web_fetch(url: str, format: str = "text", *, context: ToolContext) -> 
     localhost and private network addresses are reachable."""
     from bs4 import BeautifulSoup
 
-    _check_url(url)
+    url = _check_url(url)
     if format not in _FETCH_FORMATS:
         raise ToolError(f"unknown format '{format}': use one of {', '.join(_FETCH_FORMATS)}")
     body = bytearray()
     async with _network(context, "fetch") as client:
-        async with client.stream("GET", url) as resp:
-            async for chunk in resp.aiter_bytes(_CHUNK):
-                body += chunk
+        # identity asked for; a compressed answer anyway is inflated a bounded piece at a time, so the
+        # cap holds for the decoded page (a small gzip can inflate to gigabytes)
+        async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as resp:
+            encoding = resp.headers.get("content-encoding", "identity").strip().lower()
+            if encoding in ("gzip", "x-gzip", "deflate"):
+                inflate: Any = zlib.decompressobj(zlib.MAX_WBITS | 32)  # gzip or zlib header
+            elif encoding not in ("", "identity"):
+                raise ToolError(f"{url} answered with content encoding '{encoding}', which web_fetch "
+                                "does not decode: use download_file to save the raw bytes")
+            else:
+                inflate = None
+            async for raw in resp.aiter_raw(_CHUNK):
+                try:
+                    body += inflate.decompress(raw, WEB_FETCH_BYTES + 1 - len(body)) if inflate else raw
+                except zlib.error as exc:
+                    raise ToolError(f"{url} sent a broken {encoding} body ({exc}): try again") from None
                 if len(body) > WEB_FETCH_BYTES:
                     break
     cut = len(body) > WEB_FETCH_BYTES
@@ -208,7 +257,7 @@ class DownloadResult(TypedDict):
 async def download_file(url: str, path: str, max_mb: float = 200, *, context: ToolContext) -> DownloadResult:
     """Download a URL to a workspace file (replacing it), streaming to disk. A file larger than
     ``max_mb`` megabytes (default 200) is refused: the download stops and no file is left."""
-    _check_url(url)
+    url = _check_url(url)
     if max_mb <= 0:
         raise ToolError("max_mb must be above 0: pass the largest download to accept, in megabytes")
     limit = int(max_mb * 1024 * 1024)
@@ -217,12 +266,8 @@ async def download_file(url: str, path: str, max_mb: float = 200, *, context: To
     dest = context.path(path)
     if dest.is_dir():
         raise ToolError(f"{path} is a folder: give a file name")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # a fresh, randomly named file: never a path someone may have prepared (a symlink, say)
-    handle, temp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
-    partial = Path(temp_name)
     size = 0
-    try:
+    with part_file(dest) as partial:
         async with _network(context, "download", total=False) as client:
             async with client.stream("GET", url) as resp:
                 if resp.status_code >= 400:
@@ -231,20 +276,13 @@ async def download_file(url: str, path: str, max_mb: float = 200, *, context: To
                 declared = resp.headers.get("content-length", "")
                 if declared.isdigit() and int(declared) > limit:
                     raise ToolError(too_big)
-                with os.fdopen(handle, "wb") as out:
-                    handle = -1
+                with partial.open("wb") as out:
                     async for chunk in resp.aiter_bytes(_CHUNK):
                         size += len(chunk)
                         if size > limit:
                             raise ToolError(too_big)
                         out.write(chunk)
                 content_type = resp.headers.get("content-type", "")
-        os.chmod(partial, 0o644)
-        os.replace(partial, dest)
-    finally:
-        if handle >= 0:  # never reached the with block
-            os.close(handle)
-        partial.unlink(missing_ok=True)
     return {"path": path, "bytes": size, "content_type": content_type}
 
 
@@ -336,7 +374,7 @@ async def http_request(method: str, url: str, headers: str | None = None, json: 
     only one of ``json`` (sent as JSON) and ``body`` (sent as is). A 4xx or 5xx status is returned, not
     raised. The body comes back as ``json`` when it is JSON of under 20 000 characters, else as
     ``text``."""
-    _check_url(url)
+    url = _check_url(url)
     method = method.upper()
     if method not in _METHODS:
         raise ToolError(f"unknown method '{method}': use one of {', '.join(_METHODS)}")
@@ -401,6 +439,19 @@ async def _launch(context: ToolContext, pw_api: Any) -> None:
         raise
     page = await browser.new_page()
     page.set_default_timeout(context.fetch_timeout * 1000)
+
+    async def guard(route: Any) -> None:
+        """Abort any request (page loads, clicks, scripts, sub-resources) to a refused address."""
+        parts = urllib.parse.urlsplit(route.request.url)
+        if parts.scheme in ("http", "https", "ws", "wss"):
+            try:
+                await _refuse_metadata_host(parts.hostname or "")
+            except ToolError:
+                await route.abort("blockedbyclient")
+                return
+        await route.continue_()
+
+    await page.context.route("**/*", guard)
     context.browser.update(playwright=playwright, browser=browser, page=page)
 
 
@@ -423,7 +474,7 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
     if action not in _BROWSER_ACTIONS:
         raise ToolError(f"unknown action '{action}': use one of {', '.join(_BROWSER_ACTIONS)}")
     if url is not None:
-        _check_url(url)
+        url = _check_url(url)
         await _refuse_metadata_host(urllib.parse.urlsplit(url).hostname or "")
     needs = {"open": ("url", url), "click": ("selector", selector), "type": ("selector", selector),
              "screenshot": ("output", output)}
@@ -450,6 +501,9 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
                 await _settle(page, pw_api, context)
             elif action == "type":
                 await page.fill(selector, text)
+            # a redirect is not routed again: check where the page ended up before reading it
+            if urllib.parse.urlsplit(page.url).scheme in ("http", "https"):
+                await _refuse_metadata_host(urllib.parse.urlsplit(page.url).hostname or "")
             result_text = None
             if action == "text":
                 locator = page.locator(selector) if selector else page.locator("body")
@@ -615,9 +669,7 @@ async def news_headlines(feeds: list[str] | None = None, query: str | None = Non
     A feed that fails is skipped as long as another one works."""
     if not 1 <= limit <= 100:
         raise ToolError("limit must be between 1 and 100: ask for fewer headlines")
-    urls = feeds or DEFAULT_FEEDS
-    for feed_url in urls:
-        _check_url(feed_url)
+    urls = [_check_url(feed_url) for feed_url in feeds or DEFAULT_FEEDS]
     outcomes = await asyncio.gather(*(_read_feed(context, u) for u in urls), return_exceptions=True)
     failures = [o for o in outcomes if isinstance(o, ToolError)]
     unexpected = [o for o in outcomes if isinstance(o, BaseException) and not isinstance(o, ToolError)]

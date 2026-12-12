@@ -675,3 +675,79 @@ def test_generate_video_live(ctx):
     print(result)
     assert result["output"] == "gen.mp4" and result["model"]
     assert duration_of(ctx.workspace / "gen.mp4") > 0
+
+
+def test_generate_video_unreachable_hub_is_a_tool_error(ctx, unreachable_hub_error):
+    """huggingface_hub 2.x raises httpx's ConnectError (not an OSError) when the Hub cannot be reached:
+    it must come back as a ToolError."""
+    pytest.importorskip("huggingface_hub")
+    out = unreachable_hub_error("generate_video", {"prompt": "a cat", "output": "cat.mp4"}, ctx.workspace)
+    assert out.startswith("orchestrator.tools.core.ToolError Hugging Face video generation failed")
+    assert "network" in out and not (ctx.workspace / "cat.mp4").exists()
+
+
+@pytest.mark.network
+def test_local_video_without_downloaded_weights_says_how_to_download(ctx, monkeypatch, tmp_path):
+    """The local path never downloads the 32 GiB of weights itself: with an empty Hugging Face cache it
+    stops with the exact command that downloads them."""
+    pytest.importorskip("torch")
+    constants = pytest.importorskip("huggingface_hub.constants")
+    from orchestrator.tools import media
+    from orchestrator.tools.media import _local_device
+
+    if _local_device() is None:
+        pytest.skip("no GPU here: the GPU refusal comes before the cache check")
+    empty = tmp_path / "hf-home"
+    monkeypatch.setenv("HF_HOME", str(empty))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(empty / "hub"))  # read at import
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_GB", 0)  # this test is about the cache only
+    monkeypatch.setattr(media, "MIN_LOCAL_VIDEO_VRAM_GB", 0)
+    message = err("generate_video", ctx, model="local", **LOCAL_ARGS)
+    assert ("hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision "
+            "b8fff7315c768468a5333511427288870b2e9635") in message
+    assert "32 GiB" in message
+    assert not any(empty.rglob("*.safetensors"))
+
+
+@pytest.mark.network
+def test_transcribe_refuses_a_model_over_the_size_cap_before_downloading(ctx, monkeypatch, tmp_path):
+    """A model id names any Hub repo: its files are sized on the Hub before any download."""
+    pytest.importorskip("faster_whisper")
+    constants = pytest.importorskip("huggingface_hub.constants")
+    from orchestrator.tools import media
+
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))  # nothing cached
+    monkeypatch.setattr(media, "TRANSCRIBE_MODEL_MB", 1)
+    ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", str(ctx.workspace / "a.flac"))
+    message = err("transcribe", ctx, path="a.flac", model="Systran/faster-whisper-tiny")
+    assert "over the 1 MB limit" in message
+    assert not any((tmp_path / "hub").rglob("model.bin"))
+
+
+def test_transcribe_is_bounded_as_a_whole_even_when_the_hub_stalls(ctx, monkeypatch, tmp_path):
+    """A Hub that accepts the connection and never answers: the call still ends at the time limit."""
+    import socket
+    import time
+
+    pytest.importorskip("faster_whisper")
+    constants = pytest.importorskip("huggingface_hub.constants")
+    stall = socket.socket()
+    stall.bind(("127.0.0.1", 0))
+    stall.listen(8)
+    monkeypatch.setattr(constants, "ENDPOINT", f"http://127.0.0.1:{stall.getsockname()[1]}")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))  # nothing cached
+    ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", str(ctx.workspace / "a.flac"))
+    ctx.shell_timeout = 3
+
+    async def scenario():
+        began = time.monotonic()
+        try:
+            with pytest.raises(ToolError, match="timed out") as exc:
+                await BUILTIN_TOOLS["transcribe"].fn(ctx, path="a.flac", model="Systran/faster-whisper-tiny")
+            return exc.value, time.monotonic() - began
+        finally:
+            stall.close()  # lets the worker thread's request fail, so the event loop can shut down
+
+    message, took = asyncio.run(scenario())
+    print(message, f"{took:.1f} s")
+    assert took < 10

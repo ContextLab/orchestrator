@@ -235,5 +235,8 @@ def test_the_drafting_reference_has_every_tool_signature_and_stays_small():
         assert tool_signature(spec, name in CODE_TOOLS) in reference, name
     assert "read_file(path: string, start_line?: integer = null, end_line?: integer = null) -> {" in reference
     signatures = reference[reference.index("## Tool signatures"):]
+    legend = signatures[:signatures.index("```text")]
+    assert "`opt?:` marks a parameter that may be left out" in legend
+    assert "`[code]` marks a code tool" in legend
     print(f"reference {len(reference)} characters, signatures {len(signatures)}")
     assert len(signatures) < 25_000 and len(reference) < 50_000  # the old table alone was 39 000

@@ -11,20 +11,28 @@ or hosts is refused. No tool here runs code: none is a code tool.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import gc
 import json
 import math
-import os
 import re
 import shutil
-import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
 from .._lazy import lazy_import
-from .core import ToolContext, ToolError, ToolSpec, _truncate, run_process, system_program, tool_from_function
+from .core import (
+    ToolContext,
+    ToolError,
+    ToolSpec,
+    _truncate,
+    part_file,
+    run_process,
+    system_program,
+    tool_from_function,
+)
 from .files import _existing_file
 from .images import VISION_MODELS, _clean_secret, hf_inference_error
 from .research import HUB_ID
@@ -62,6 +70,8 @@ LOCAL_VIDEO_TIMEOUT = 1800.0  # a call may run this long; a 2 s clip took about 
 MIN_LOCAL_VIDEO_GB = 36.0  # free memory needed before loading (MPS: unified memory): the run peaked at 31 GB
 MIN_LOCAL_VIDEO_VRAM_GB = 24.0  # free GPU memory needed on CUDA: an estimate from the bf16 weights, not tried
 LOCAL_VIDEO_DOWNLOAD_MB = 40_000  # the weights are 32 GiB
+LOCAL_VIDEO_DOWNLOAD_COMMAND = f"hf download {LOCAL_VIDEO_MODEL} --revision {LOCAL_VIDEO_REVISION}"
+TRANSCRIBE_MODEL_MB = 4000  # a Whisper model whose files are larger is refused (large-v3 is about 3 GB)
 WHISPER_FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 _LANGUAGE = re.compile(r"[a-z]{2,3}")
 _WHISPER_SIZE = re.compile(r"[a-z0-9][a-z0-9.\-]*")
@@ -129,16 +139,6 @@ def _output_file(context: ToolContext, output: str, allowed: tuple[str, ...]) ->
     if dest.is_dir():
         raise ToolError(f"{output} is a folder: give a file name")
     return dest
-
-
-def _partial(dest: Path) -> Path:
-    """A fresh, hidden file name next to ``dest`` with its extension (ffmpeg picks the format by it)."""
-    return dest.parent / f".{uuid.uuid4().hex[:8]}.part{dest.suffix}"
-
-
-def _finish(partial: Path, dest: Path) -> None:
-    os.chmod(partial, 0o644)
-    os.replace(partial, dest)
 
 
 def _finite(value: float, name: str) -> float:
@@ -321,8 +321,6 @@ async def video_edit(action: str, path: str, output: str, start: float | None = 
         raise ToolError(f"output {output} is the same file as an input: choose another name")
     infos = [await _probe(context, f, n) for f, n in zip(files, names, strict=True)]
     limit = ["-fs", str(MAX_OUTPUT_BYTES)]
-    partial = _partial(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
     if action == "trim":
         first, last = _trim_window(start, end, infos[0]["duration"])
         window = ["-ss", f"{first:.3f}"] if first else []
@@ -335,12 +333,9 @@ async def video_edit(action: str, path: str, output: str, start: float | None = 
     else:
         graph, maps = _concat_graph(infos)
         args = [*(a for f in files for a in _input(f)), "-filter_complex", graph, *maps, *limit]
-    try:
+    with part_file(dest, f".part{dest.suffix}") as partial:  # ffmpeg picks the format by the suffix
         await _ffmpeg(context, [*args, f"file:{partial}"], f"running {action}")
         result_info = await _probe(context, partial, output)
-        _finish(partial, dest)
-    finally:
-        partial.unlink(missing_ok=True)
     return {"output": output, "duration": round(result_info["duration"], 3)}
 
 
@@ -365,8 +360,17 @@ def _whisper_files(hub: Any, repo: str) -> str:
     except hub.errors.LocalEntryNotFoundError:
         pass
     try:
-        sha = hub.model_info(repo).sha
-        return hub.snapshot_download(repo, revision=sha, allow_patterns=WHISPER_FILES)
+        info = hub.model_info(repo, files_metadata=True)
+    except Exception as exc:  # the Hub library raises its own and httpx's exception types
+        raise ToolError(f"cannot download the model {repo} from Hugging Face: {_message(str(exc))}: "
+                        "check the model name and the network") from None
+    size = sum(s.size or 0 for s in info.siblings or []
+               if any(fnmatch.fnmatch(s.rfilename, pattern) for pattern in WHISPER_FILES))
+    if size > TRANSCRIBE_MODEL_MB * 1024 * 1024:
+        raise ToolError(f"the model {repo} is {size / 1024 / 1024:.0f} MB, over the {TRANSCRIBE_MODEL_MB} "
+                        "MB limit: pick a smaller model")
+    try:
+        return hub.snapshot_download(repo, revision=info.sha, allow_patterns=WHISPER_FILES)
     except Exception as exc:  # the Hub library raises its own and httpx's exception types
         raise ToolError(f"cannot download the model {repo} from Hugging Face: {_message(str(exc))}: "
                         "check the model name and the network") from None
@@ -437,7 +441,8 @@ async def transcribe(path: str, model: str = "base", language: str | None = None
     """Write down the speech in an audio or video file with faster-whisper, running on this computer.
     ``model`` is a faster-whisper size ("tiny", "base" (default), "small", "medium", "large-v3",
     "turbo" ...; bigger is slower and more accurate) or a Hugging Face model id "owner/name" in
-    CTranslate2 format; the first use downloads it into the Hugging Face cache. ``language`` is a code
+    CTranslate2 format; the first use downloads it into the Hugging Face cache (a model over 4000 MB is
+    refused). ``language`` is a code
     such as "en" (default: detected). Returns ``text``, the ``segments`` with their start and end in
     seconds, and ``truncated`` when the first 8000 characters were not all of it (transcribe a shorter
     clip, cut out with video_edit, to read the rest). Silence gives an empty text."""
@@ -447,9 +452,13 @@ async def transcribe(path: str, model: str = "base", language: str | None = None
     repo = _whisper_repo(model)
     deadline = time.monotonic() + context.shell_timeout
     try:
-        segments, truncated = await asyncio.to_thread(_transcribe, file, repo, language, deadline)
+        async with asyncio.timeout(context.shell_timeout):  # the download and model load too
+            segments, truncated = await asyncio.to_thread(_transcribe, file, repo, language, deadline)
     except ToolError:
         raise
+    except TimeoutError:
+        raise ToolError(f"transcription timed out after {context.shell_timeout:g} s: use a shorter clip "
+                        "(cut one out with video_edit) or a smaller model") from None
     except Exception as exc:  # PyAV, CTranslate2 and the Hub library raise their own exception types
         raise ToolError(f"cannot transcribe {path}: {_message(str(exc))}: check that it is an audio or "
                         "video file with sound") from None
@@ -524,12 +533,11 @@ class GenerateVideoResult(TypedDict):
 
 def _hf_video(prompt: str, model: str, token: str, seconds: float, timeout: float) -> bytes:
     hub = lazy_import("huggingface_hub", "video", "generating videos")
-    from huggingface_hub import errors
 
     client = hub.InferenceClient(token=token, timeout=timeout)
     try:
         return client.text_to_video(prompt, model=model, num_frames=round(seconds * VIDEO_FPS))
-    except (errors.HfHubHTTPError, errors.InferenceTimeoutError, TimeoutError, ValueError, OSError) as exc:
+    except Exception as exc:  # the Hub library raises its own and httpx's exception types
         raise hf_inference_error(exc, "video generation", timeout) from None
 
 
@@ -573,11 +581,15 @@ def _check_local_video(context: ToolContext, length: float) -> str:
 
 
 def _local_snapshot() -> str:
-    """The folder of the pinned commit's safetensors and configs, downloaded if missing (a first run
-    fetches 32 GiB; this is not counted against the generation time)."""
+    """The folder of the pinned commit's safetensors and configs in the Hugging Face cache. Nothing is
+    downloaded: a tool call must not start a 32 GiB download, so the user downloads the model once."""
     hub = lazy_import("huggingface_hub", "video-local", "generating videos on this computer")
-    return hub.snapshot_download(LOCAL_VIDEO_MODEL, revision=LOCAL_VIDEO_REVISION,
-                                 allow_patterns=LOCAL_VIDEO_FILES)
+    try:
+        return hub.snapshot_download(LOCAL_VIDEO_MODEL, revision=LOCAL_VIDEO_REVISION,
+                                     allow_patterns=LOCAL_VIDEO_FILES, local_files_only=True)
+    except hub.errors.LocalEntryNotFoundError:
+        raise ToolError(f"{LOCAL_VIDEO_MODEL} is not downloaded: download it once (about 32 GiB) with "
+                        f"`{LOCAL_VIDEO_DOWNLOAD_COMMAND}`, then try again") from None
 
 
 def _local_video(prompt: str, snapshot: str, device: str, frames: int, partial: Path,
@@ -628,18 +640,13 @@ async def _generate_local_video(context: ToolContext, prompt: str, output: str, 
     hub = lazy_import("huggingface_hub", "video-local", "generating videos on this computer")
     from .hf import pinned_safetensors_model
 
-    pinned_safetensors_model(hub, LOCAL_VIDEO_MODEL, "local video generation", LOCAL_VIDEO_DOWNLOAD_MB,
-                             LOCAL_VIDEO_REVISION)
-    try:
-        snapshot = await asyncio.to_thread(_local_snapshot)  # only the hub's own timeouts apply
-    except (OSError, ValueError, ImportError) as exc:
-        raise ToolError(f"downloading {LOCAL_VIDEO_MODEL} failed: {exc}: check the network and the free "
-                        "disk space (32 GiB), then try again") from None
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    partial = _partial(dest)
+    # a network lookup (bounded by the Hub library's own timeouts): off the event loop
+    await asyncio.to_thread(pinned_safetensors_model, hub, LOCAL_VIDEO_MODEL, "local video generation",
+                            LOCAL_VIDEO_DOWNLOAD_MB, LOCAL_VIDEO_REVISION)
+    snapshot = await asyncio.to_thread(_local_snapshot)
     timeout = max(context.shell_timeout, LOCAL_VIDEO_TIMEOUT)
     deadline = time.monotonic() + timeout
-    try:
+    with part_file(dest, f".part{dest.suffix}") as partial:
         try:
             async with asyncio.timeout(timeout):
                 await asyncio.to_thread(_local_video, prompt, snapshot, device,
@@ -652,9 +659,6 @@ async def _generate_local_video(context: ToolContext, prompt: str, output: str, 
             raise ToolError(f"local video generation failed: {exc}: check the memory and the "
                             "video-local extra, or use the hosted path") from None
         await _probe(context, partial, "the generated video")
-        _finish(partial, dest)
-    finally:
-        partial.unlink(missing_ok=True)
     return {"output": output, "model": LOCAL_VIDEO_MODEL, "revision": LOCAL_VIDEO_REVISION}
 
 
@@ -668,10 +672,12 @@ async def generate_video(prompt: str, output: str, model: str | None = None, sec
 
     ``model="local"`` (or ``Wan-AI/Wan2.2-TI2V-5B-Diffusers``) runs Wan 2.2 5B on this computer instead:
     832x480 at 24 fps, ``seconds`` rounded to a frame count the model takes, at most 5. It needs a GPU
-    (Apple MPS or CUDA), about 36 GB of free memory, a one-time 32 GiB download, and takes about 10
-    minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out except
-    the model download. The
-    result also has the model's ``revision`` (commit) that was run. Needs the ``video-local`` extra."""
+    (Apple MPS or CUDA), about 36 GB of free memory and the model's weights downloaded beforehand (32
+    GiB, once: ``hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision
+    b8fff7315c768468a5333511427288870b2e9635``; the tool never downloads them), and takes about 10
+    minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out but a
+    lookup of the model's files on the Hub. The result also has the model's ``revision`` (commit) that
+    was run. Needs the ``video-local`` extra."""
     if not prompt.strip():
         raise ToolError("prompt is empty: describe the video you want")
     length = _finite(seconds, "seconds")
@@ -697,19 +703,13 @@ async def generate_video(prompt: str, output: str, model: str | None = None, sec
                         "another model") from None
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_OUTPUT_BYTES:
         raise ToolError("Hugging Face returned no usable video: try again, or use another model")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(dir=dest.parent, prefix=".gen.", suffix=f".part{dest.suffix}")
-    partial = Path(temp_name)
     try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        await _probe(context, partial, "the generated video")
-        _finish(partial, dest)
+        with part_file(dest, f".part{dest.suffix}") as partial:
+            partial.write_bytes(data)
+            await _probe(context, partial, "the generated video")
     except ToolError as exc:
         raise ToolError(f"Hugging Face returned something that is not a video ({exc}): try again, or "
                         "use another model") from None
-    finally:
-        partial.unlink(missing_ok=True)
     return {"output": output, "model": name}
 
 

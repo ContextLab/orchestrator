@@ -160,7 +160,25 @@ def test_embed_index_does_not_follow_a_symlink_out_of_the_workspace(ctx, tmp_pat
     ctx.path("notes").mkdir()
     ctx.path("notes/ok.txt").write_text("fine")
     (ctx.workspace / "notes" / "link.txt").symlink_to(outside)
-    files = models._files(ctx, ["notes"])
-    assert [name for name, _ in files] == ["notes/ok.txt"]
+    chunks = models._file_chunks(ctx, ["notes"])
+    assert chunks == [{"path": "notes/ok.txt", "chunk": "fine"}]
     with pytest.raises(ToolError, match="outside the workspace"):
-        models._files(ctx, ["notes/link.txt"])
+        models._file_chunks(ctx, ["notes/link.txt"])
+
+
+def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
+    """4000 files of 4 chunks each: the cap (10 000) is passed after about 2500 files, and the call fails
+    there, before any model is loaded, without reading the rest."""
+    import time
+
+    folder = ctx.workspace / "many"
+    folder.mkdir()
+    paragraph = "word " * 180  # 900 characters: one chunk each
+    for i in range(4000):
+        (folder / f"f{i:04d}.txt").write_text("\n\n".join([paragraph.strip()] * 4))
+    began = time.monotonic()
+    with pytest.raises(ToolError, match=r"over 10000 chunks, the limit: index fewer or smaller files"):
+        call(ctx, "embed_index", paths=["many"])
+    took = time.monotonic() - began
+    print(f"{took:.2f} s")
+    assert took < 10

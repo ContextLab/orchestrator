@@ -96,12 +96,13 @@ def _index_dir(context: ToolContext, index: str) -> Path:
     return context.path(f"{EMBEDDINGS_DIR}/{index}")
 
 
-def _files(context: ToolContext, paths: list[str]) -> list[tuple[str, str]]:
-    """``(workspace-relative path, text)`` for each file in ``paths``; a folder gives its text files
-    (hidden, binary and over-5 MB files in it are skipped)."""
+def _file_chunks(context: ToolContext, paths: list[str]) -> list[dict[str, str]]:
+    """``{path, chunk}`` for each chunk of each file in ``paths``; a folder gives its text files
+    (hidden, binary and over-5 MB files in it are skipped). Stops with a ToolError as soon as there
+    are more than ``MAX_CHUNKS``, so a huge folder is never read whole."""
     if not paths:
         raise ToolError("paths is empty: list the files or folders to index")
-    found: list[tuple[str, str]] = []
+    found: list[dict[str, str]] = []
     for given in paths:
         path = context.path(given)
         if not path.exists():
@@ -116,11 +117,16 @@ def _files(context: ToolContext, paths: list[str]) -> list[tuple[str, str]]:
                                     "smaller files first")
                 continue
             try:
-                found.append((rel, file.read_text(encoding="utf-8")))
+                text = file.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 if explicit:
                     raise ToolError(f"{given} is not UTF-8 text: convert it to text first "
                                     "(read_pdf, read_docx ...)") from None
+                continue
+            found += [{"path": rel, "chunk": chunk} for chunk in _chunks(text)]
+            if len(found) > MAX_CHUNKS:
+                raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit: index "
+                                "fewer or smaller files")
     return found
 
 
@@ -170,12 +176,9 @@ async def embed_index(paths: list[str], index: str = "default",
     remote code. At most 10000 chunks. Needs the ``embeddings`` extra."""
     hub_id(model, "model", bare=True)
     directory = _index_dir(context, index)
-    texts = _files(context, paths)
-    chunks = [{"path": path, "chunk": chunk} for path, text in texts for chunk in _chunks(text)]
+    chunks = await asyncio.to_thread(_file_chunks, context, paths)  # reads files: off the event loop
     if not chunks:
         raise ToolError(f"nothing to index: {', '.join(paths)} hold no text")
-    if len(chunks) > MAX_CHUNKS:
-        raise ToolError(f"{len(chunks)} chunks is over the {MAX_CHUNKS} limit: index fewer or smaller files")
     limit = context.fetch_timeout * DATASET_TIME_FACTOR
     np = lazy_import("numpy", "embeddings", "building an embedding index")
 

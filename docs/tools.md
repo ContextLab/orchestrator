@@ -13,9 +13,12 @@ installed on demand the first time the tool needs it, unless `ORCHESTRATOR_AUTO_
 that. A **program** is installed separately (`brew`, `apt` or `conda`); a tool that cannot find one
 fails with the command that installs it.
 
-A tool marked **Runs code as you** counts as a code tool: it can run arbitrary code on your machine
-with your permissions. A pipeline produced during a run (a `pipeline: $expr` step) may not use code
-tools, so it can never run code (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)).
+A tool marked **Runs code as you** counts as a code tool: it runs code or commands the step supplies,
+with your permissions, or (`http_request`) can send any environment variable anywhere. A pipeline
+produced during a run (a `pipeline: $expr` step) may not use code tools, so it cannot run code it
+wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The other tools still act
+on your machine: they read and write the workspace, reach the network and devices, and run fixed
+programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
 
 ## Audio and video tools
 
@@ -71,10 +74,12 @@ asked for, which a provider may round. Returns the model that made the video.
 
 ``model="local"`` (or ``Wan-AI/Wan2.2-TI2V-5B-Diffusers``) runs Wan 2.2 5B on this computer instead:
 832x480 at 24 fps, ``seconds`` rounded to a frame count the model takes, at most 5. It needs a GPU
-(Apple MPS or CUDA), about 36 GB of free memory, a one-time 32 GiB download, and takes about 10
-minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out except
-the model download. The
-result also has the model's ``revision`` (commit) that was run. Needs the ``video-local`` extra.
+(Apple MPS or CUDA), about 36 GB of free memory and the model's weights downloaded beforehand (32
+GiB, once: ``hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision
+b8fff7315c768468a5333511427288870b2e9635``; the tool never downloads them), and takes about 10
+minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out but a
+lookup of the model's files on the Hub. The result also has the model's ``revision`` (commit) that
+was run. Needs the ``video-local`` extra.
 
 **Extra:** `video`, `video-local`  
 **Programs:** `ffprobe`
@@ -107,7 +112,8 @@ Example:
 Write down the speech in an audio or video file with faster-whisper, running on this computer.
 ``model`` is a faster-whisper size ("tiny", "base" (default), "small", "medium", "large-v3",
 "turbo" ...; bigger is slower and more accurate) or a Hugging Face model id "owner/name" in
-CTranslate2 format; the first use downloads it into the Hugging Face cache. ``language`` is a code
+CTranslate2 format; the first use downloads it into the Hugging Face cache (a model over 4000 MB is
+refused). ``language`` is a code
 such as "en" (default: detected). Returns ``text``, the ``segments`` with their start and end in
 seconds, and ``truncated`` when the first 8000 characters were not all of it (transcribe a shorter
 clip, cut out with video_edit, to read the rest). Silence gives an empty text.
@@ -1314,7 +1320,9 @@ Example:
 Read a text file from the workspace.
 
 ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
-file. ``total_lines`` is the number of lines in the file.
+file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
+``truncated`` is true when the selection was longer, and the content then ends with a note
+saying which line to read on from.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1325,7 +1333,7 @@ file. ``total_lines`` is the number of lines in the file.
 Result:
 
 ```text
-{path: string, content: string, total_lines: integer}
+{path: string, content: string, total_lines: integer, truncated: boolean}
 ```
 
 Example:
@@ -1871,7 +1879,7 @@ Ask the person at the terminal a question, or send a message out of band.
 | tool | does |
 |-|-|
 | [`ask_human`](#ask_human) | Ask the person at the terminal a question and return ``{answer}``. |
-| [`notify`](#notify) | Send ``message`` (with an optional ``subject``) through a channel the user configured in ``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON ``{"text", "subject"}``) or an SMTP mailbox. |
+| [`notify`](#notify) | Send ``message`` (with an optional ``subject``) through a channel the user configured in ``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a ``content`` field instead, so they do not suit) or an SMTP mailbox. |
 
 ### `ask_human`
 
@@ -1906,9 +1914,10 @@ Example:
 
 Send ``message`` (with an optional ``subject``) through a channel the user configured in
 ``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON
-``{"text", "subject"}``) or an SMTP mailbox. ``channel`` is the name used in that file; an unknown
-one is an error that lists the configured names. Returns ``{sent: true, channel}`` once the
-webhook or mail server accepted it.
+``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a
+``content`` field instead, so they do not suit) or an SMTP mailbox. ``channel`` is the name used
+in that file; an unknown one is an error that lists the configured names. Returns ``{sent: true,
+channel}`` once the webhook or mail server accepted it.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -2366,8 +2375,9 @@ Drive one real (headless Chromium) browser that stays open for the whole run, so
 build their content with JavaScript can be read. ``action`` is ``open`` (go to ``url``), ``click``
 (the CSS ``selector``), ``type`` (``text`` into the field ``selector``), ``text`` (the page's
 visible text, or the ``selector``'s; capped at 20 000 characters) or ``screenshot`` (a PNG saved to
-``output``). A ``url`` given with any action opens that page first. Returns the page's ``url`` and
-``title`` after the action. Needs the ``browser`` extra and `playwright install chromium`.
+``output``, a ``.png`` file name). A ``url`` given with any action opens that page first. Returns
+the page's ``url`` and ``title`` after the action. Needs the ``browser`` extra and
+`playwright install chromium`.
 
 **Extra:** `browser`
 
@@ -2537,7 +2547,9 @@ Example:
 ### `web_fetch`
 
 Fetch a web page and return it. ``format`` is ``text`` (readable text, the default),
-``markdown`` or ``html`` (the page's source). The page's text is capped at 40 000 characters.
+``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read, and its
+text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
+localhost and private network addresses are reachable.
 
 **Extra:** `documents`
 

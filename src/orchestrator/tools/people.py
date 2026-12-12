@@ -320,9 +320,10 @@ async def notify(channel: str, message: str, subject: str | None = None, *,
                  context: ToolContext) -> NotifyResult:
     """Send ``message`` (with an optional ``subject``) through a channel the user configured in
     ``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON
-    ``{"text", "subject"}``) or an SMTP mailbox. ``channel`` is the name used in that file; an unknown
-    one is an error that lists the configured names. Returns ``{sent: true, channel}`` once the
-    webhook or mail server accepted it."""
+    ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a
+    ``content`` field instead, so they do not suit) or an SMTP mailbox. ``channel`` is the name used
+    in that file; an unknown one is an error that lists the configured names. Returns ``{sent: true,
+    channel}`` once the webhook or mail server accepted it."""
     channels = _channels()
     if channel not in channels:
         raise ToolError(f"unknown channel '{channel}': use one of {', '.join(sorted(channels))} "

@@ -229,7 +229,9 @@ A pipeline produced during the run (`pipeline: $expr`) is validated before it ru
 with problems fails the step. It may not run code on your machine: function steps, function checks,
 custom tools, every tool that counts as a code tool (marked in the [tool reference](tools.md), including `shell`,
 `run_python` and `http_request`), and pipeline files that use any of these are all refused. A generated
-pipeline may use only tools that are not code tools.
+pipeline may use only tools that are not code tools. That guarantees it cannot run code it wrote or
+chose; it does not make it harmless, since the other tools read and write the workspace, reach the
+network and devices, and run fixed programs and models on inputs it picks.
 
 ## Types
 
@@ -304,8 +306,21 @@ tools themselves):
 
 A tool's result is a typed object, so steps can use its fields (`$read.content`). Some tools need an
 optional library (an *extra*, installed on demand) or a program such as `ffmpeg` or `pandoc`; the
-reference says which. Tools that run arbitrary code as you (`shell`, `run_python`, `git`,
-`http_request` and others) are marked **Runs code as you** there.
+reference says which. Tools that count as code tools are marked **Runs code as you** there: they
+run code or commands that the step supplies (`shell`, `run_python`, `git` and others), or can send
+any environment variable anywhere (`http_request`). The other tools still act on your machine: they
+read and write the workspace, reach the network and devices, and run fixed programs (`ffmpeg`,
+`tesseract`) and models on the inputs a step gives them; what they never do is run code a step wrote.
+
+The web tools other than `http_request` refuse link-local and cloud-metadata addresses
+(169.254.0.0/16, fe80::/10, the AWS, GCP, Alibaba and Oracle metadata addresses, and IPv6 forms that
+embed them), checked after the host name is resolved and again on every redirect; a host that does
+not resolve is refused too. localhost and private network addresses (10.x, 192.168.x, ...) stay
+reachable. This guard has known limits: the name is resolved once to check it and again to connect,
+so a DNS server that answers differently the second time (DNS rebinding) gets past it, and the
+`browser` tool checks each request it can intercept and the page's final address, not every
+redirect hop of a sub-request. Closing those gaps needs a connection made only to the checked
+address, or a filtering proxy, which the tools do not have.
 
 ### Scratchpad, memory and task list
 

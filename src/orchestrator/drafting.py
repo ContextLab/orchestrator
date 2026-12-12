@@ -264,7 +264,10 @@ def syntax_reference() -> str:
     syntax = (packaged.read_text() if packaged.is_file()
               else (Path(__file__).resolve().parents[2] / "docs" / "pipelines.md").read_text())
     lines = (tool_signature(BUILTIN_TOOLS[name], name in CODE_TOOLS) for name in sorted(BUILTIN_TOOLS))
-    return f"{syntax}\n## Tool signatures\n\n```text\n" + "\n".join(lines) + "\n```\n"
+    legend = ("One line per built-in tool: `name(param: type, opt?: type = default) -> {result fields}` "
+              "and its first sentence. `opt?:` marks a parameter that may be left out (it then takes the "
+              "default); `[code]` marks a code tool, which a pipeline made during a run may not use.\n\n")
+    return f"{syntax}\n## Tool signatures\n\n{legend}```text\n" + "\n".join(lines) + "\n```\n"
 
 
 def _ids(steps: list[Any]) -> list[str]:
