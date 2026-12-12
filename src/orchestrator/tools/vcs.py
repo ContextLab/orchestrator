@@ -80,8 +80,8 @@ async def _git(context: ToolContext, repo: Path, argv: list[str], what: str, std
     result = await run_process(["/usr/bin/env", *unset, program, "-c", "protocol.ext.allow=never",
                                 "--no-pager", *argv], repo, context.shell_timeout, stdin=stdin, env=env)
     if result["timed_out"]:
-        raise ToolError(f"{what} timed out after {context.shell_timeout:.0f}s: "
-                        "raise the step's shell timeout or narrow the request")
+        raise ToolError(f"{what} timed out after {context.shell_timeout:.0f}s (the fixed limit for one "
+                        "command): narrow the request, or split it into smaller ones")
     if result["exit_code"] not in ok:
         detail = _truncate((result["stderr"] or result["stdout"]).strip(), 2_000) or "no output"
         raise ToolError(f"{what} failed ({detail}): check that the folder is a git repository and "

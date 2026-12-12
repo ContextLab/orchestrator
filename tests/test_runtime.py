@@ -441,3 +441,23 @@ def test_resume_reruns_a_step_whose_recorded_output_was_redacted(write_pipeline,
         "the later step got the real value both times, never the placeholder"
     events = [json.loads(line) for line in (run_dir / "events.jsonl").open()]
     assert not any(e.get("cached") and e["path"] == "got" for e in events)
+
+
+def test_outputs_json_and_the_report_hide_secrets_as_the_record_does(write_pipeline, tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_REPORT_TOKEN", "tok-1234567890-secret")
+    p = write_pipeline("""
+        name: leak
+        inputs:
+          token: string
+        steps:
+          - {id: echo, value: $inputs.token}
+        outputs:
+          said: $echo
+        """)
+    result = run(p, {"token": "tok-1234567890-secret"}, runs_dir=tmp_path / "runs", echo=None)
+    assert result.outputs["said"] == "tok-1234567890-secret"  # the caller still gets it
+    for name in ("outputs.json", "report.md", "events.jsonl"):
+        text = (result.run_dir / name).read_text()
+        print(name, text[:600])
+        assert "tok-1234567890-secret" not in text, name
+    assert "[redacted:ORCH_TEST_REPORT_TOKEN]" in (result.run_dir / "outputs.json").read_text()

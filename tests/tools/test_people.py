@@ -40,9 +40,11 @@ def ctx(tmp_path):
 # ---------------------------------------------------------------- ask_human
 _CHILD = """
 import asyncio, json, sys
-from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError
+from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError, people
 args = json.loads(sys.argv[1])
-ctx = ToolContext(__import__('pathlib').Path('.'), shell_timeout=args.pop('timeout', 300))
+if 'timeout' in args:  # a short wait for the test; a person gets people.ASK_TIMEOUT (an hour)
+    people.ASK_TIMEOUT = args.pop('timeout')
+ctx = ToolContext(__import__('pathlib').Path('.'), shell_timeout=0)  # ask_human waits ASK_TIMEOUT
 try:
     out = asyncio.run(BUILTIN_TOOLS['ask_human'].fn(ctx, **args))
     print(json.dumps({'ok': out}))
@@ -117,6 +119,15 @@ def test_ask_human_times_out_when_nobody_answers():
     result, _ = _ask_in_pty({"question": "Anyone?", "timeout": 1}, [])
     assert "error" in result and "1 s" in result["error"]
     assert time.monotonic() - start < 15
+
+
+def test_ask_human_waits_an_hour_whatever_the_shell_timeout():
+    from orchestrator.tools import people
+
+    assert people.ASK_TIMEOUT == 3600
+    assert "Waits up to an hour for each question" in BUILTIN_TOOLS["ask_human"].description
+    result, _ = _ask_in_pty({"question": "Anyone?", "timeout": 1}, [])
+    assert "within 1 s (the fixed limit for one question)" in result["error"]
 
 
 def test_ask_human_end_of_input_is_an_error():
@@ -479,11 +490,12 @@ def test_notify_config_line_breaks_and_port_465(ctx, config):
 _MANY = """
 import asyncio, sys, time
 from pathlib import Path
-from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError
+from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError, people
 
 async def main():
     n, timeout = int(sys.argv[1]), float(sys.argv[2])
-    ctx = ToolContext(Path('.'), shell_timeout=timeout)
+    people.ASK_TIMEOUT = timeout  # a short wait for the test; a person gets an hour
+    ctx = ToolContext(Path('.'), shell_timeout=0)
     ask = BUILTIN_TOOLS['ask_human'].fn
     tasks = [asyncio.create_task(ask(ctx, question=f'Question {i}?')) for i in range(n)]
     await asyncio.sleep(1.5)

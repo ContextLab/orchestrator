@@ -89,7 +89,11 @@ def test_optional_libraries_lists_the_extras_a_tool_may_lazy_import():
     print(text)
     lines = dict(line.split(": ", 1) for line in text.splitlines())
     assert "pandas" in lines["stats"] and "pypdf" in lines["documents"]
-    assert not {"dev", "docs", "all", "examples"} & set(lines)
+    assert not {"dev", "docs", "all", "examples", "build"} & set(lines)
+    # import names, as lazy_import takes them, not distribution names
+    assert "docx" in lines["documents"].split(", ") and "python-docx" not in lines["documents"]
+    assert "PIL.Image" in lines["images"].split(", ") and "pillow" not in lines["images"]
+    assert "serial" in lines["devices"].split(", ") and "pyserial" not in lines["devices"]
 
 
 def test_tool_names_are_refused_when_they_cannot_be_saved(tmp_path):
@@ -158,6 +162,27 @@ def test_tool_passes_tests_runs_the_written_tests():
     broken = tool_passes_tests(dict(ok, tests="def test_x(:\n"), "word_count")
     print(broken)
     assert broken and broken[0].startswith("test_word_count.py line 1")
+
+
+def test_a_tool_no_pipeline_could_load_is_a_reported_problem():
+    """A dict[str, str] parameter passes the interface check and its own tests, but tool_from_function
+    refuses it: the tests check must say so, before the tool is saved."""
+    code = CODE.replace('encoding: str = "utf-8"', 'options: dict[str, str] | None = None').replace(
+        "_read(file, encoding)", '_read(file, (options or {}).get("encoding", "utf-8"))')
+    tests = TESTS.replace("encoding=", "options=")
+    assert tool_problems({"code": code}, "word_count") == []
+    found = tool_passes_tests({"code": code, "tests": tests}, "word_count")
+    print(found)
+    assert len(found) == 1 and found[0].startswith("word_count.py cannot be used as a tool:")
+    assert "unsupported parameter type" in found[0] and "dict[str, str]" in found[0]
+
+
+def test_the_plan_prompt_lists_every_parameter_type_a_tool_may_take():
+    text = (Path(__file__).parents[1] / "src/orchestrator/pipelines/tool.yaml").read_text()
+    line = next(x for x in text.splitlines() if "Python type" in x)
+    print(line)
+    assert "..." not in line
+    assert "str, int, float or bool; list[T]" in text and "(no dict, tuple, Any or a class)" in text
 
 
 def test_running_written_tests_without_pytest_says_how_to_install_it(tmp_path):

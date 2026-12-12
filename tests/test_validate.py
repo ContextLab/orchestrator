@@ -246,7 +246,8 @@ steps:
     found = problems(text)
     print(found)
     assert len(found) == 2
-    assert "strip() needs text, but $doc is {path: string, content: string, total_lines: integer}" in found[0]
+    assert ("strip() needs text, but $doc is {path: string, content: string, total_lines: integer, "
+            "truncated: boolean}") in found[0]
     assert "$doc.content" in found[0]
     assert "contains() needs text or a list" in found[1]
     fixed = text.replace("strip($doc)", "strip($doc.content)").replace("contains($doc, 'x')",

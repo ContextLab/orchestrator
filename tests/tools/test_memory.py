@@ -267,3 +267,26 @@ def test_task_list_add_update(tmp_path):
         call(ctx, "task_list", action="update", task_id=9, status="done")
     with pytest.raises(ToolError, match="unknown status"):
         call(ctx, "task_list", action="update", task_id=2, status="finished")
+
+
+def test_orchestrator_imports_without_fcntl_and_the_tools_say_why_they_cannot_lock(tmp_path):
+    """Windows has no fcntl: a fresh Python in which importing fcntl fails (as there) still imports
+    orchestrator, and a scratchpad write is a ToolError naming the problem."""
+    import subprocess
+    import sys
+
+    script = ("import sys\n"
+              "sys.modules['fcntl'] = None  # importing it now raises ImportError, as on Windows\n"
+              "import asyncio, pathlib\n"
+              "import orchestrator\n"
+              "from orchestrator.tools import BUILTIN_TOOLS, ToolContext, ToolError\n"
+              "ctx = ToolContext(pathlib.Path(sys.argv[1]))\n"
+              "try:\n"
+              "    asyncio.run(BUILTIN_TOOLS['scratchpad'].fn(ctx, action='write', text='x'))\n"
+              "    print('WROTE')\n"
+              "except ToolError as exc:\n"
+              "    print('TOOLERROR', exc)\n")
+    done = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True,
+                          timeout=60)
+    print(done.stdout, done.stderr[-500:])
+    assert done.stdout.startswith("TOOLERROR the scratchpad, memory and task_list tools need fcntl")

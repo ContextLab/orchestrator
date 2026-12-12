@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
-from .core import ToolContext, ToolError, _truncate, tool_from_function
+from .core import ToolContext, ToolError, _truncate, ask_once, tool_from_function
 from .files import _walk_files
 from .hf import hub_id, pinned_safetensors_model
 from .research import DATASET_TIME_FACTOR, _fit, _hub_error
@@ -47,20 +47,8 @@ async def ask_model(prompt: str, model: str | None = None, system: str | None = 
     if not model:
         raise ToolError("no model to ask: pass model as provider:model, such as anthropic:claude-haiku-5-5 "
                         "(outside an agent step there is no default)")
-    from ..providers import ProviderError, open_session  # not at the top: providers imports the tools
-
-    try:
-        session = open_session(model, system or "", [])
-        session.add_user(prompt)
-        async with asyncio.timeout(context.shell_timeout):
-            reply = await session.step(allow_tools=False, schema=None)
-    except ProviderError as exc:
-        raise ToolError(f"asking {model} failed: {exc}: check the model name (provider:model) and the "
-                        "provider's configuration and API key") from exc
-    except TimeoutError:
-        raise ToolError(f"{model} did not answer within {context.shell_timeout:g} s: try a shorter "
-                        "prompt or a faster model, or raise the step's shell timeout") from None
-    return {"text": _truncate(reply.text), "model": model}
+    text = await ask_once(context, model, prompt, system=system or "", tool="ask_model")
+    return {"text": _truncate(text), "model": model}
 
 
 # ------------------------------------------------------------------ embeddings

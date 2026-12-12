@@ -497,7 +497,6 @@ class OpenAISession(Session):
             raise TruncatedOutput(f"{self.model} hit its output token limit", usage,
                                   choice.message.content or "")
         message = choice.message
-        calls = []
         calls = [_tool_call(tc.id, tc.function.name, tc.function.arguments)
                  for tc in message.tool_calls or []]
         entry: dict[str, Any] = {"role": "assistant", "content": message.content or ""}

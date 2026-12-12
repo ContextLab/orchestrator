@@ -25,6 +25,7 @@ from typing import Any
 from . import placeholders
 from .functions import call_function, load_function
 from .providers import ModelResponse, Session, ToolResult, TruncatedOutput, accepts_images, open_session
+from .runlog import redact, secrets_in_environment
 from .spec import AgentStep, ExprCheck, FunctionCheck, ReviewCheck
 from .tools import ToolContext, ToolError, ToolSpec
 from .types import BOOLEAN, STRING, Type, describe_for_prompt, obj
@@ -155,6 +156,8 @@ async def _call_tool(env: AgentEnv, context: ToolContext, specs: dict[str, ToolS
             content, is_error = f"bad arguments: {exc}", True
         except Exception as exc:  # a failing tool is reported to the model, not raised
             content, is_error = f"{type(exc).__name__}: {exc}", True
+    if is_error:  # a message may quote a secret (a server's stderr, an echoed header): never show it
+        content = redact(content, secrets_in_environment())
     env.log.event("tool_call", path=path, tool=call.name, arguments=call.arguments, is_error=is_error,
                   seconds=round(time.time() - started, 2), result=content[:4000])
     return ToolResult(call, content, is_error, [] if is_error else ctx.attach_images)

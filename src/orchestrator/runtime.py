@@ -22,7 +22,7 @@ from .functions import call_function, load_function
 from .mcp_client import open_mcp_tools
 from .providers import UsageTotals
 from .report import report_pdf, write_report
-from .runlog import RunLog, fingerprint, load_completed
+from .runlog import RunLog, fingerprint, load_completed, redact, secrets_in_environment
 from .spec import (
     AgentStep,
     ForEachStep,
@@ -379,7 +379,8 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         if pipeline.source and resume is None:
             shutil.copyfile(pipeline.source, run_dir / "pipeline.yaml")
         log.say(f"Running '{pipeline.name}' → {run_dir}")
-        tool_context = ToolContext(ws, run_id=run_dir.name, pipeline_name=pipeline.name)
+        tool_context = ToolContext(ws, run_id=run_dir.name, pipeline_name=pipeline.name, usage=usage,
+                                   log=log)
         try:
             # background processes and MCP servers are closed however the run ends
             async with AsyncExitStack() as cleanup:
@@ -405,11 +406,15 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         result = RunResult(outputs, run_dir, ws, usage.as_dict(), round(seconds, 2), warnings)
         log.event("run_done", outputs=outputs, usage=result.usage, seconds=result.seconds,
                   warnings=warnings)
-        (run_dir / "outputs.json").write_text(json.dumps(outputs, indent=2, ensure_ascii=False,
-                                                         default=str))
+        # the files in the run directory hide secrets as the record does (RunResult.outputs keeps them)
+        secrets = secrets_in_environment()
+        shown_outputs, shown_inputs = (redact(json.loads(json.dumps(v, default=str)), secrets)
+                                       for v in (outputs, values))
+        (run_dir / "outputs.json").write_text(json.dumps(shown_outputs, indent=2, ensure_ascii=False))
         tokens = sum(u["input_tokens"] + u["output_tokens"] for u in result.usage.values())
-        result.report = write_report(pipeline.name, pipeline.description, values, outputs, run_dir, ws,
-                                     seconds=seconds, tokens=tokens, warnings=warnings)
+        result.report = write_report(pipeline.name, pipeline.description, shown_inputs, shown_outputs,
+                                     run_dir, ws, seconds=seconds, tokens=tokens,
+                                     warnings=redact(warnings, secrets))
         if pdf:
             report_pdf(result.report, ws)
         log.say(f"✓ done in {seconds:.1f}s, {tokens:,} tokens"

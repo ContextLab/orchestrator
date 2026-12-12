@@ -291,7 +291,7 @@ async def run_tests(path: str = ".", args: list[str] | None = None, *,
     ``--durations N``, ``--lf``, ``--ff``, ``--co``, ``--collect-only``, ``--sw``, ``--stepwise``,
     ``--no-header`` and ``-p no:cacheprovider``; anything else is refused, and the remaining arguments
     are test paths or node ids that must stay inside the workspace.
-    The tests run as you, limited by the step's shell timeout."""
+    The tests run as you, for at most 5 minutes (the fixed limit for one call)."""
     lazy_import("pytest", "build", "running tests")
     args = args or []
     target = context.path(path)

@@ -68,15 +68,21 @@ class ViewImageResult(TypedDict):
     attached: bool
 
 
+def need_vision_model(context: ToolContext, tool: str, use: str) -> None:
+    """Refuse unless ``tool`` runs in an agent step whose model takes images; ``use`` says what the
+    tool does with the step's model."""
+    if not context.model:
+        raise ToolError(f"{tool} works only in agent steps, where it {use}")
+    if not context.model_accepts_images:
+        raise ToolError(f"model {context.model} does not accept images; use a vision model such as "
+                        f"{VISION_MODELS}")
+
+
 def view_image(path: str, context: ToolContext) -> ViewImageResult:
     """Look at an image file in the workspace (PNG, JPEG, GIF, WebP, or another format Pillow reads).
     The image is shown to you right after this result; images larger than 1568 px on the long side
     are scaled down first. Returns the original width and height in pixels."""
-    if not context.model:
-        raise ToolError("view_image works only in agent steps, where it shows the image to the step's model")
-    if not context.model_accepts_images:
-        raise ToolError(f"model {context.model} does not accept images; use a vision model such as "
-                        f"{VISION_MODELS}")
+    need_vision_model(context, "view_image", "shows the image to the step's model")
     file = context.path(path)
     if not file.is_file():
         raise ToolError(f"no such file: {path}")

@@ -86,7 +86,7 @@ class RunLog:
 
     def say(self, text: str) -> None:
         if self.echo is not None:
-            print(text, file=self.echo, flush=True)
+            print(redact(text, secrets_in_environment()), file=self.echo, flush=True)
 
     def close(self) -> None:
         self._file.close()

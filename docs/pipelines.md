@@ -414,17 +414,22 @@ steps:
 Server names are identifiers (letters, digits and `_`). A command server gets only `env:` plus a few
 safe variables from your environment (such as `HOME` and `PATH`), and this Python's folder comes
 first on its `PATH`, so `python` is the Python that runs orchestrator. Write `$$` for a literal `$` in
-an `env:` value. The values are never logged.
+an `env:` value. The values are never logged, and the parts taken from your environment (`$NAME`)
+are hidden as `[redacted:NAME]` wherever a server's error output, a tool error or the run's files
+would show them. A tool call that gets no answer within 5
+minutes fails.
 
-`orchestrator validate` and every run start each server once and list its tools, so a misspelled tool
+`orchestrator validate` and every run start each server and list its tools, so a misspelled tool
 name, or missing or unknown `args` on a tool step, fails before the run. A server that does not start,
 or does not list its tools within 20 seconds, is a validation problem, and the message ends with the
 server's last lines of stderr. Two tools that models would see under the same name (two servers'
 tools, or a server's tool and a built-in or custom tool, such as `calc.add` and a tool named
 `calc__add`) are a validation problem too. Other checks start nothing: `validate.problems()`,
 `validate(pipeline)` without `start_servers=True`, and the checks `orchestrator draft` runs on what it
-writes only check that `<server>` is listed under `mcp:`. A run starts its servers before the first
-step and stops them when it ends, whether it succeeds or fails. A sub-pipeline starts its own servers.
+writes only check that `<server>` is listed under `mcp:`. A run therefore starts each server twice:
+once to validate (stopped again straight away) and once for the steps, before the first step,
+stopped when the run ends, whether it succeeds or fails. A sub-pipeline starts its own servers the
+same way, twice each time its step runs.
 
 A tool returns the server's structured content (an object) when it sends some, and otherwise its text.
 Servers built with the Python SDK wrap a plain return value as `{result: ...}`, so `calc.add` above

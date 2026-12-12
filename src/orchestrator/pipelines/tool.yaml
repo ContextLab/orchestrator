@@ -54,8 +54,12 @@ steps:
       Plan:
       - name: the function's name.
       - parameters: what the caller (a model or a pipeline step) passes, in order. Each has a name, a
-        Python type (str, int, float, bool, list[str], str | None, ...), a description, and a default
-        (a Python literal, or null if the caller must pass it). Only what the task needs is required;
+        Python type, a description, and a default
+        (a Python literal, or null if the caller must pass it). The Python type is one of exactly
+        these: str, int, float or bool; list[T] of one of those or of another list (list[str],
+        list[list[float]]); or one of those or None (str | None, list[int] | None). Nothing else
+        (no dict, tuple, Any or a class): pass structured data as a JSON string.
+        Only what the task needs is required;
         an option the task does not mention has a default (encoding "utf-8", limit 20), and
         parameters with defaults come last. Do not list `workspace`: a function that reads or writes
         files also takes a keyword-only `workspace: str`, which the run fills in, and its file paths are relative
@@ -105,7 +109,7 @@ steps:
         `module = lazy_import(module_name: str, extra: str, purpose: str)`, which returns the imported
         module, installing orchestrator's `extra` if allowed, and raises an error saying how to
         install it otherwise. For example: `pd = lazy_import("pandas", "stats", "reading tables")`.
-        Only these extras (and their libraries) exist:
+        Only these extras exist; each line lists the module names to pass to lazy_import with it:
         {{libraries}}
       {{rules}}
 

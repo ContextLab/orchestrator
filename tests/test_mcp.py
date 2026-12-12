@@ -370,3 +370,60 @@ steps:
     clashes = [p for p in found if p.startswith(f"mcp.{long_b}: '{long_b}.")]
     assert len(clashes) == 3, "each of the second long server's tools clashes with the first's"
     assert f"'{long_b}.add' and '{long_a}.add' have the same name for models ('{'s' * 64}')" in clashes[0]
+
+
+BAD_SERVER = "mcp_misbehaving_server.py"
+
+
+def test_a_server_that_prints_an_env_secret_and_dies_never_shows_it(write_pipeline, tmp_path, monkeypatch):
+    """What env: takes from the environment is secret: the server's stderr tail in the error, the run
+    record and the console show [redacted:ORCH_TEST_PASS_SOURCE] (a name not ending in _KEY, _TOKEN
+    or _SECRET, so only registering it hides it)."""
+    import io
+
+    shutil.copy(FIXTURES / BAD_SERVER, tmp_path / BAD_SERVER)
+    monkeypatch.setenv("ORCH_TEST_PASS_SOURCE", "hunter2-correct-horse")
+    p = write_pipeline(f"""
+        name: mcp-leak
+        mcp:
+          bad:
+            command: [python, {BAD_SERVER}]
+            env: {{API_PASS: "$ORCH_TEST_PASS_SOURCE"}}
+        steps:
+          - {{id: boom, tool: bad.crash, args: {{name: API_PASS}}}}
+    """)
+    console = io.StringIO()
+    with pytest.raises(RunFailed) as exc:
+        run(p, runs_dir=p.base_dir / "runs", echo=console)
+    message = str(exc.value)
+    print(message, console.getvalue(), sep="\n---\n")
+    assert "debug: API_PASS=[redacted:ORCH_TEST_PASS_SOURCE]" in message
+    assert "hunter2-correct-horse" not in message
+    assert "hunter2-correct-horse" not in console.getvalue()
+    record = next((p.base_dir / "runs").glob("*/events.jsonl")).read_text()
+    assert "hunter2-correct-horse" not in record
+
+
+def test_a_tool_call_that_never_answers_times_out(tmp_path):
+    """The SDK waits forever by default: a call gets the step's (fixed) time limit."""
+    import asyncio
+
+    from orchestrator.mcp_client import open_mcp_tools
+    from orchestrator.spec import McpServer
+    from orchestrator.tools import ToolContext, ToolError
+
+    shutil.copy(FIXTURES / BAD_SERVER, tmp_path / BAD_SERVER)
+
+    async def scenario():
+        async with open_mcp_tools({"bad": McpServer(command=["python", BAD_SERVER])}, tmp_path) as tools:
+            ctx = ToolContext(tmp_path, shell_timeout=2)
+            assert await tools["bad.sleep"].fn(ctx, seconds=0.1) == {"result": "woke"}
+            began = time.monotonic()
+            with pytest.raises(ToolError) as exc:
+                await tools["bad.sleep"].fn(ctx, seconds=60)
+            return str(exc.value), time.monotonic() - began
+
+    message, took = asyncio.run(scenario())
+    print(message, f"{took:.1f} s")
+    assert message.startswith("bad.sleep did not answer within 2 s")
+    assert took < 10

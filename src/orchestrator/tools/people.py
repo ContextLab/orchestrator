@@ -39,6 +39,7 @@ from .web import _network
 CODE: set[str] = set()
 
 MAX_TRIES = 3  # answers ask_human accepts before it gives up
+ASK_TIMEOUT = 3600.0  # ask_human waits this long for a person (other tools wait 5 minutes)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but newline and tab: no escape sequences
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")  # text-direction controls can fake prompt lines
 _ASKING = threading.Lock()  # guards the terminal across event loops; the asyncio lock below queues
@@ -77,8 +78,8 @@ def _read_line(fd: int, buffer: bytearray, deadline: float, stop: threading.Even
             raise ToolError("ask_human was cancelled before an answer arrived")
         left = deadline - time.monotonic()
         if left <= 0:
-            raise ToolError(f"nobody answered within {timeout:g} s: ask again, or raise the step's "
-                            "shell timeout")
+            raise ToolError(f"nobody answered within {timeout:g} s (the fixed limit for one "
+                            "question): ask again when someone is at the terminal")
         if not select.select([fd], [], [], min(left, 0.2))[0]:
             continue
         try:
@@ -151,9 +152,9 @@ async def ask_human(question: str, choices: list[str] | None = None, *,
     """Ask the person at the terminal a question and return ``{answer}``. With ``choices`` the answer
     is validated: they are shown numbered, the person types a number or the exact text, and the
     answer returned is the choice's text (a wrong answer is asked again, up to 3 tries). Without
-    choices any non-empty text is accepted. Waits up to the step's shell timeout for each question;
-    questions asked at the same time are put one after another. Needs an interactive run: with no
-    terminal it is an error straight away."""
+    choices any non-empty text is accepted. Waits up to an hour for each question; questions asked at
+    the same time are put one after another, each waiting up to an hour for its turn. Needs an
+    interactive run: with no terminal it is an error straight away."""
     question = _BIDI.sub("", _CONTROL.sub("", question)).strip()
     if not question:
         raise ToolError("question is empty: say what to ask the person")
@@ -162,16 +163,17 @@ async def ask_human(question: str, choices: list[str] | None = None, *,
         if not choices or any(not c for c in choices) or len(set(choices)) != len(choices):
             raise ToolError("choices must be a non-empty list of distinct, non-empty texts: fix the "
                             "list, or leave choices out to take free text")
+    timeout = max(context.shell_timeout, ASK_TIMEOUT)
     queue = _QUEUES.setdefault(asyncio.get_running_loop(), asyncio.Lock())
     try:  # waiting for our turn holds no thread
-        async with asyncio.timeout(context.shell_timeout):
+        async with asyncio.timeout(timeout):
             await queue.acquire()
     except TimeoutError:
         raise ToolError(f"another question is waiting for an answer, and this one waited "
-                        f"{context.shell_timeout:g} s for its turn: answer it, or ask again later") from None
+                        f"{timeout:g} s for its turn: answer it, or ask again later") from None
     stop = threading.Event()
     try:
-        answer = await asyncio.to_thread(_ask, _truncate(question), choices, context.shell_timeout, stop)
+        answer = await asyncio.to_thread(_ask, _truncate(question), choices, timeout, stop)
     finally:
         stop.set()
         queue.release()

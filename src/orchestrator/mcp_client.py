@@ -1,7 +1,8 @@
 """MCP servers' tools, used like built-in tools (through the official ``mcp`` SDK, extra ``mcp``).
 
 A pipeline lists servers under ``mcp:``; each server's tools are named ``<server>.<tool>``. A server
-is started (or connected to) once per run and closed when the run ends, however it ends.
+is started (or connected to) for the run's steps and closed when the run ends, however it ends;
+validating the pipeline first starts it once more, briefly, to list its tools.
 
 The SDK runs each connection inside anyio task groups, which must be entered and left by one task, and
 which would wrap any exception raised inside them in an ``ExceptionGroup``. So each server is owned by
@@ -24,12 +25,14 @@ from types import ModuleType
 from typing import Any
 
 from ._lazy import lazy_import
+from .runlog import redact, register_secret, secrets_in_environment
 from .spec import McpServer
 from .tools.core import ToolContext, ToolError, ToolSpec, _process_env
 from .types import ANY
 
 START_TIMEOUT = 20.0  # seconds for a server to start and list its tools
 STDERR_TAIL = 2000  # characters of a failed server's stderr shown in the error
+_REQUEST_TIMEOUT = -32001  # the JSON-RPC error code the SDK raises when a request times out
 
 
 def _mcp(module: str = "mcp") -> ModuleType:
@@ -47,11 +50,16 @@ def _describe(exc: BaseException) -> str:
 def _env(name: str, server: McpServer) -> dict[str, str]:
     """The server's environment over the SDK's safe defaults: PATH with this Python first (as for the
     shell tools, so ``python`` is this environment's), then ``env:`` with ``$NAME`` taken from the
-    environment. Values are never logged or shown; errors name only the variable."""
+    environment. Values are never logged; each variable a value takes from the environment is
+    registered as a secret, so the run record, tool errors and the console hide its value as
+    [redacted:VARIABLE]. Errors name only the variable."""
     env = {"PATH": _process_env()["PATH"]}
     for key, value in server.env.items():
         try:
-            env[key] = string.Template(value).substitute(os.environ)
+            template = string.Template(value)
+            env[key] = template.substitute(os.environ)
+            for source in template.get_identifiers():  # what comes from the environment is secret
+                register_secret(source, os.environ[source])
         except KeyError as exc:
             raise ToolError(f"MCP server '{name}': env {key} uses ${exc.args[0]}, which is not set") from None
         except ValueError:
@@ -74,7 +82,7 @@ class _Server:
 
     def stderr_tail(self) -> str:
         self.stderr.seek(0)
-        tail = self.stderr.read()[-STDERR_TAIL:].strip()
+        tail = redact(self.stderr.read()[-STDERR_TAIL:].strip(), secrets_in_environment())
         if not tail:
             return ""
         return "\n  server stderr (last lines):\n" + "\n".join(f"    {line}" for line in tail.splitlines())
@@ -146,8 +154,12 @@ class _Server:
 
         async def call(ctx: ToolContext, **args: Any) -> Any:
             try:
-                result = await session.call_tool(tool.name, args)
-            except Exception as exc:  # the connection failed (e.g. the server exited)
+                result = await session.call_tool(tool.name, args, read_timeout_seconds=ctx.shell_timeout)
+            except Exception as exc:  # the connection failed (e.g. the server exited), or timed out
+                if getattr(exc, "code", None) == _REQUEST_TIMEOUT:
+                    raise ToolError(f"{full} did not answer within {ctx.shell_timeout:g} s (the fixed "
+                                    "limit for one call): ask it for less, or check that the server "
+                                    "is not stuck") from None
                 raise ToolError(f"MCP server '{self.name}' failed during {full}: {_describe(exc)}"
                                 f"{self.stderr_tail()}") from exc
             text = "\n".join(part.text if part.type == "text" else f"[{part.type} content not shown]"

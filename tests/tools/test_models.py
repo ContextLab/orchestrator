@@ -84,6 +84,36 @@ def test_ask_model_defaults_to_the_steps_own_model_and_takes_a_system_prompt(tmp
     assert "quatre" in out["text"].lower()
 
 
+@pytest.mark.live
+def test_ask_model_tokens_count_in_the_run_totals_and_the_record(tmp_path, anthropic_model, write_pipeline):
+    """A tool step calling ask_model: its tokens reach RunResult.usage, events.jsonl has the
+    model_call, and the report's token count includes them."""
+    import json
+
+    from orchestrator import run
+
+    pipeline = write_pipeline(f"""
+        name: ask-usage
+        steps:
+          - id: ask
+            tool: ask_model
+            args: {{prompt: "What is 2+2? Answer with just the number.", model: "{anthropic_model}"}}
+        outputs:
+          answer: $ask.text
+        """)
+    result = run(pipeline, runs_dir=tmp_path / "runs", echo=None)
+    print(result.outputs, result.usage)
+    assert "4" in result.outputs["answer"]
+    used = result.usage[anthropic_model]
+    assert used["input_tokens"] > 0 and used["output_tokens"] > 0
+    events = [json.loads(line) for line in (result.run_dir / "events.jsonl").read_text().splitlines()]
+    calls = [e for e in events if e["event"] == "model_call"]
+    assert len(calls) == 1 and calls[0]["tool"] == "ask_model" and calls[0]["path"] == "ask"
+    assert calls[0]["input_tokens"] == used["input_tokens"]
+    total = used["input_tokens"] + used["output_tokens"]
+    assert f"{total:,}" in result.report.read_text()
+
+
 # ------------------------------------------------------------------ embeddings
 NO_MODULES_JSON = "hf-internal-testing/tiny-random-bert"  # safetensors, but no modules.json
 

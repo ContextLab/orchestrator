@@ -28,13 +28,14 @@ from .core import (
     ToolError,
     ToolSpec,
     _truncate,
+    ask_once,
     part_file,
     run_process,
     system_program,
     tool_from_function,
 )
 from .files import _existing_file
-from .images import VISION_MODELS, _clean_secret, hf_inference_error
+from .images import _clean_secret, hf_inference_error, need_vision_model
 from .research import HUB_ID
 
 _FFMPEG = {"brew": "ffmpeg", "apt": "ffmpeg", "conda": "ffmpeg"}
@@ -95,8 +96,8 @@ async def _ffmpeg(context: ToolContext, args: list[str], what: str) -> None:
     result = await run_process([program, "-nostdin", "-y", "-hide_banner", "-loglevel", "error", *args],
                                context.workspace, context.shell_timeout)
     if result["timed_out"]:
-        raise ToolError(f"ffmpeg timed out after {context.shell_timeout:.0f}s while {what}: use a "
-                        "shorter clip or raise the step's shell timeout")
+        raise ToolError(f"ffmpeg timed out after {context.shell_timeout:.0f}s (the fixed limit for one "
+                        f"call) while {what}: use a shorter clip, or split the work into several calls")
     if result["exit_code"] != 0:
         raise ToolError(f"ffmpeg failed while {what}: {_message(result['stderr'])}: check the input "
                         "files and the output name")
@@ -406,8 +407,8 @@ def _decode_audio(file: Path, deadline: float) -> Any:
             raise ToolError(f"{file.name} has no audio track: use a file with sound")
         for frame in container.decode(audio=0):
             if time.monotonic() > deadline:
-                raise ToolError("transcription timed out while reading the audio: use a shorter clip "
-                                "or raise the step's shell timeout")
+                raise ToolError("transcription timed out while reading the audio (the fixed limit for "
+                                "one call): cut a shorter clip with video_edit and transcribe each part")
             keep(resampler.resample(frame))
         keep(resampler.resample(None))
     if not chunks:
@@ -489,39 +490,23 @@ async def describe_video(path: str, question: str, frames: int = 8, *,
     returned as ``answer``. The model must accept images (see view_image) and sees only the frames
     and the question, not the conversation; it reads no sound (use transcribe for speech). Each call
     sends the frames to the model's provider and may cost money. Needs ffmpeg."""
-    if not context.model:
-        raise ToolError("describe_video works only in agent steps, where it asks the step's model")
-    if not context.model_accepts_images:
-        raise ToolError(f"model {context.model} does not accept images; use a vision model such as "
-                        f"{VISION_MODELS}")
+    need_vision_model(context, "describe_video", "asks the step's model")
     if not question.strip():
         raise ToolError("question is empty: say what you want to know about the video")
     if not isinstance(frames, int) or isinstance(frames, bool) or not 1 <= frames <= MAX_DESCRIBE_FRAMES:
         raise ToolError(f"frames must be a whole number from 1 to {MAX_DESCRIBE_FRAMES}")
     file, duration = await _video_file(context, path)
     times = [(i + 0.5) * duration / frames for i in range(frames)]
-    from ..providers import ProviderError, open_session  # not at the top: providers imports the tools
-
     scratch = context.path(f".scratch/run/video-{uuid.uuid4().hex[:8]}")
     try:
         images = await _extract_frames(context, file, duration, times, scratch)
         lines = "\n".join(f"{image.name}: at {t:.1f} s" for image, t in zip(images, times, strict=True))
         prompt = (f"These {frames} frames are evenly spread over a {duration:.1f} s video, in order:\n"
                   f"{lines}\n\n{question}")
-        try:
-            session = open_session(context.model, "", [])
-            session.add_user(prompt, images)
-            async with asyncio.timeout(context.shell_timeout):
-                reply = await session.step(allow_tools=False, schema=None)
-        except ProviderError as exc:
-            raise ToolError(f"asking {context.model} failed: {exc}: check the provider's configuration "
-                            "and API key") from exc
-        except TimeoutError:
-            raise ToolError(f"{context.model} did not answer within {context.shell_timeout:g} s: use "
-                            "fewer frames or a faster model, or raise the step's shell timeout") from None
+        answer = await ask_once(context, context.model, prompt, images=images, tool="describe_video")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return {"answer": _truncate(reply.text)}
+    return {"answer": _truncate(answer)}
 
 
 # ---------------------------------------------------------------------------- generate_video
@@ -675,7 +660,7 @@ async def generate_video(prompt: str, output: str, model: str | None = None, sec
     (Apple MPS or CUDA), about 36 GB of free memory and the model's weights downloaded beforehand (32
     GiB, once: ``hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision
     b8fff7315c768468a5333511427288870b2e9635``; the tool never downloads them), and takes about 10
-    minutes (a call may run up to 30 minutes, whatever the shell timeout); nothing is sent out but a
+    minutes (a call may run up to 30 minutes, longer than other tools' 5); nothing is sent out but a
     lookup of the model's files on the Hub. The result also has the model's ``revision`` (commit) that
     was run. Needs the ``video-local`` extra."""
     if not prompt.strip():

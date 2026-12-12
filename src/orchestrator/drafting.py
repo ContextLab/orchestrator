@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from importlib import metadata, resources
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +89,9 @@ def yaml_problems(output: dict[str, Any]) -> list[str]:
     """Check: the pipeline YAML in ``output['yaml']`` is valid (an empty list means it is). Its
     function steps may only name functions in the drafted helpers.py. The validator imports what
     function steps name, so it sees a stub of helpers.py (the same function names, empty bodies):
-    validating never runs model-written code."""
+    validating runs none of the drafted code. A step that names a saved tool by its bare name does
+    import that tool's file from ``~/.config/orchestrator/tools`` (code saved there earlier, which may
+    itself have been written by a model with ``orchestrator tool new``)."""
     helpers = output.get("helpers", "")
     try:
         stub = _stub(helpers)
@@ -127,14 +129,17 @@ def tool_passes_tests(output: dict[str, Any], name: str, run: bool = True, model
     with its tests in ``test_<name>.py`` (``output['tests']``)."""
     if not output["code"].strip():
         return [f"{name}.py is empty"]
-    return _module_passes_tests(name, output["code"].strip(), output["tests"].strip(), run, model)
+    return _module_passes_tests(name, output["code"].strip(), output["tests"].strip(), run, model,
+                                tool=name)
 
 
 def _module_passes_tests(module: str, code: str, tests: str, run: bool, model: str,
-                         extra_files: dict[str, str] | None = None) -> list[str]:
+                         extra_files: dict[str, str] | None = None, tool: str = "") -> list[str]:
     """Syntax, a test calling every public function of ``<module>.py``, and (if ``run``) the tests in
-    ``test_<module>.py`` passing in a throwaway home folder, beside ``extra_files``. Running them
-    needs pytest (the ``build`` extra, installed on demand), else a ToolError says how to install it."""
+    ``test_<module>.py`` passing in a throwaway home folder, beside ``extra_files``; with ``tool``,
+    first that the function of that name can be wrapped as a tool (its parameter types are ones tools
+    take). Running them needs pytest (the ``build`` extra, installed on demand), else a ToolError says
+    how to install it."""
     found = []
     for name, source in ((f"{module}.py", code), (f"test_{module}.py", tests)):
         try:
@@ -154,19 +159,29 @@ def _module_passes_tests(module: str, code: str, tests: str, run: bool, model: s
         for name, text in files.items():
             (Path(tmp) / name).write_text(text)
         try:
-            proc = subprocess.run([sys.executable, "-c", _RUN_TESTS, f"test_{module}"], cwd=tmp,
+            proc = subprocess.run([sys.executable, "-c", _RUN_TESTS, f"test_{module}", tool], cwd=tmp,
                                   capture_output=True, text=True, timeout=600, env=_test_env(tmp, model))
         except subprocess.TimeoutExpired:
             return [f"the tests in test_{module}.py did not finish within 10 minutes"]
+    if proc.returncode == _NOT_A_TOOL:
+        return [f"{module}.py cannot be used as a tool: {proc.stdout.strip()[-1000:]}"]
     if proc.returncode != 0:
         tail = (proc.stdout + proc.stderr).strip()[-3000:]
         return [f"the tests in test_{module}.py failed:\n{tail}"]
     return []
 
 
+_NOT_A_TOOL = 3  # the exit code of _RUN_TESTS when the tool's function cannot be wrapped as a tool
 _RUN_TESTS = """
 import importlib, sys, traceback
 sys.path.insert(0, '.')
+if sys.argv[2]:  # the tool's function must be one pipelines can load (the same wrapping they use)
+    from orchestrator.tools.core import tool_from_function
+    try:
+        tool_from_function(sys.argv[2], getattr(importlib.import_module(sys.argv[2]), sys.argv[2]))
+    except TypeError as exc:
+        print(exc)
+        sys.exit(3)
 module = importlib.import_module(sys.argv[1])
 tests = [(n, f) for n, f in vars(module).items() if n.startswith('test_') and callable(f)]
 failed = 0
@@ -314,14 +329,20 @@ _NOT_TOOL_EXTRAS = {"all", "build", "dev", "docs", "examples"}  # extras that ho
 
 
 def optional_libraries() -> str:
-    """Orchestrator's optional extras and the libraries in each, one ``extra: lib, lib`` line per
-    extra, for a tool writer that must import them through ``lazy_import``."""
-    by_extra: dict[str, list[str]] = {}
-    for req in metadata.requires("orchestrator") or []:
-        extra = re.search(r"""extra\s*==\s*["']([^"']+)["']""", req)
-        if extra and extra[1] not in _NOT_TOOL_EXTRAS:
-            by_extra.setdefault(extra[1], []).append(re.match(r"[A-Za-z0-9_.\-]+", req)[0])
-    return "\n".join(f"{extra}: {', '.join(libs)}" for extra, libs in sorted(by_extra.items()))
+    """Orchestrator's optional extras and the module names to import from each, one ``extra: name,
+    name`` line per extra, for a tool writer that must import them with ``lazy_import(name, extra,
+    ...)``. The names are the ones orchestrator's own ``lazy_import`` calls use (``docx``, not the
+    distribution name ``python-docx``), found by reading its source."""
+    by_extra: dict[str, set[str]] = {}
+    for path in Path(__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "lazy_import" and len(node.args) >= 2
+                    and all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in node.args[:2])):
+                name, extra = node.args[0].value, node.args[1].value
+                if extra not in _NOT_TOOL_EXTRAS:
+                    by_extra.setdefault(extra, set()).add(name)
+    return "\n".join(f"{extra}: {', '.join(sorted(names))}" for extra, names in sorted(by_extra.items()))
 
 
 def tool_name_refused(name: str, folder: str | Path) -> str | None:

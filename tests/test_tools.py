@@ -244,6 +244,31 @@ def test_agent_tool_calls_are_logged_with_the_step_path_even_when_refused(tmp_pa
         ("read_file", "items[2]/find", True)]
 
 
+def test_a_tool_error_quoting_a_registered_secret_reaches_the_model_redacted(tmp_path):
+    import json
+
+    from orchestrator.agent import AgentEnv, _call_tool
+    from orchestrator.providers import ToolCall
+    from orchestrator.runlog import RunLog, register_secret
+
+    register_secret("LEAKY_SERVICE_PASS", "pa55-w0rd-for-the-test")
+
+    def leaky(url: str) -> str:
+        """Fails, quoting what it was configured with."""
+        raise ToolError(f"login to {url} failed with password pa55-w0rd-for-the-test: check it")
+
+    spec = tool_from_function("leaky", leaky)
+    env = AgentEnv(resolve_model=None, tools={"leaky": spec}, tool_context=ToolContext(tmp_path),
+                   log=RunLog(tmp_path / "run", echo=None), usage=None, base_dir=tmp_path)
+    result = asyncio.run(_call_tool(env, env.tool_context, {"leaky": spec},
+                                    ToolCall("1", "leaky", {"url": "https://x"}), "s"))
+    print(result.content)
+    assert result.is_error and "pa55-w0rd-for-the-test" not in result.content
+    assert "password [redacted:LEAKY_SERVICE_PASS]" in result.content
+    events = (tmp_path / "run" / "events.jsonl").read_text()
+    assert "pa55-w0rd-for-the-test" not in events and json.loads(events.splitlines()[-1])["is_error"]
+
+
 @pytest.mark.network
 def test_web_search_with_no_hits_returns_an_empty_list(ctx):
     # quoted nonsense: the search backend reports "No results found", which is an answer, not an error
@@ -273,3 +298,11 @@ def test_part_file_never_follows_a_planted_link_and_leaves_nothing_on_failure(tm
         raise RuntimeError("failed midway")
     assert dest.read_text() == "new"
     assert sorted(p.name for p in folder.iterdir()) == ["out.bin", "out.bin.part"]
+
+
+def test_first_sentence_is_one_line_for_a_description_that_wraps():
+    from orchestrator.tools.core import first_sentence
+
+    summary = first_sentence(BUILTIN_TOOLS["calculate"].description)
+    print(summary)
+    assert "\n" not in summary and "  " not in summary and summary.endswith("``isprime(97)``).")

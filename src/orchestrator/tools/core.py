@@ -11,6 +11,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 import types as pytypes
 import typing
 from collections.abc import Awaitable, Callable, Iterator
@@ -43,6 +44,10 @@ class ToolContext:
     # the run's one browser (playwright, browser, page; empty until the browser tool is first used)
     browser: dict[str, Any] = field(default_factory=dict)
     browser_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one browser action at a time
+    # the run's token totals (providers.UsageTotals) and record (runlog.RunLog), shared by every step,
+    # so tools that call a model count its tokens; None outside a run
+    usage: Any = None
+    log: Any = None
 
     async def close(self) -> None:
         """Close the browser; kill every background process left running and wait (up to 5 s each)
@@ -188,6 +193,39 @@ def part_file(dest: Path, suffix: str = ".part") -> Iterator[Path]:
         os.replace(partial, dest)
     finally:
         partial.unlink(missing_ok=True)
+
+
+async def ask_once(context: ToolContext, model: str, prompt: str, *, system: str = "",
+                   images: list[Path] | None = None, tool: str) -> str:
+    """One question to ``model`` (``provider:model``), with no tools and no conversation, for a tool
+    named ``tool``: the reply's text. Its tokens are added to the run's totals and the call is logged
+    as a ``model_call`` event, as agent steps' calls are. Failures and the time limit
+    (``context.shell_timeout``, fixed) are ToolErrors."""
+    from ..providers import ProviderError, open_session  # not at the top: providers imports the tools
+
+    started = time.time()
+    try:
+        session = open_session(model, system, [])
+        session.add_user(prompt, images or [])
+        async with asyncio.timeout(context.shell_timeout):
+            reply = await session.step(allow_tools=False, schema=None)
+    except ProviderError as exc:
+        usage = getattr(exc, "usage", None)  # a truncated reply still cost its tokens
+        if usage is not None and context.usage is not None:
+            context.usage.add(model, usage)
+        raise ToolError(f"asking {model} failed: {exc}: check the model name (provider:model) and the "
+                        "provider's configuration and API key") from exc
+    except TimeoutError:
+        raise ToolError(f"{model} did not answer within {context.shell_timeout:g} s (the fixed limit for "
+                        "one call): ask a shorter or simpler question, or use a faster model") from None
+    if context.usage is not None:
+        context.usage.add(model, reply.usage)
+    if context.log is not None:
+        context.log.event("model_call", path=context.step_path, model=model, tool=tool,
+                          seconds=round(time.time() - started, 2), stop=reply.stop_reason, tool_calls=[],
+                          input_tokens=reply.usage.input_tokens, output_tokens=reply.usage.output_tokens,
+                          text=reply.text[:2000])
+    return reply.text
 
 
 # ------------------------------------------------------------------ custom tools

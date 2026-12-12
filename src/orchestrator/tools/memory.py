@@ -2,12 +2,12 @@
 
 A scratchpad is a folder of files that lives for the step, the run, the pipeline or forever (global).
 Writes hold an exclusive ``fcntl.flock`` on ``<pad>/.lock`` so parallel steps and separate runs can
-share a pad without corrupting it.
+share a pad without corrupting it. ``fcntl`` is POSIX only, so it is imported when a write needs
+it: on Windows orchestrator still imports, and these tools say they need macOS or Linux.
 """
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -131,6 +131,12 @@ def _inside(root: Path, relative: str) -> Path:
 @contextmanager
 def _locked(root: Path, label: str) -> Iterator[None]:
     """Hold the pad's exclusive write lock; ToolError if another writer keeps it for 30 s."""
+    try:
+        import fcntl
+    except ImportError:  # Windows has no fcntl
+        raise ToolError("the scratchpad, memory and task_list tools need fcntl file locks, which this "
+                        "system (Windows) does not have: run the pipeline on macOS or Linux, or in "
+                        "WSL") from None
     root.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + LOCK_TIMEOUT
     with open(_confined(root, ".lock"), "a") as handle:
