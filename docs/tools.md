@@ -1972,7 +1972,7 @@ Search arXiv and Semantic Scholar, read a paper, check a citation, and find and 
 | tool | does |
 |-|-|
 | [`arxiv_search`](#arxiv_search) | Search arXiv. |
-| [`check_citation`](#check_citation) | Check that a citation is a real paper: look the title (and author family names) up in Crossref and, if nothing there is close enough, in Semantic Scholar (which also has arXiv-only papers). |
+| [`check_citation`](#check_citation) | Check that a citation is a real paper: look the title (and author family names) up in Crossref and, if nothing there is the cited paper, in arXiv by title and then in Semantic Scholar (which has papers in neither). |
 | [`dataset_search`](#dataset_search) | Search datasets by words in their name (Hugging Face Hub), most downloaded first: ``{id, downloads, likes, tags, last_modified}``; an id goes to ``download_dataset``. |
 | [`download_dataset`](#download_dataset) | Download a Hugging Face dataset into the workspace folder ``path`` as Parquet files, one per split (``train.parquet`` ...), or only ``split``: ``{path, rows, files}`` where ``rows`` is the total rows written and ``files`` the files, relative to the workspace (read them with ``read_table``). |
 | [`fetch_paper`](#fetch_paper) | Read a paper's text from an arXiv id (``1706.03762``, ``arXiv:...`` or an arxiv.org URL) or a DOI (``10.7554/eLife.12345``, or a doi.org URL). |
@@ -2013,13 +2013,15 @@ Example:
 ### `check_citation`
 
 Check that a citation is a real paper: look the title (and author family names) up in Crossref
-and, if nothing there is close enough, in Semantic Scholar (which also has arXiv-only papers).
-``score`` is the best candidate's similarity to the citation, 0 to 1: a weighted mean of title
-similarity (0.6), the share of the given authors whose family names the paper has (0.25) and year
-agreement (0.15, half credit one year apart); a part not given is left out. ``found`` is true when
-the score is at least 0.8, and ``match`` is then that paper (``{title, doi, year, authors}``);
-otherwise ``match`` is null and ``score`` is the closest candidate's. A wrong year or wrong
-authors lower the score, so judge by the score, not by ``found`` alone. A search that cannot be
+and, if nothing there is the cited paper, in arXiv by title and then in Semantic Scholar (which
+has papers in neither). ``score`` is a candidate's similarity to the citation, 0 to 1: a weighted
+mean of title similarity (0.6), the share of the given authors whose family names the paper has
+(0.25) and year agreement (0.15, half credit one year apart); a part not given is left out.
+``found`` is true when a candidate scores at least 0.8 and, when ``year`` is given, is from that
+year or one year apart (a preprint); ``match`` is then that paper (``{title, doi, year,
+authors}``) and ``score`` its score. Otherwise ``match`` is null and ``score`` is the closest
+candidate's, so a record with the right title and authors but a year further off is not found
+and scores at most 0.85. Judge by the score, not by ``found`` alone. A search that cannot be
 completed is an error, never "not found".
 
 | parameter | type | required | default |

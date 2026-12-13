@@ -395,42 +395,71 @@ def _crossref_paper(item: dict[str, Any]) -> CitationMatch:
                         for a in item.get("author") or []]}
 
 
+def _arxiv_citation(entry: Any) -> CitationMatch:
+    paper = _arxiv_paper(entry)
+    return {"title": paper["title"], "doi": f"10.48550/arXiv.{paper['id']}",
+            "year": int(paper["published"][:4]) if paper["published"][:4].isdigit() else None,
+            "authors": paper["authors"]}
+
+
+def _is_found(year: int | None, match: CitationMatch | None, score: float) -> bool:
+    """Whether a candidate scoring ``score`` is the cited paper: a score of at least FOUND_SCORE and,
+    when both years are known, at most one year apart (a preprint)."""
+    return (match is not None and score >= FOUND_SCORE
+            and (year is None or match["year"] is None or abs(year - match["year"]) <= 1))
+
+
 def _best(title: str, authors: list[str] | None, year: int | None,
           candidates: list[CitationMatch]) -> tuple[CitationMatch | None, float]:
+    """The candidate that is the cited paper (the best scoring of those, when several are), else the
+    best scoring one; and its score."""
     scored = [(_citation_score(title, authors, year, c), c) for c in candidates if c["title"]]
     if not scored:
         return None, 0.0
-    score, match = max(scored, key=lambda pair: pair[0])
+    score, match = max(scored, key=lambda pair: (_is_found(year, pair[1], pair[0]), pair[0]))
     return match, score
 
 
 async def check_citation(title: str, authors: list[str] | None = None, year: int | None = None, *,
                          context: ToolContext) -> CitationResult:
     """Check that a citation is a real paper: look the title (and author family names) up in Crossref
-    and, if nothing there is close enough, in Semantic Scholar (which also has arXiv-only papers).
-    ``score`` is the best candidate's similarity to the citation, 0 to 1: a weighted mean of title
-    similarity (0.6), the share of the given authors whose family names the paper has (0.25) and year
-    agreement (0.15, half credit one year apart); a part not given is left out. ``found`` is true when
-    the score is at least 0.8, and ``match`` is then that paper (``{title, doi, year, authors}``);
-    otherwise ``match`` is null and ``score`` is the closest candidate's. A wrong year or wrong
-    authors lower the score, so judge by the score, not by ``found`` alone. A search that cannot be
+    and, if nothing there is the cited paper, in arXiv by title and then in Semantic Scholar (which
+    has papers in neither). ``score`` is a candidate's similarity to the citation, 0 to 1: a weighted
+    mean of title similarity (0.6), the share of the given authors whose family names the paper has
+    (0.25) and year agreement (0.15, half credit one year apart); a part not given is left out.
+    ``found`` is true when a candidate scores at least 0.8 and, when ``year`` is given, is from that
+    year or one year apart (a preprint); ``match`` is then that paper (``{title, doi, year,
+    authors}``) and ``score`` its score. Otherwise ``match`` is null and ``score`` is the closest
+    candidate's, so a record with the right title and authors but a year further off is not found
+    and scores at most 0.85. Judge by the score, not by ``found`` alone. A search that cannot be
     completed is an error, never "not found"."""
     if not title.strip():
         raise ToolError("title is empty: pass the cited paper's title")
     query = " ".join([title, *(_family(a) for a in (authors or [])[:3])])
-    data = _json(await _fetch(context, CROSSREF_API, "citation lookup", "Crossref", {
-        "query.bibliographic": query, "rows": 10, "select": "title,DOI,issued,author"},
-        spacing=CROSSREF_DELAY_S), "citation lookup")
-    match, score = _best(title, authors, year, [_crossref_paper(i) for i in data["message"]["items"]])
-    if score < FOUND_SCORE:
-        scholar: list[CitationMatch] = [
-            {"title": p["title"], "doi": p["doi"], "year": p["year"], "authors": p["authors"]}
-            for p in await _scholar_search(context, title, 10)]
-        other, other_score = _best(title, authors, year, scholar)
-        if other_score > score:
+
+    async def crossref() -> list[CitationMatch]:
+        data = _json(await _fetch(context, CROSSREF_API, "citation lookup", "Crossref", {
+            "query.bibliographic": query, "rows": 10, "select": "title,DOI,issued,author"},
+            spacing=CROSSREF_DELAY_S), "citation lookup")
+        return [_crossref_paper(i) for i in data["message"]["items"]]
+
+    async def arxiv() -> list[CitationMatch]:
+        phrase = " ".join(title.replace('"', " ").split())
+        return [_arxiv_citation(e) for e in await _arxiv_entries(
+            context, {"search_query": f'ti:"{phrase}"', "start": 0, "max_results": 10})]
+
+    async def scholar() -> list[CitationMatch]:
+        return [{"title": p["title"], "doi": p["doi"], "year": p["year"], "authors": p["authors"]}
+                for p in await _scholar_search(context, title, 10)]
+
+    match, score = None, 0.0
+    for source in (crossref, arxiv, scholar):
+        other, other_score = _best(title, authors, year, await source())
+        if (_is_found(year, other, other_score), other_score) > (_is_found(year, match, score), score):
             match, score = other, other_score
-    found = score >= FOUND_SCORE
-    return {"found": found, "match": match if found else None, "score": score}
+        if _is_found(year, match, score):
+            return {"found": True, "match": match, "score": score}
+    return {"found": False, "match": None, "score": score}
 
 
 # ------------------------------------------------------------------ Hugging Face datasets

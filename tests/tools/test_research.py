@@ -220,11 +220,29 @@ def test_check_citation_real_citation_is_found(ctx):
 
 
 @pytest.mark.network
-def test_check_citation_preprint_only_paper_found_via_semantic_scholar(ctx):
+def test_check_citation_preprint_only_paper_is_found(ctx):
     result = call(ctx, "check_citation", title="Language Models are Few-Shot Learners",
                   authors=["Tom Brown"], year=2020)
     print(result)
     assert result["found"] is True and result["score"] > 0.9
+
+
+@pytest.mark.network
+@pytest.mark.parametrize(("title", "authors", "year"), [
+    ("Attention is all you need", ["Vaswani"], 2017),
+    ("A context maintenance and retrieval model of organizational processes in free recall",
+     ["Polyn", "Norman", "Kahana"], 2009),
+    ("Deep Residual Learning for Image Recognition", ["He", "Zhang", "Ren", "Sun"], 2016),
+])
+def test_check_citation_matches_a_record_of_the_cited_year(ctx, title, authors, year):
+    """Crossref holds later records with the same title and authors (for "Attention is all you need",
+    2025 records with DOIs 10.65215/...): the match is a record of the cited year (one year apart
+    allowed, as for a preprint), not one with the closest title alone."""
+    result = call(ctx, "check_citation", title=title, authors=authors, year=year)
+    print(result)
+    assert result["found"] is True and result["score"] > 0.9
+    assert abs(result["match"]["year"] - year) <= 1, result["match"]
+    assert result["match"]["doi"] and not result["match"]["doi"].startswith("10.65215/")
 
 
 @pytest.mark.network
