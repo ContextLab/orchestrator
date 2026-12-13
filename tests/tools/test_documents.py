@@ -701,26 +701,74 @@ def test_compile_latex_compiles_next_to_a_virtual_environment(ctx, tmp_path):
     assert "folder of their own" in message and "delete" not in message
 
 
+@pytest.mark.parametrize("engine", ["pdflatex", "xelatex", "lualatex"])
 @pytest.mark.parametrize("target", [".hidden.txt", ".out/x.txt", "sub/.h/x.txt"])
-def test_tex_writes_no_dot_path(ctx, tmp_path, monkeypatch, target):
-    """The search skips dot names because TeX refuses to write them: compile_latex runs TeX with
-    openout_any=p whatever the user's environment says (here openout_any=a), so a document that opens
-    a dot file, or a file in a dot folder, for writing writes nothing, even through a dot link that
-    leads out of the workspace."""
-    need("pdflatex", NEEDS_TEX)
+def test_tex_writes_no_dot_path(ctx, monkeypatch, engine, target):
+    """The search does not go into real folders whose names start with a dot, because TeX refuses to
+    write them: compile_latex runs each engine with openout_any=p whatever the user's environment says
+    (here openout_any=a), so a document that opens a dot file, or a file in a real dot folder, for
+    writing writes nothing."""
+    need(engine, NEEDS_TEX)
     monkeypatch.setenv("openout_any", "a")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (ctx.workspace / ".hidden.txt").symlink_to(outside / "hidden.txt")
-    (ctx.workspace / ".out").symlink_to(outside)
+    (ctx.workspace / ".out").mkdir()
     (ctx.workspace / "sub" / ".h").mkdir(parents=True)
     (ctx.workspace / "q.tex").write_text(
         f"\\documentclass{{article}}\n\\newwrite\\f\n\\immediate\\openout\\f={target}\n"
         "\\immediate\\write\\f{written}\n\\immediate\\closeout\\f\n\\begin{document}x\\end{document}\n")
     with pytest.raises(ToolError, match="write on file") as e:
+        call(ctx, "compile_latex", path="q.tex", engine=engine)
+    print(e.value)
+    assert not (ctx.workspace / ".hidden.txt").exists()
+    assert list((ctx.workspace / ".out").iterdir()) == []
+    assert list((ctx.workspace / "sub" / ".h").iterdir()) == []
+
+
+@pytest.mark.parametrize("link", [".tex", "sub/.tex", ".notes.txt", ".out"])
+def test_compile_latex_checks_links_whatever_their_names(ctx, tmp_path, link):
+    """Only real dot folders are skipped: a link is checked whatever its name. TeX writes a file named
+    .tex (the one dot name its check lets through), and a dot-named link is not a real dot folder."""
+    need("pdflatex", NEEDS_TEX)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / "sub").mkdir()
+    (ctx.workspace / link).symlink_to(outside if link == ".out" else outside / "file.txt")
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError) as e:
         call(ctx, "compile_latex", path="q.tex")
     print(e.value)
-    assert list(outside.iterdir()) == [] and list((ctx.workspace / "sub" / ".h").iterdir()) == []
+    assert f"{link} is a link to" in str(e.value) and "outside the workspace" in str(e.value)
+    assert list(outside.iterdir()) == [] and not (ctx.workspace / "q.pdf").exists()
+
+
+def test_compile_latex_refuses_a_document_whose_name_starts_with_a_dot(ctx):
+    """.q.tex would make .q.aux, .q.log ... next to it, dot names the search does not treat apart."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / ".q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError, match=r"starts with a dot.*rename the file") as e:
+        call(ctx, "compile_latex", path=".q.tex")
+    print(e.value)
+    assert sorted(p.name for p in ctx.workspace.iterdir()) == [".q.tex"], "nothing ran"
+
+
+def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
+    """In a folder the engine cannot write, the first pass writes no log. bibtex must not run on the
+    .aux an earlier compile left (it would also find nothing it may write), and the error says why
+    there is no log rather than pointing at one."""
+    need("pdflatex", NEEDS_TEX)
+    paper = ctx.workspace / "paper"
+    paper.mkdir()
+    (paper / "q.tex").write_text(CITED)
+    (paper / "q.aux").write_text("\\citation{knuth}\n\\bibdata{refs}\n\\bibstyle{plain}\n")
+    (paper / "refs.bib").write_text(BIB)
+    paper.chmod(0o555)
+    try:
+        with pytest.raises(ToolError) as e:
+            call(ctx, "compile_latex", path="paper/q.tex")
+    finally:
+        paper.chmod(0o755)
+    print(e.value)
+    assert "wrote no log" in str(e.value) and "can be written" in str(e.value)
+    assert sorted(p.name for p in paper.iterdir()) == ["q.aux", "q.tex", "refs.bib"]
 
 
 def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):

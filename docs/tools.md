@@ -856,13 +856,14 @@ can, and biber fetches any remote bibliography the document names
 write any file in the document's folder or below it, so before compiling, that folder is searched,
 with every folder of the workspace a link there leads to, and the compile is refused if any link
 found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-listed, or if the search passes 20 000 files and folders. Files and folders whose names start
-with a dot (``.venv``, ``.scratch``) are skipped, and so is everything in them: TeX is run with
-``openout_any=p`` and so writes no path with such a name in it. A folder that a link without a
-dot leads to is still searched, whatever its own name. Links that stay in the workspace are
-allowed, and the compile can overwrite the files they reach. Not covered: a link made after the search (while the compile runs, say,
-by another process) and hard links, which look like ordinary files. The file name may use only
-letters, digits, spaces and ``. _ + -``.
+listed, or if the search passes 20 000 files and folders. Folders (not links) whose names start
+with a dot (``.venv``, ``.scratch``, ``.git``) are not searched: TeX runs with ``openout_any=p``,
+so it writes nothing inside them. Every link is checked whatever its name, and a folder a link
+leads to is searched whatever its own name. Links that stay in the workspace are allowed, and the
+compile can overwrite the files they reach. Not covered: a link made after the search (while the
+compile runs, say, by another process) and hard links, which look like ordinary files. The file
+name may use only letters, digits, spaces and ``. _ + -``, and may not start with a dot (the files
+the compile writes next to it would too).
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 

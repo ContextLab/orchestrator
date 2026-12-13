@@ -90,7 +90,7 @@ _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plai
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
 # a .tex name TeX reads as a file name: its command line is TeX input, so \, %, quotes and the like
 # would be read as something else
-_TEX_NAME = re.compile(r"[\w.+ -]+")
+_TEX_NAME = re.compile(r"[\w+ -][\w.+ -]*")  # no dot first: see compile_latex
 # a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
 _FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
 _TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra", "conda": "texlive-core"}
@@ -438,13 +438,14 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     write any file in the document's folder or below it, so before compiling, that folder is searched,
     with every folder of the workspace a link there leads to, and the compile is refused if any link
     found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-    listed, or if the search passes 20 000 files and folders. Files and folders whose names start
-    with a dot (``.venv``, ``.scratch``) are skipped, and so is everything in them: TeX is run with
-    ``openout_any=p`` and so writes no path with such a name in it. A folder that a link without a
-    dot leads to is still searched, whatever its own name. Links that stay in the workspace are
-    allowed, and the compile can overwrite the files they reach. Not covered: a link made after the search (while the compile runs, say,
-    by another process) and hard links, which look like ordinary files. The file name may use only
-    letters, digits, spaces and ``. _ + -``.
+    listed, or if the search passes 20 000 files and folders. Folders (not links) whose names start
+    with a dot (``.venv``, ``.scratch``, ``.git``) are not searched: TeX runs with ``openout_any=p``,
+    so it writes nothing inside them. Every link is checked whatever its name, and a folder a link
+    leads to is searched whatever its own name. Links that stay in the workspace are allowed, and the
+    compile can overwrite the files they reach. Not covered: a link made after the search (while the
+    compile runs, say, by another process) and hard links, which look like ordinary files. The file
+    name may use only letters, digits, spaces and ``. _ + -``, and may not start with a dot (the files
+    the compile writes next to it would too).
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -453,6 +454,10 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         raise ToolError(f"unknown bibliography '{bibliography}': use one of {', '.join(BIBLIOGRAPHY_MODES)}")
     engine_path = system_program(engine, **_TEX_INSTALL)
     tex = _existing_file(context, path)
+    if tex.name.startswith("."):
+        raise ToolError(f"the file name {tex.name!r} starts with a dot, and so would the files the compile "
+                        "writes next to it (.aux, .log ...): rename the file so that it does not start "
+                        "with a dot and compile again")
     if not _TEX_NAME.fullmatch(tex.name):
         raise ToolError(f"the file name {tex.name!r} has characters TeX would not read as a file name "
                         "(only letters, digits, spaces and . _ + - are allowed): rename the file and "
@@ -465,8 +470,11 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     # argv lists, never a shell; ./ so that a name like -x.tex is not read as an option
     run = [engine_path, *_TEX_FLAGS, f"./{tex.name}"]
     await _tex(run, context, cwd)
+    if not tex.with_suffix(".log").exists():
+        raise ToolError(f"{Path(engine_path).name} wrote no log for {path}, so it did not run through: "
+                        "check that the document's folder can be written, and compile again")
     errors, _ = _latex_log(tex, context.workspace)
-    if not errors:
+    if not errors:  # the helpers run only after a first pass that wrote a log with no errors
         tool = None if bibliography == "none" else bibliography if bibliography != "auto" else (
             "biber" if tex.with_suffix(".bcf").exists() else
             "bibtex" if "\\bibdata" in _read_aux(tex) else None)
@@ -497,8 +505,9 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
     """Refuse a link under ``folder`` that leads out of the workspace or cannot be followed: TeX may
     write any name in the folder or below it, and would write through the link. A link to a folder in
     the workspace is searched too (each folder once); a folder that cannot be listed is refused, and
-    so is a search of over MAX_LATEX_FOLDER_ENTRIES entries. Dot names are skipped: TeX writes no
-    path that has one (openout_any=p in _TEX_ENV)."""
+    so is a search of over MAX_LATEX_FOLDER_ENTRIES entries. A real folder whose name starts with a
+    dot is not searched: TeX writes nothing inside it (openout_any=p in _TEX_ENV). Links are checked
+    whatever their names."""
     seen, visited, pending = 0, set(), [folder.resolve()]
     while pending:
         top = pending.pop()
@@ -512,8 +521,6 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
                             "cannot be checked for links: make it readable, or move it out of the "
                             "document's folder") from None
         for entry in entries:
-            if entry.name.startswith("."):
-                continue
             seen += 1
             if seen > MAX_LATEX_FOLDER_ENTRIES:
                 raise ToolError(f"the folder of the document holds over {MAX_LATEX_FOLDER_ENTRIES} files "
@@ -538,7 +545,7 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
                                     "compile again")
                 if target.is_dir():
                     pending.append(target)
-            elif entry.is_dir(follow_symlinks=False):
+            elif entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
                 pending.append(path)
 
 
