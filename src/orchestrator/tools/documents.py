@@ -82,7 +82,7 @@ MAX_CELL_CHARS = 500  # a longer table cell is cut to this
 TABLE_SUFFIXES = (".csv", ".tsv", ".xlsx", ".parquet")
 LATEX_ENGINES = ("pdflatex", "xelatex", "lualatex")
 BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
-MAX_LATEX_FOLDER_ENTRIES = 20_000  # files and folders checked for links before a compile
+MAX_LATEX_FOLDER_ENTRIES = 200_000  # files and folders checked for links before a compile
 # TeX may not write outside the working folder nor any path with a dot name in it (openout_any=p);
 # it may read any file (openin_any=a); set here, so the user's environment cannot change them
 _TEX_ENV = {"openout_any": "p", "openin_any": "a"}
@@ -439,7 +439,7 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     write any file in the document's folder or below it, so before compiling, that folder is searched,
     with every folder of the workspace a link there leads to, and the compile is refused if any link
     found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-    listed, or if the search passes 20 000 files and folders. Folders (not links) whose names start
+    listed, or if the search passes 200 000 files and folders. Folders (not links) whose names start
     with a dot (``.venv``, ``.scratch``, ``.git``) are not searched: TeX runs with ``openout_any=p``,
     so it writes nothing inside them. Every link is checked whatever its name, and a folder a link
     leads to is searched whatever its own name. Links that stay in the workspace are allowed, and the
@@ -540,7 +540,7 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
                                     "be checked: move the document and its files into a folder of their "
                                     "own, or remove the link, and compile again")
                 if target != workspace and workspace not in target.parents:
-                    raise ToolError(f"{path.relative_to(workspace)} is a link to {target}, outside the "
+                    raise ToolError(f"{path.relative_to(workspace)} is a link that leads outside the "
                                     "workspace, which the compile could write through: move the document "
                                     "and its files into a folder of their own, or remove the link, and "
                                     "compile again")

@@ -245,8 +245,8 @@ def test_embed_index_reports_the_files_it_skipped(ctx):
 def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
     """4000 files of 4 chunks each: the cap (10 000) is passed after about 2500 files, and the call fails
     there, before any model is loaded, without reading the rest. The last file (in the walk's name
-    order) cannot be read at all: named on its own it is an error; in the folder it would be skipped,
-    so the call must end with the cap's error, within the time limit."""
+    order) cannot be read at all: named on its own it is an error. The cap's error says how many files
+    were read, which must be the 2501 that pass the cap, not all 4001."""
     import os
     import time
 
@@ -266,10 +266,12 @@ def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
             _file_chunks(ctx, ["many/zzzz.txt"])
         print(e.value)
         began = time.monotonic()
-        with pytest.raises(ToolError, match=r"over 10000 chunks, the limit: index fewer or smaller files"):
+        with pytest.raises(ToolError, match=r"over 10000 chunks, the limit \(reached after reading "
+                                            r"(\d+) files\): index fewer or smaller files") as cap:
             call(ctx, "embed_index", paths=["many"])
         took = time.monotonic() - began
     finally:
         os.chmod(sentinel, 0o644)
-    print(f"{took:.2f} s")
-    assert took < 10
+    read = int(re.search(r"after reading (\d+) files", str(cap.value))[1])
+    print(f"{took:.2f} s; {read} of 4001 files read")
+    assert read == 2501 and took < 10  # 2501 files make 10 004 chunks

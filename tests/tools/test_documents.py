@@ -698,7 +698,8 @@ def test_compile_latex_compiles_next_to_a_virtual_environment(ctx, tmp_path):
         call(ctx, "compile_latex", path="q.tex")
     print(e.value)
     message = str(e.value)
-    assert "notes.txt is a link to" in message and "outside the workspace" in message
+    assert "notes.txt is a link that leads outside the workspace" in message
+    assert str(outside) not in message and str(tmp_path) not in message, "the target is not shown"
     assert "folder of their own" in message and "delete" not in message
 
 
@@ -737,7 +738,8 @@ def test_compile_latex_checks_links_whatever_their_names(ctx, tmp_path, link):
     with pytest.raises(ToolError) as e:
         call(ctx, "compile_latex", path="q.tex")
     print(e.value)
-    assert f"{link} is a link to" in str(e.value) and "outside the workspace" in str(e.value)
+    assert f"{link} is a link that leads outside the workspace" in str(e.value)
+    assert str(tmp_path) not in str(e.value), "the target is not shown"
     assert list(outside.iterdir()) == [] and not (ctx.workspace / "q.pdf").exists()
 
 
@@ -895,12 +897,30 @@ def test_compile_latex_refuses_a_folder_too_large_to_check(ctx, monkeypatch):
     for i in range(6):
         (ctx.workspace / f"f{i}.txt").write_text("x")
     (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError, match=r"over 5 files and folders, too many to check for links"):
+    with pytest.raises(ToolError, match=r"over 5 files and folders, too many to check for links: move "
+                                        r"the document and its files into a folder of their own"):
         call(ctx, "compile_latex", path="q.tex")
     assert not (ctx.workspace / "q.pdf").exists()
     (ctx.workspace / "up").symlink_to(ctx.workspace)  # a link to the workspace itself stays inside
     monkeypatch.setattr(documents, "MAX_LATEX_FOLDER_ENTRIES", 100)
     assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
+
+
+def test_compile_latex_takes_a_document_beside_a_large_folder(ctx):
+    """A node_modules of 20 001 files (one past the old cap) beside a root-level document: the search
+    takes it (its cap is 200 000) and the document compiles."""
+    import time
+
+    need("pdflatex", NEEDS_TEX)
+    for i in range(41):
+        folder = ctx.workspace / "node_modules" / f"pkg{i}"
+        folder.mkdir(parents=True)
+        for j in range(487):
+            (folder / f"f{j}.js").touch()
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    began = time.monotonic()
+    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
+    print(f"compiled beside 20 009 entries in {time.monotonic() - began:.2f} s")
 
 
 def test_compile_latex_errors(ctx):

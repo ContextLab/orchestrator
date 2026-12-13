@@ -93,7 +93,7 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str,
     if not paths:
         raise ToolError("paths is empty: list the files or folders to index")
     found: list[dict[str, str]] = []
-    skipped = 0
+    skipped = read = 0
     for given in paths:
         path = context.path(given)
         if not path.exists():
@@ -122,10 +122,11 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str,
                                     "leave it out of paths") from None
                 skipped += 1
                 continue
+            read += 1
             found += [{"path": rel, "chunk": chunk} for chunk in _chunks(text)]
             if len(found) > MAX_CHUNKS:
-                raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit: index "
-                                "fewer or smaller files")
+                raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit (reached "
+                                f"after reading {read} files): index fewer or smaller files")
     return found, skipped
 
 

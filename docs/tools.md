@@ -857,7 +857,7 @@ any file the user can, and biber fetches any remote bibliography the document na
 write any file in the document's folder or below it, so before compiling, that folder is searched,
 with every folder of the workspace a link there leads to, and the compile is refused if any link
 found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-listed, or if the search passes 20 000 files and folders. Folders (not links) whose names start
+listed, or if the search passes 200 000 files and folders. Folders (not links) whose names start
 with a dot (``.venv``, ``.scratch``, ``.git``) are not searched: TeX runs with ``openout_any=p``,
 so it writes nothing inside them. Every link is checked whatever its name, and a folder a link
 leads to is searched whatever its own name. Links that stay in the workspace are allowed, and the
@@ -1340,11 +1340,11 @@ Example:
 Read a text file from the workspace.
 
 ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
-file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
-``truncated`` is true when the selection was longer, and the content then ends with a note
-saying which line to read on from; when the first selected line alone is longer than the limit,
-the note says so, as read_file cannot return the rest of that line, and that a ``start_line`` one
-past it reads the lines after it.
+file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned
+(not counting the newline that ends the last line); ``truncated`` is true when the selection was
+longer, and the content then ends with a note saying which line to read on from; when the first
+selected line alone is longer than the limit, the note says so, as read_file cannot return the rest
+of that line, and that a ``start_line`` one past it reads the lines after it.
 
 | parameter | type | required | default |
 |-|-|-|-|
