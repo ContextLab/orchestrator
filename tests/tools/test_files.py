@@ -201,6 +201,79 @@ def test_read_a_few_lines_of_a_large_file_streams_it(ctx):
     assert len(whole["content"]) < 21_000
 
 
+_LONG = MAX_OUTPUT_CHARS + 1  # a line this long (newline not counted) cannot be returned whole
+_READ_ON = re.compile(r"\n\.\.\. \[truncated at \d+ characters: read on with start_line (\d+)\] \.\.\.$")
+_LONG_LINE = re.compile(r"\n\.\.\. \[truncated: line (\d+) alone is longer than \d+ characters and "
+                        r"read_file cannot return the rest of it(; start_line (\d+) reads the lines after "
+                        r"it)?, and shell or run_python, where the step has them, can read it in pieces\] "
+                        r"\.\.\.$")
+
+
+@pytest.mark.parametrize("data", [
+    b"abcdef\n" * 5000,
+    b"".join(b"%d %s\n" % (i, b"y" * (i * 37 % 9000)) for i in range(60)),
+    b"short\n" * 3000 + b"z" * 15_000 + b"\n" + b"tail\n" * 4000 + b"w" * 19_000 + b"\n",
+    b"abc\r\n" * 9000 + b"q" * 12_000 + b"\r\nend\r\n",
+    b"line\n" * 7000 + b"no newline at the end",
+    b"a\n" + b"b" * 30_000 + b"\nc\n" * 3000,
+    b"x" * 50_000,
+    b"x" * _LONG + b"\n",
+], ids=["short-lines", "long-lines", "mixed", "crlf", "no-final-newline", "over-limit-line-inside",
+        "single-over-limit-line", "single-over-limit-line-with-newline"])
+def test_reading_on_from_each_note_returns_the_file(ctx, data):
+    """Read a file from line 1, then from the start_line each note names, until a read is not
+    truncated. Joined, the contents (notes taken off) must equal the file (line ends read as \\n, as
+    read_file reads \\r\\n and \\r): no part of a line is returned twice and none is left out, except
+    for a line too long to return, which the note must name truthfully (its first 20 000 characters
+    come back, and start_line one past it is offered only when there is a line after it)."""
+    (ctx.workspace / "f.txt").write_bytes(data)
+    lines = data.decode().replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    expected = "".join(line if len(line.rstrip("\n")) <= MAX_OUTPUT_CHARS else line[:MAX_OUTPUT_CHARS]
+                       for line in lines)
+    joined, start, reads, flagged = "", 1, 0, []
+    while True:
+        result = call(ctx, "read_file", path="f.txt", start_line=start)
+        reads += 1
+        assert result["total_lines"] == len(lines) and reads < 100
+        content = result["content"]
+        if not result["truncated"]:
+            joined += content
+            break
+        if match := _READ_ON.search(content):
+            assert int(match[1]) > start, "a note must lead to new text"
+            joined += content[:match.start()]
+            start = int(match[1])
+            continue
+        match = _LONG_LINE.search(content)
+        assert match, f"unexpected note: {content[-300:]!r}"
+        line = int(match[1])
+        flagged.append(line)
+        assert line == start and len(lines[line - 1].rstrip("\n")) > MAX_OUTPUT_CHARS
+        assert content[:match.start()] == lines[line - 1][:MAX_OUTPUT_CHARS]
+        joined += content[:match.start()]
+        if line == len(lines):
+            assert match[2] is None, "no start_line past the last line is offered"
+            break
+        assert int(match[3]) == line + 1
+        start = line + 1
+    print(f"{len(lines)} lines in {reads} reads; long lines flagged: {flagged}")
+    assert joined == expected
+    assert flagged == [n for n, line in enumerate(lines, 1) if len(line.rstrip("\n")) > MAX_OUTPUT_CHARS]
+
+
+def test_the_note_after_a_one_line_file_offers_no_line_past_the_end(ctx):
+    """One line of 20,001 characters: start_line 2 is past the end (a ToolError), so the note must not
+    offer it."""
+    write(ctx, "f.txt", "x" * _LONG)
+    result = call(ctx, "read_file", path="f.txt")
+    note = result["content"][MAX_OUTPUT_CHARS:]
+    print(repr(note))
+    assert result["truncated"] is True and "line 1 alone is longer than 20000 characters" in note
+    assert "start_line 2" not in note
+    with pytest.raises(ToolError, match="past the end"):
+        call(ctx, "read_file", path="f.txt", start_line=2)
+
+
 def test_edit_replace_all_changes_three(ctx):
     p = write(ctx, "a.txt", "cat dog cat\ncat\n")
     assert call(ctx, "edit_file", path="a.txt", old="cat", new="owl", replace_all=True)["replaced"] == 3
@@ -450,6 +523,44 @@ def test_search_files_errors_and_symlinks(ctx, outside):
     for escape in ("linkdir", "../out", "linkfile.txt"):
         with pytest.raises(ToolError, match="outside the workspace"):
             call(ctx, "search_files", pattern="needle", path=escape)
+
+
+@pytest.fixture
+def looped(ctx):
+    """notes/ with two text files around a link that leads to itself (notes/m -> notes/m), a loop that
+    cannot be followed."""
+    write(ctx, "notes/a.txt", "needle a\n")
+    write(ctx, "notes/z.txt", "needle z\n")
+    symlink(ctx.workspace / "notes" / "m", ctx.workspace / "notes" / "m")
+    return ctx
+
+
+def test_find_files_skips_only_a_looping_link(looped):
+    found = call(looped, "find_files", pattern="**/*")
+    print(found)
+    assert found == {"files": ["notes/a.txt", "notes/z.txt"], "truncated": False}
+
+
+def test_search_files_skips_only_a_looping_link(looped):
+    found = call(looped, "search_files", pattern="needle")["matches"]
+    print(found)
+    assert [m["file"] for m in found] == ["notes/a.txt", "notes/z.txt"]
+
+
+def test_search_files_skips_a_file_it_cannot_read(ctx):
+    """An unreadable file is skipped like a binary one; the rest is still searched."""
+    import os
+
+    write(ctx, "a.txt", "needle\n")
+    locked = write(ctx, "b.txt", "needle\n")
+    write(ctx, "c.txt", "needle\n")
+    os.chmod(locked, 0)
+    try:
+        found = call(ctx, "search_files", pattern="needle")["matches"]
+    finally:
+        os.chmod(locked, 0o644)
+    print(found)
+    assert [m["file"] for m in found] == ["a.txt", "c.txt"]
 
 
 def test_move_and_copy_round_trip(ctx):

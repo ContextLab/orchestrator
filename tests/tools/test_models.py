@@ -196,50 +196,89 @@ def test_embed_index_does_not_follow_a_symlink_out_of_the_workspace(ctx, tmp_pat
         models._file_chunks(ctx, ["notes/link.txt"])
 
 
-def _folder_with_files_left_out(ctx):
-    """notes/ with one text file, and one each unreadable, binary, over 5 MB and hidden."""
+@pytest.fixture
+def left_out(ctx):
+    """notes/ with one text file, and one each unreadable, binary, over 5 MB and hidden, a subfolder
+    that cannot be listed (with a text file in it) and a hidden subfolder that cannot be listed; the
+    locked ones are opened again afterwards, so the temporary folder can be removed."""
     import os
 
-    ctx.path("notes").mkdir()
+    ctx.path("notes/.private").mkdir(parents=True)
     ctx.path("notes/ok.txt").write_text("A readable note about cats.")
     ctx.path("notes/binary.dat").write_bytes(b"\xff\xfe\x00\x81 not utf-8")
     ctx.path("notes/big.txt").write_text("x" * (models.MAX_FILE_BYTES + 1))
     ctx.path("notes/.hidden.txt").write_text("hidden")
-    locked = ctx.path("notes/locked.txt")
-    locked.write_text("cannot be read")
-    os.chmod(locked, 0)
-    return locked
+    ctx.path("notes/.private/p.txt").write_text("private")
+    ctx.path("notes/lockeddir").mkdir()
+    ctx.path("notes/lockeddir/inside.txt").write_text("cannot be listed")
+    locked = [ctx.path("notes/locked.txt"), ctx.path("notes/lockeddir"), ctx.path("notes/.private")]
+    locked[0].write_text("cannot be read")
+    for p in locked:
+        os.chmod(p, 0)
+    yield ctx
+    for p in locked:
+        os.chmod(p, 0o755)
 
 
-def test_an_unreadable_file_in_a_folder_is_skipped_and_counted(ctx):
-    """One unreadable file must not stop a folder's index: it is left out like binary and over-5 MB
-    files, and counted with them in ``skipped`` (hidden files are left out without being counted). An
-    unreadable file named in paths is still an error."""
-    import os
-
-    locked = _folder_with_files_left_out(ctx)
-    try:
-        chunks, skipped = models._file_chunks(ctx, ["notes"])
-        with pytest.raises(ToolError, match=r"^notes/locked.txt cannot be read \(.*\): check its"):
-            models._file_chunks(ctx, ["notes/locked.txt"])
-    finally:
-        os.chmod(locked, 0o644)
+def test_unreadable_files_and_folders_in_a_folder_are_skipped_and_counted(left_out):
+    """One unreadable file or folder must not stop a folder's index: each is left out like binary and
+    over-5 MB files, and counted with them in ``skipped`` (a folder that cannot be listed counts once;
+    hidden files and folders are left out without being counted). An unreadable file or folder named
+    in paths is an error that says it cannot be read; a hidden file named there is indexed."""
+    chunks, skipped = models._file_chunks(left_out, ["notes"])
     print(chunks, skipped)
     assert chunks == [{"path": "notes/ok.txt", "chunk": "A readable note about cats."}]
-    assert skipped == 3
+    assert skipped == 4
+    with pytest.raises(ToolError, match=r"^notes/locked.txt cannot be read \(.*\): check its"):
+        models._file_chunks(left_out, ["notes/locked.txt"])
+    for folder in ("notes/lockeddir", "notes/.private"):
+        with pytest.raises(ToolError, match=rf"^{folder} cannot be read \(.*\): check its permissions"):
+            models._file_chunks(left_out, [folder])
+    assert models._file_chunks(left_out, ["notes/.hidden.txt"]) == (
+        [{"path": "notes/.hidden.txt", "chunk": "hidden"}], 0)
+    left_out.path("notes/.open").mkdir()
+    left_out.path("notes/.open/o.txt").write_text("open")
+    assert models._file_chunks(left_out, ["notes/.open"]) == (
+        [{"path": "notes/.open/o.txt", "chunk": "open"}], 0)
+
+
+def test_embed_index_refuses_a_named_folder_it_cannot_read(left_out):
+    """Refused before any model is loaded, with the reason, not as a folder that holds no text."""
+    with pytest.raises(ToolError) as e:
+        call(left_out, "embed_index", paths=["notes/lockeddir"])
+    print(e.value)
+    assert str(e.value).startswith("notes/lockeddir cannot be read (")
+    assert "hold no text" not in str(e.value)
 
 
 @pytest.mark.network
-def test_embed_index_reports_the_files_it_skipped(ctx):
-    import os
-
-    locked = _folder_with_files_left_out(ctx)
-    try:
-        built = call(ctx, "embed_index", paths=["notes"])
-    finally:
-        os.chmod(locked, 0o644)
+def test_embed_index_reports_the_files_it_skipped(left_out):
+    built = call(left_out, "embed_index", paths=["notes"])
     print(built)
-    assert built == {"chunks": 1, "index": "default", "skipped": 3}
+    assert built == {"chunks": 1, "index": "default", "skipped": 4}
+
+
+def _looped(ctx):
+    """notes/ with two text files around a link that leads to itself (notes/m -> notes/m)."""
+    ctx.path("notes").mkdir()
+    ctx.path("notes/a.txt").write_text("A note about cats.")
+    ctx.path("notes/z.txt").write_text("A note about bread.")
+    (ctx.workspace / "notes" / "m").symlink_to(ctx.workspace / "notes" / "m")
+
+
+def test_a_looping_link_does_not_hide_its_folder(ctx):
+    _looped(ctx)
+    chunks, skipped = models._file_chunks(ctx, ["notes"])
+    print(chunks, skipped)
+    assert [c["path"] for c in chunks] == ["notes/a.txt", "notes/z.txt"] and skipped == 0
+
+
+@pytest.mark.network
+def test_embed_index_indexes_a_folder_with_a_looping_link(ctx):
+    _looped(ctx)
+    built = call(ctx, "embed_index", paths=["notes"])
+    print(built)
+    assert built == {"chunks": 2, "index": "default", "skipped": 0}
 
 
 def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):

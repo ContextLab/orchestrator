@@ -97,9 +97,12 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
     file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned
     (not counting the newline that ends the last line); ``truncated`` is true when the selection was
-    longer, and the content then ends with a note saying which line to read on from; when the first
-    selected line alone is longer than the limit, the note says so, as read_file cannot return the rest
-    of that line, and that a ``start_line`` one past it reads the lines after it."""
+    longer, and the content then ends with a note saying which line to read on from (a line that
+    does not fit is left out whole, so reading on from it repeats nothing); when the first selected
+    line alone is longer than the limit, its first 20,000 characters are returned and the note says
+    so, as read_file cannot return the rest of that line, and, if a line follows, that a
+    ``start_line`` one past it reads the lines after it. Line ends ``\\r\\n`` and ``\\r`` are
+    returned as ``\\n``."""
     p = _existing_file(context, path)
     start = 1 if start_line is None else start_line
     if start < 1:
@@ -109,6 +112,7 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     parts: list[str] = []
     size = 0
     cut = 0  # the line the selection was cut in (0: not cut)
+    line_from = 0  # where in parts the line being read begins
     total = 0
     # streamed, so a few lines of a huge file never load all of it; newline=None splits lines on
     # \n, \r\n and \r, as read_text does
@@ -123,13 +127,17 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
             total += at_line_start
             at_line_start = piece.endswith("\n")
             if total >= start:
+                if starts_line:
+                    line_from = len(parts)
                 room = max(MAX_OUTPUT_CHARS - size, 0)
                 # past the limit only a newline that ends the line being read is kept (the line is
                 # whole); a line that starts with no room left, blank or not, is cut
                 if len(piece.rstrip("\n")) > room or (starts_line and room == 0):
-                    parts.append(piece[:room])
-                    size += room
                     cut = total
+                    if cut > start:  # left out whole, so reading on from it returns no text twice
+                        del parts[line_from:]
+                    else:  # the first line alone is too long: its first part is all read_file gives
+                        parts.append(piece[:room])
                 else:
                     parts.append(piece)
                     size += len(piece)
@@ -145,9 +153,9 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
         content += (f"\n... [truncated at {MAX_OUTPUT_CHARS} characters: read on with start_line "
                     f"{cut}] ..." if cut > start else
                     f"\n... [truncated: line {cut} alone is longer than {MAX_OUTPUT_CHARS} characters "
-                    f"and read_file cannot return the rest of it; start_line {cut + 1} reads the lines "
-                    "after it, and shell or run_python, where the step has them, can read it in "
-                    "pieces] ...")
+                    "and read_file cannot return the rest of it"
+                    + (f"; start_line {cut + 1} reads the lines after it" if cut < total else "")
+                    + ", and shell or run_python, where the step has them, can read it in pieces] ...")
     return {"path": path, "content": content, "total_lines": total, "truncated": bool(cut)}
 
 
@@ -313,26 +321,34 @@ def _existing_path(context: ToolContext, path: str) -> Path:
     return p
 
 
-def _walk_files(context: ToolContext, root: Path) -> Iterator[tuple[Path, str]]:
+def _walk_files(context: ToolContext, root: Path,
+                unlisted: list[tuple[Path, OSError]] | None = None) -> Iterator[tuple[Path, str]]:
     """Every file under ``root`` (or ``root`` itself, a file) in path order, with its workspace-relative
     name. Skips ``.scratch``, VCS and cache folders, never descends a symlinked folder and skips
-    symlinks that lead out of the workspace."""
+    symlinks that lead out of the workspace or cannot be followed (a loop of links). A folder that
+    cannot be listed is skipped, and added with its error to ``unlisted`` when that is given."""
     base = context.workspace.resolve()
     if root.is_file():
         yield root, str(root.relative_to(base))
         return
-    try:
-        entries = sorted(os.scandir(root), key=lambda e: e.name + ("/" if e.is_dir() else ""))
-    except OSError:
+    try:  # (follow_symlinks=False: a link that loops must not stop the listing; links are not descended)
+        entries = sorted(os.scandir(root),
+                         key=lambda e: e.name + ("/" if e.is_dir(follow_symlinks=False) else ""))
+    except OSError as exc:
+        if unlisted is not None:
+            unlisted.append((root, exc))
         return
     for entry in entries:
         p = Path(entry.path)
         if entry.is_symlink():
-            if entry.is_dir() or base not in p.resolve().parents:
+            try:  # a loop raises OSError (is_dir) or, on Python 3.11 and 3.12, RuntimeError (resolve)
+                if entry.is_dir() or base not in p.resolve().parents:
+                    continue
+            except (OSError, RuntimeError):
                 continue
         elif entry.is_dir():
             if entry.name not in _WALK_SKIP_DIRS:
-                yield from _walk_files(context, p)
+                yield from _walk_files(context, p, unlisted)
             continue
         if entry.is_file():
             yield p, str(p.relative_to(base))
@@ -366,7 +382,7 @@ def find_files(pattern: str, path: str = ".", *, context: ToolContext) -> FindFi
 
     The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
     workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
-    ``truncated`` says there were more)."""
+    ``truncated`` says there were more). Folders that cannot be listed are skipped."""
     root = _existing_path(context, path)
     if not root.is_dir():
         raise ToolError(f"not a directory: {path}: give a folder to search in")
@@ -394,8 +410,8 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
     ``include`` is a glob on file names (e.g. ``*.py``). ``context_lines`` adds that many lines before
     and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
     matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
-    says there were more. Binary, non-UTF-8 and over-10 MB
-    files are skipped."""
+    says there were more. Binary, non-UTF-8, over-10 MB and unreadable files, and folders that cannot
+    be listed, are skipped."""
     try:
         regex = re.compile(pattern)
     except re.error as e:
@@ -410,9 +426,12 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
     for p, name in _walk_files(context, _existing_path(context, path)):
         if include_regex and not include_regex.match(p.name):
             continue
-        if p.stat().st_size > MAX_SEARCH_FILE_BYTES:
+        try:
+            if p.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                continue
+            data = p.read_bytes()
+        except OSError:  # cannot be read: skipped like a binary file
             continue
-        data = p.read_bytes()
         if b"\0" in data[:8192]:
             continue
         try:

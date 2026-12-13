@@ -1264,7 +1264,7 @@ Find files by glob pattern, e.g. ``**/*.py``, under a workspace folder.
 
 The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
 workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
-``truncated`` says there were more).
+``truncated`` says there were more). Folders that cannot be listed are skipped.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1342,9 +1342,12 @@ Read a text file from the workspace.
 ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
 file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned
 (not counting the newline that ends the last line); ``truncated`` is true when the selection was
-longer, and the content then ends with a note saying which line to read on from; when the first
-selected line alone is longer than the limit, the note says so, as read_file cannot return the rest
-of that line, and that a ``start_line`` one past it reads the lines after it.
+longer, and the content then ends with a note saying which line to read on from (a line that
+does not fit is left out whole, so reading on from it repeats nothing); when the first selected
+line alone is longer than the limit, its first 20,000 characters are returned and the note says
+so, as read_file cannot return the rest of that line, and, if a line follows, that a
+``start_line`` one past it reads the lines after it. Line ends ``\r\n`` and ``\r`` are
+returned as ``\n``.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1374,8 +1377,8 @@ Search file contents for a regular expression (Python syntax), line by line.
 ``include`` is a glob on file names (e.g. ``*.py``). ``context_lines`` adds that many lines before
 and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
 matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
-says there were more. Binary, non-UTF-8 and over-10 MB
-files are skipped.
+says there were more. Binary, non-UTF-8, over-10 MB and unreadable files, and folders that cannot
+be listed, are skipped.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1834,8 +1837,10 @@ Example:
 
 Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
 skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
-unreadable files in it are skipped and counted in ``skipped``, and hidden files are skipped without being
-counted; a file named in ``paths`` that is one of these is an error); each file is cut into chunks of up
+unreadable files in it, and folders in it that cannot be listed, are skipped and counted in ``skipped``,
+and hidden files and folders are skipped without being counted; a binary, over-5 MB or unreadable file
+named in ``paths``, or a folder there that cannot be listed, is an error, and a hidden file or folder
+named there is indexed); each file is cut into chunks of up
 to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
 ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
 ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
