@@ -156,6 +156,21 @@ def test_pad_root_and_bookkeeping_paths_refused(tmp_path):
     assert call(ctx, "scratchpad", action="list")["files"] == ["notes.md"]
 
 
+def test_run_pad_list_holds_only_the_pads_files(tmp_path):
+    """python_env keeps its virtual environment in the run pad's folder (.scratch/run/venv-...), and
+    memory and task_list their files: listing the pad gives only the files written to it."""
+    ctx = make_ctx(tmp_path)
+    call(ctx, "scratchpad", action="write", text="n")
+    call(ctx, "memory", action="set", key="k", value="v")
+    call(ctx, "task_list", action="add", task="t")
+    out = call(ctx, "python_env", code="print('ok')", packages=[])
+    assert out["stdout"].strip() == "ok", out
+    assert any((ctx.workspace / ".scratch" / "run").glob("venv-*"))
+    files = call(ctx, "scratchpad", action="list")["files"]
+    print(files[:5], len(files))
+    assert files == ["notes.md"]
+
+
 def test_lock_file_case_variants_refused(tmp_path):
     ctx = make_ctx(tmp_path)
     call(ctx, "scratchpad", action="write", text="n")
