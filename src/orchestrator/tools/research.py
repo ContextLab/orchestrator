@@ -24,6 +24,7 @@ from typing import Any, TypedDict
 from .._lazy import lazy_import
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, tool_from_function
 from .documents import read_pdf, read_table
+from .files import _output_path
 from .web import _network, download_file
 
 CODE: set[str] = set()  # nothing here runs code; the one secret read from the environment
@@ -597,9 +598,7 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
                         "(dataset_search finds ids)")
     if max_mb <= 0:
         raise ToolError("max_mb must be above 0: pass the largest download to accept, in megabytes")
-    out = context.path(path)
-    if out.exists() and not out.is_dir():
-        raise ToolError(f"{path} is a file: give a folder name for the dataset's files")
+    out = _output_path(context, path, folder=True)
     hub = lazy_import("huggingface_hub", "hf", "downloading Hugging Face datasets")
     datasets = lazy_import("datasets", "hf", "downloading Hugging Face datasets")
     version = importlib.metadata.version("datasets")

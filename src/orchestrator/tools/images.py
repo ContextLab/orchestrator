@@ -22,7 +22,7 @@ from typing import Any, TypedDict
 from .._lazy import lazy_import
 from ..runlog import redact, secrets_in_environment
 from .core import ToolContext, ToolError, ToolSpec, part_file, system_program, tool_from_function
-from .files import _existing_file
+from .files import _existing_file, _output_path
 from .research import HUB_ID
 from .web import _network
 
@@ -83,9 +83,7 @@ def view_image(path: str, context: ToolContext) -> ViewImageResult:
     The image is shown to you right after this result; images larger than 1568 px on the long side
     are scaled down first. Returns the original width and height in pixels."""
     need_vision_model(context, "view_image", "shows the image to the step's model")
-    file = context.path(path)
-    if not file.is_file():
-        raise ToolError(f"no such file: {path}")
+    file = _existing_file(context, path)
     image_module = _pil_image()
     try:
         with image_module.open(file, formats=OPEN_FORMATS) as img:
@@ -185,9 +183,7 @@ def image_edit(path: str, output: str, resize: list[int] | None = None, crop: li
     any other existing ``output`` is replaced too. Images with more pixels than Pillow's safety limit
     (about 89 million) are refused."""
     src = _existing_file(context, path)
-    dest = context.path(output)
-    if dest.is_dir():
-        raise ToolError(f"{output} is a folder: give a file name")
+    dest = _output_path(context, output)
     fmt = _format_for(output, format)
     limit = _pil_image().MAX_IMAGE_PIXELS
     if crop is not None:
@@ -360,9 +356,7 @@ async def generate_image(prompt: str, output: str, model: str | None = None, siz
     if not match or 0 in (int(match[1]), int(match[2])):
         raise ToolError(f"bad size '{size}': use <width>x<height> in pixels, such as 1024x1024")
     width, height = int(match[1]), int(match[2])
-    dest = context.path(output)
-    if dest.is_dir():
-        raise ToolError(f"{output} is a folder: give a file name")
+    dest = _output_path(context, output)
     fmt = _format_for(output, None)
     provider, name, token = _generation_provider(model)
     long_context = dataclasses.replace(

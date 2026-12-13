@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import ToolContext, ToolError, ToolSpec, _truncate, run_process, system_program, tool_from_function
+from .files import _existing_path, _readable
 
 MAX_LOG_ENTRIES = 200
 MAX_LIST_ITEMS = 100
@@ -187,9 +188,10 @@ async def git(action: str, args: str = "{}", *, context: ToolContext) -> dict[st
         raise ToolError(f"unknown git action '{action}': use one of {', '.join(_GIT_ARGS)}")
     what = f"git {action}"
     parsed = _parse_args(args, {**_GIT_ARGS[action], "directory": str}, what)
-    repo = context.path(parsed.get("directory", "."))
+    directory = parsed.get("directory", ".")
+    repo = _readable(context, _existing_path(context, directory), directory)
     if not repo.is_dir():
-        raise ToolError(f"no such folder: {parsed.get('directory', '.')}: check the path with list_files")
+        raise ToolError(f"no such folder: {directory}: check the path with list_files")
 
     await _confine(context, repo, what)
     if action == "status":

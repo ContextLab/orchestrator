@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import mimetypes
 import os
 import re
 import shutil
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -75,10 +77,100 @@ _SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
 _WALK_SKIP_DIRS = _SKIP_DIRS | {".scratch"}
 
 
-def _existing_file(context: ToolContext, path: str) -> Path:
+# ------------------------------------------------------------------ paths a tool is given
+# (os.stat, not Path.exists or is_file: on Python 3.11 and 3.12 those raise PermissionError for a file in
+# a folder that cannot be entered, and on 3.13 and later they return False, as if nothing were there)
+def _cannot(context: ToolContext, name: str, doing: str, exc: OSError, root: Path | None = None) -> ToolError:
+    """The error for the path ``name`` (in the workspace, or in ``root``) that cannot be read, written,
+    moved or deleted (``doing``) because of ``exc``; a folder above it or a file or folder inside it
+    that caused it is named too."""
+    reason = (exc.strerror or str(exc)).lower()
+    base = (root or context.workspace).resolve()
+    target = (base / name).resolve()
+    if exc.filename is not None:
+        culprit = Path(os.path.abspath(exc.filename))
+        if base in culprit.parents and (culprit in target.parents or target in culprit.parents):
+            reason += f": {culprit.relative_to(base)}"
+    return ToolError(f"{name} cannot be {doing} ({reason}): check its permissions and those of the "
+                     "folders above it")
+
+
+def _stat_or_none(p: Path) -> os.stat_result | None:
+    """``p``'s status (links followed), or None when nothing is there; OSError when that cannot be
+    found out (a folder above it cannot be entered)."""
+    try:
+        return p.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _lookup(context: ToolContext, p: Path, name: str, doing: str = "read") -> os.stat_result | None:
+    """``_stat_or_none(p)``, with a ToolError for the workspace path ``name`` in place of OSError."""
+    try:
+        return _stat_or_none(p)
+    except OSError as exc:
+        raise _cannot(context, name, doing, exc) from None
+
+
+def _folder_entries(folder: Path) -> list[os.DirEntry[str]]:
+    """The entries of ``folder``; OSError when it cannot be listed or cannot be entered (its files then
+    cannot be read; looking up ``folder/.`` needs the right to enter it)."""
+    os.stat(os.path.join(folder, "."))
+    with os.scandir(folder) as entries:
+        return list(entries)
+
+
+def _readable(context: ToolContext, p: Path, name: str) -> Path:
+    """``p`` (which exists) when it can be read: a file opened, a folder listed and entered; else a
+    ToolError."""
+    try:
+        if p.is_dir():
+            _folder_entries(p)
+        else:
+            os.close(os.open(p, os.O_RDONLY | os.O_NONBLOCK))  # (no wait for a writer to a pipe)
+    except OSError as exc:
+        raise _cannot(context, name, "read", exc) from None
+    return p
+
+
+def _existing_path(context: ToolContext, path: str) -> Path:
+    """The workspace file or folder ``path``, which must exist (it need not be readable)."""
     p = context.path(path)
-    if not p.is_file():
+    if _lookup(context, p, path) is None:
+        raise ToolError(f"no such file or folder: {path}: check the path with find_files")
+    return p
+
+
+def _existing_file(context: ToolContext, path: str) -> Path:
+    """The workspace file ``path``, which must exist and be readable."""
+    p = context.path(path)
+    found = _lookup(context, p, path)
+    if found is None or not stat.S_ISREG(found.st_mode):
         raise ToolError(f"no such file: {path}: check the path with list_files")
+    return _readable(context, p, path)
+
+
+def _output_path(context: ToolContext, name: str, *, folder: bool = False, in_place: bool = False) -> Path:
+    """The workspace path ``name`` a tool will write: a file, or with ``folder`` a folder to write files
+    into (made if needed). A ToolError when it is a folder (with ``folder``: a file), when a file is in
+    the way of the folders to make for it, or when it cannot be written: a file is written through a
+    new file next to it, so the folder it goes in, or the nearest one above that exists, must allow
+    writing; with ``in_place`` an existing file is written itself, so it must allow writing."""
+    p = context.path(name)
+    found = _lookup(context, p, name, "written")
+    if found is not None and stat.S_ISDIR(found.st_mode) != folder:
+        raise ToolError(f"{name} is a file, not a folder: give a folder name" if folder else
+                        f"{name} is a folder: give a file name")
+    if found is not None and (folder or in_place):
+        target = p
+    else:
+        target = next(a for a in p.parents if _lookup(context, a, name, "written") is not None)
+        if not target.is_dir():
+            raise ToolError(f"cannot create {name}: {target.relative_to(context.workspace.resolve())} is a "
+                            "file, not a folder: choose another path")
+    if not os.access(target, os.W_OK | (os.X_OK if target.is_dir() else 0)):
+        raise _cannot(context, name, "written", PermissionError(errno.EACCES, os.strerror(errno.EACCES),
+                                                                str(target)))
     return p
 
 
@@ -173,6 +265,7 @@ def edit_file(path: str, old: str, new: str, replace_all: bool = False, *,
         raise ToolError(f"'old' must occur exactly once in {path}; it occurs {count} times: "
                         + ("check the text, whitespace included" if count == 0 else
                            "include more surrounding text, or pass replace_all=true to replace them all"))
+    _output_path(context, path, in_place=True)
     p.write_text(text.replace(old, new))
     return {"path": path, "replaced": count if replace_all else 1}
 
@@ -285,7 +378,8 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
         name = file_patch.old_name if deleting else file_patch.new_name
         p = context.path(name)
         names.setdefault(p, name)
-        if creating and (p in changes and changes[p] is not None or p not in changes and p.exists()):
+        if creating and (p in changes and changes[p] is not None
+                         or p not in changes and _lookup(context, p, name, "written") is not None):
             raise ToolError(f"{name} already exists: patch it instead of creating it")
         if p in changes:
             text = changes[p]
@@ -299,11 +393,8 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
         if deleting and lines:
             raise ToolError(f"the patch deletes {name} but its hunks leave {len(lines)} lines: "
                             "remove every line in the hunks")
-        if not deleting:
-            blocker = next(a for a in p.parents if a.exists())  # the nearest folder that exists
-            if not blocker.is_dir():
-                raise ToolError(f"cannot create {name}: {blocker.relative_to(context.workspace.resolve())} "
-                                "is a file, not a folder: choose another path")
+        # nothing is changed until every file is known to be writable (deleting a file: its folder)
+        _output_path(context, name, in_place=not (creating or deleting))
         changes[p] = None if deleting else "\n".join(lines) + ("\n" if lines and ends_with_newline else "")
     for p, text in changes.items():
         if text is None:
@@ -314,29 +405,23 @@ def apply_patch(patch: str, *, context: ToolContext) -> ApplyPatchResult:
     return {"files": [names[p] for p in changes]}
 
 
-def _existing_path(context: ToolContext, path: str) -> Path:
-    p = context.path(path)
-    if not p.exists():
-        raise ToolError(f"no such file or folder: {path}: check the path with find_files")
-    return p
-
-
 def _walk_files(context: ToolContext, root: Path,
-                unlisted: list[tuple[Path, OSError]] | None = None) -> Iterator[tuple[Path, str]]:
+                skipped: list[Path] | None = None) -> Iterator[tuple[Path, str]]:
     """Every file under ``root`` (or ``root`` itself, a file) in path order, with its workspace-relative
     name. Skips ``.scratch``, VCS and cache folders, never descends a symlinked folder and skips
-    symlinks that lead out of the workspace or cannot be followed (a loop of links). A folder that
-    cannot be listed is skipped, and added with its error to ``unlisted`` when that is given."""
+    symlinks that lead out of the workspace or cannot be followed (a loop of links). A file that cannot
+    be read and a folder that cannot be listed or entered are skipped, and added to ``skipped`` when
+    that is given. ``root`` itself is the caller's to check."""
     base = context.workspace.resolve()
     if root.is_file():
         yield root, str(root.relative_to(base))
         return
     try:  # (follow_symlinks=False: a link that loops must not stop the listing; links are not descended)
-        entries = sorted(os.scandir(root),
+        entries = sorted(_folder_entries(root),
                          key=lambda e: e.name + ("/" if e.is_dir(follow_symlinks=False) else ""))
-    except OSError as exc:
-        if unlisted is not None:
-            unlisted.append((root, exc))
+    except OSError:
+        if skipped is not None:
+            skipped.append(root)
         return
     for entry in entries:
         p = Path(entry.path)
@@ -348,9 +433,13 @@ def _walk_files(context: ToolContext, root: Path,
                 continue
         elif entry.is_dir():
             if entry.name not in _WALK_SKIP_DIRS:
-                yield from _walk_files(context, p, unlisted)
+                yield from _walk_files(context, p, skipped)
             continue
         if entry.is_file():
+            if not os.access(p, os.R_OK):
+                if skipped is not None:
+                    skipped.append(p)
+                continue
             yield p, str(p.relative_to(base))
 
 
@@ -382,8 +471,9 @@ def find_files(pattern: str, path: str = ".", *, context: ToolContext) -> FindFi
 
     The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
     workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
-    ``truncated`` says there were more). Folders that cannot be listed are skipped."""
-    root = _existing_path(context, path)
+    ``truncated`` says there were more). Files that cannot be read and folders that cannot be listed or
+    entered are skipped; ``path`` itself must be a folder that can be listed and entered."""
+    root = _readable(context, _existing_path(context, path), path)
     if not root.is_dir():
         raise ToolError(f"not a directory: {path}: give a folder to search in")
     regex = _glob_regex(pattern)
@@ -411,7 +501,8 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
     and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
     matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
     says there were more. Binary, non-UTF-8, over-10 MB and unreadable files, and folders that cannot
-    be listed, are skipped."""
+    be listed or entered, are skipped; ``path`` itself, a file or a folder, must be one that can be read
+    (a folder: listed and entered)."""
     try:
         regex = re.compile(pattern)
     except re.error as e:
@@ -423,14 +514,15 @@ def search_files(pattern: str, path: str = ".", include: str | None = None, cont
     include_regex = _glob_regex(include) if include else None
     matches: list[SearchMatch] = []
     size = 0
-    for p, name in _walk_files(context, _existing_path(context, path)):
+    root = _readable(context, _existing_path(context, path), path)
+    for p, name in _walk_files(context, root):
         if include_regex and not include_regex.match(p.name):
             continue
         try:
             if p.stat().st_size > MAX_SEARCH_FILE_BYTES:
                 continue
             data = p.read_bytes()
-        except OSError:  # cannot be read: skipped like a binary file
+        except OSError:  # cannot be read after all (it changed during the search): skipped
             continue
         if b"\0" in data[:8192]:
             continue
@@ -465,14 +557,11 @@ def _inside_path(context: ToolContext, path: str) -> Path:
 
 def _free_destination(context: ToolContext, src: str, dst: str) -> Path:
     d = context.path(dst)
-    if d.exists():
+    if _lookup(context, d, dst, "written") is not None:
         raise ToolError(f"{dst} already exists: choose another destination, or delete it first")
     if d == context.workspace.resolve() or d.is_relative_to(context.path(src)):
         raise ToolError(f"cannot put {dst} inside {src}: choose a destination outside it")
-    blocker = next(a for a in d.parents if a.exists())
-    if not blocker.is_dir():
-        raise ToolError(f"cannot create {dst}: {blocker.name} is a file, not a folder: choose another path")
-    return d
+    return _output_path(context, dst)
 
 
 def move_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
@@ -481,7 +570,10 @@ def move_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
     s = _inside_path(context, src)
     d = _free_destination(context, src, dst)
     d.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(s, d)
+    try:  # (taking it out of its folder needs that folder to allow writing)
+        shutil.move(s, d)
+    except OSError as exc:
+        raise _cannot(context, src, "moved", exc) from None
     return {"src": src, "dst": dst}
 
 
@@ -490,6 +582,7 @@ def copy_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
     s = _inside_path(context, src)
     if s.is_dir():
         raise ToolError(f"{src} is a folder: copy_file copies single files; copy its files one by one")
+    _readable(context, s, src)
     d = _free_destination(context, src, dst)
     d.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(s, d)
@@ -499,12 +592,15 @@ def copy_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
 def delete_file(path: str, recursive: bool = False, *, context: ToolContext) -> DeleteFileResult:
     """Delete a file, or a folder with ``recursive=true`` (with everything in it)."""
     p = _inside_path(context, path)
-    if p.is_dir():
-        if not recursive:
-            raise ToolError(f"{path} is a folder: pass recursive=true to delete it and everything in it")
-        shutil.rmtree(p)
-    else:
-        p.unlink()
+    try:
+        if p.is_dir():
+            if not recursive:
+                raise ToolError(f"{path} is a folder: pass recursive=true to delete it and everything in it")
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+    except OSError as exc:  # (what could be deleted before the error is gone)
+        raise _cannot(context, path, "deleted", exc) from None
     return {"path": path}
 
 
@@ -521,20 +617,21 @@ def file_info(path: str, *, context: ToolContext) -> FileInfoResult:
 
 
 async def _write_file(ctx: ToolContext, path: str, content: str) -> dict[str, Any]:
-    p = ctx.path(path)
+    p = _output_path(ctx, path, in_place=True)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content)
     return {"path": path, "bytes": len(content.encode())}
 
 
 async def _list_files(ctx: ToolContext, path: str) -> dict[str, Any]:
-    root = ctx.path(path or ".")
+    root = _readable(ctx, _existing_path(ctx, path or "."), path or ".")
     if not root.is_dir():
         raise ToolError(f"not a directory: {path}")
     files = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
-        for name in sorted(filenames):
+        dirnames[:] = sorted(d for d in dirnames  # (os.walk leaves out one it cannot list)
+                             if d not in _SKIP_DIRS and os.access(Path(dirpath, d), os.R_OK | os.X_OK))
+        for name in sorted(n for n in filenames if os.access(Path(dirpath, n), os.R_OK)):
             files.append(str((Path(dirpath) / name).relative_to(ctx.workspace.resolve())))
             if len(files) >= 1000:
                 return {"files": files, "truncated": True}
@@ -549,7 +646,8 @@ TOOLS: list[ToolSpec] = [
                  _schema(path=("string", "path relative to the workspace"),
                          content=("string", "full file contents")),
                  obj(path=STRING, bytes=INTEGER), _write_file),
-        ToolSpec("list_files", "List files under a workspace directory (recursive).",
+        ToolSpec("list_files", "List files under a workspace directory (recursive). Files that cannot be "
+                 "read and folders that cannot be listed or entered are left out.",
                  _schema(path=("string", "directory relative to the workspace; '.' for the root")),
                  obj(files=list_of(STRING), truncated=Type("boolean")), _list_files),
 ]

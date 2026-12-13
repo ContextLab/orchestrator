@@ -8,7 +8,6 @@ import dataclasses
 import datetime
 import json
 import math
-import os
 import re
 import shutil
 from pathlib import Path
@@ -26,7 +25,7 @@ from .core import (
     system_program,
     tool_from_function,
 )
-from .files import _existing_file, _read_utf8
+from .files import _existing_file, _folder_entries, _lookup, _output_path, _read_utf8
 
 
 class PdfPage(TypedDict):
@@ -202,7 +201,7 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
     in other files. PDF output is not offered here: use markdown_to_pdf."""
     pandoc = _pandoc()
     src = _existing_file(context, path)
-    dst = context.path(output)
+    dst = _output_path(context, output, in_place=True)  # (pandoc writes the file itself)
     # pandoc makes a PDF (running LaTeX) for a pdf format or for any output named *.pdf
     if to.lower().lstrip(".") in ("pdf", "beamer") or dst.suffix.lower() == ".pdf":
         raise ToolError(f"cannot make a PDF (to={to}, output={output}): "
@@ -224,15 +223,18 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
 
     Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
     workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
-    made, so it survives a failure or a timeout."""
+    made, so it survives a failure or a timeout. The PDF is made next to the Markdown file and then
+    moved to ``output``, so the Markdown file's folder must allow writing."""
     _pandoc()
     system_program("pdflatex", **_TEX_INSTALL)
     src = _existing_file(context, path)
-    dst = context.path(output)
+    dst = _output_path(context, output)
     default = src.with_suffix(".pdf")  # where report_pdf writes
-    if dst != default and default.exists():
-        raise ToolError(f"{default.relative_to(context.workspace.resolve())} already exists and would be "
-                        "overwritten: choose that name as the output, or move or delete it first")
+    default_name = str(default.relative_to(context.workspace.resolve()))
+    if dst != default and _lookup(context, default, default_name, "written") is not None:
+        raise ToolError(f"{default_name} already exists and would be overwritten: choose that name as the "
+                        "output, or move or delete it first")
+    _output_path(context, default_name)
     try:
         made = await report_pdf(src, context.workspace, timeout=context.shell_timeout)
     except ReportTimeout:
@@ -365,7 +367,7 @@ def write_table(path: str, columns: list[str], rows: list[list[str]], *,
 
     ``columns`` are the column names and ``rows`` a list of rows, each a list of cells (text, numbers,
     true/false or null) with one cell per column. Parquet needs one type per column."""
-    p = context.path(path)
+    p = _output_path(context, path, in_place=True)
     suffix = _suffix(p, path)
     for number, row in enumerate(rows, 1):
         if len(row) != len(columns):
@@ -474,6 +476,7 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
                         "compile again")
     _refuse_links_out(tex.parent, context.workspace.resolve())
     pdf = tex.with_suffix(".pdf")
+    _output_path(context, str(pdf.relative_to(context.workspace.resolve())))  # and its .aux, .log ...
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one
     tex.with_suffix(".log").unlink(missing_ok=True)
     cwd = tex.parent
@@ -519,7 +522,8 @@ _LINK_FIX = ("put the document and its files in a folder of their own and compil
 def _refuse_links_out(folder: Path, workspace: Path) -> None:
     """Refuse a link under ``folder`` that leads out of the workspace or cannot be followed: TeX may
     write any name in the folder or below it, and would write through the link. A link to a folder in
-    the workspace is searched too (each folder once); a folder that cannot be listed is refused, and
+    the workspace is searched too (each folder once); a folder that cannot be listed or entered is
+    refused, and
     so is a search of over MAX_LATEX_FOLDER_ENTRIES entries. A real folder whose name starts with a
     dot is not searched: TeX itself writes nothing inside it (openout_any=p in _TEX_ENV); lualatex's
     Lua code can write there and through any link, so for it the search only stops accidents. Links
@@ -531,10 +535,10 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
             continue
         visited.add(top)
         try:
-            entries = sorted(os.scandir(top), key=lambda e: e.name, reverse=True)
+            entries = sorted(_folder_entries(top), key=lambda e: e.name, reverse=True)
         except OSError as exc:
-            raise ToolError(f"{top.relative_to(workspace)} cannot be listed ({exc.strerror}), so it "
-                            "cannot be checked for links: make it readable, or move it out of the "
+            raise ToolError(f"{top.relative_to(workspace)} cannot be listed or entered ({exc.strerror}), "
+                            "so it cannot be checked for links: make it readable, or move it out of the "
                             "document's folder") from None
         for entry in entries:
             seen += 1

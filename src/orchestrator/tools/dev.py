@@ -26,6 +26,7 @@ from .core import (
     system_program,
     tool_from_function,
 )
+from .files import _existing_file, _existing_path, _readable
 
 
 class PythonEnvResult(TypedDict):
@@ -157,9 +158,7 @@ async def run_notebook(path: str, timeout: float = 600, *, context: ToolContext)
     nbformat = lazy_import("nbformat", "notebooks", "reading notebooks")
     nbclient = lazy_import("nbclient", "notebooks", "running notebooks")
     lazy_import("ipykernel", "notebooks", "running notebooks")
-    nb_path = context.path(path)
-    if not nb_path.is_file():
-        raise ToolError(f"no such file: {path}: check the path with list_files")
+    nb_path = _existing_file(context, path)
     try:
         notebook = nbformat.read(nb_path, as_version=4)
     except Exception as exc:  # nbformat raises several unrelated types for bad files
@@ -294,9 +293,7 @@ async def run_tests(path: str = ".", args: list[str] | None = None, *,
     The tests run as you, for at most 5 minutes (the fixed limit for one call)."""
     lazy_import("pytest", "build", "running tests")
     args = args or []
-    target = context.path(path)
-    if not target.exists():
-        raise ToolError(f"no such file or folder: {path}: check the path with list_files")
+    target = _readable(context, _existing_path(context, path), path)
     _checked_args(context, args)
     root = context.workspace.resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -336,12 +333,12 @@ async def lint(path: str = ".", *, context: ToolContext) -> LintResult:
     """Check Python files in the workspace with ruff (using the project's ruff configuration if any).
 
     Returns ``{issues: [{file, line, code, message}], truncated}``; ``file`` is relative to the
-    workspace, ``code`` is the rule (for example ``F401``) and a file that does not parse gives one
-    issue with the code ``syntax-error``. At most 1 000 issues come back. Needs ruff."""
+    workspace, ``code`` is the rule (for example ``F401``), a file that does not parse gives one
+    issue with the code ``syntax-error`` and one that ruff cannot read one with the code ``E902`` (ruff
+    passes over a folder it cannot list without an issue). At most 1 000 issues come back. Needs
+    ruff."""
     ruff = _ruff()
-    target = context.path(path)
-    if not target.exists():
-        raise ToolError(f"no such file or folder: {path}: check the path with list_files")
+    target = _readable(context, _existing_path(context, path), path)
     result = await run_process([ruff, "check", "--output-format", "json", "--no-cache",
                                 "--extend-exclude", ".scratch", str(target)], context.workspace,
                                context.shell_timeout)

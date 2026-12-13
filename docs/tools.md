@@ -20,6 +20,12 @@ wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The o
 on your machine: they read and write the workspace, reach the network and devices, and run fixed
 programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
 
+A workspace path given to a tool that cannot be read (a file without read permission, or a folder that
+cannot be listed or entered) is an error that names it and says it cannot be read, and a path a tool
+would write that cannot be written is an error that says so. Files and folders that a tool only meets
+while going through a folder (`find_files`, `list_files`, `search_files`, `embed_index`) are left out
+when they cannot be read.
+
 ## Audio and video tools
 
 Transcribe speech, cut frames and clips out of a video, ask a vision model about a video, and make a video from a prompt.
@@ -578,8 +584,10 @@ Python in a throwaway venv, notebooks, pytest and ruff.
 Check Python files in the workspace with ruff (using the project's ruff configuration if any).
 
 Returns ``{issues: [{file, line, code, message}], truncated}``; ``file`` is relative to the
-workspace, ``code`` is the rule (for example ``F401``) and a file that does not parse gives one
-issue with the code ``syntax-error``. At most 1 000 issues come back. Needs ruff.
+workspace, ``code`` is the rule (for example ``F401``), a file that does not parse gives one
+issue with the code ``syntax-error`` and one that ruff cannot read one with the code ``E902`` (ruff
+passes over a folder it cannot list without an issue). At most 1 000 issues come back. Needs
+ruff.
 
 **Programs:** `ruff`  
 **Runs code as you.**
@@ -963,7 +971,8 @@ Make a PDF from a Markdown file in the workspace with pandoc and LaTeX.
 
 Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
 workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
-made, so it survives a failure or a timeout.
+made, so it survives a failure or a timeout. The PDF is made next to the Markdown file and then
+moved to ``output``, so the Markdown file's folder must allow writing.
 
 **Programs:** `pandoc`, `pdflatex`  
 **Runs code as you.**
@@ -1268,7 +1277,8 @@ Find files by glob pattern, e.g. ``**/*.py``, under a workspace folder.
 
 The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
 workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
-``truncated`` says there were more). Folders that cannot be listed are skipped.
+``truncated`` says there were more). Files that cannot be read and folders that cannot be listed or
+entered are skipped; ``path`` itself must be a folder that can be listed and entered.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1292,7 +1302,7 @@ Example:
 
 ### `list_files`
 
-List files under a workspace directory (recursive).
+List files under a workspace directory (recursive). Files that cannot be read and folders that cannot be listed or entered are left out.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1382,7 +1392,8 @@ Search file contents for a regular expression (Python syntax), line by line.
 and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
 matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
 says there were more. Binary, non-UTF-8, over-10 MB and unreadable files, and folders that cannot
-be listed, are skipped.
+be listed or entered, are skipped; ``path`` itself, a file or a folder, must be one that can be read
+(a folder: listed and entered).
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1841,10 +1852,10 @@ Example:
 
 Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
 skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
-unreadable files in it, and folders in it that cannot be listed, are skipped and counted in ``skipped``,
-and hidden files and folders are skipped without being counted; a binary, over-5 MB or unreadable file
-named in ``paths``, or a folder there that cannot be listed, is an error, and a hidden file or folder
-named there is indexed); each file is cut into chunks of up
+unreadable files in it, and folders in it that cannot be listed or entered, are skipped and counted in
+``skipped``, and hidden files and folders are skipped without being counted; a binary, over-5 MB or
+unreadable file named in ``paths``, or a folder there that cannot be listed or entered, is an error,
+and a hidden file or folder named there is indexed); each file is cut into chunks of up
 to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
 ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
 ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default

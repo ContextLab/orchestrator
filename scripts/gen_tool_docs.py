@@ -41,6 +41,12 @@ produced during a run (a `pipeline: $expr` step) may not use code tools, so it c
 wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The other tools still act
 on your machine: they read and write the workspace, reach the network and devices, and run fixed
 programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
+
+A workspace path given to a tool that cannot be read (a file without read permission, or a folder that
+cannot be listed or entered) is an error that names it and says it cannot be read, and a path a tool
+would write that cannot be written is an error that says so. Files and folders that a tool only meets
+while going through a folder (`find_files`, `list_files`, `search_files`, `embed_index`) are left out
+when they cannot be read.
 """
 
 

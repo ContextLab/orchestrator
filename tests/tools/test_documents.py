@@ -753,10 +753,9 @@ def test_compile_latex_refuses_a_document_whose_name_starts_with_a_dot(ctx):
     assert sorted(p.name for p in ctx.workspace.iterdir()) == [".q.tex"], "nothing ran"
 
 
-def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
-    """In a folder the engine cannot write, the first pass writes no log. bibtex must not run on the
-    .aux an earlier compile left (it would also find nothing it may write), and the error says why
-    there is no log rather than pointing at one."""
+def test_compile_latex_runs_nothing_in_a_folder_it_cannot_write(ctx):
+    """In a folder the engine cannot write, nothing runs: not the engine, and not bibtex on the .aux an
+    earlier compile left; the error says the PDF cannot be written there and names the folder."""
     need("pdflatex", NEEDS_TEX)
     paper = ctx.workspace / "paper"
     paper.mkdir()
@@ -770,7 +769,7 @@ def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
     finally:
         paper.chmod(0o755)
     print(e.value)
-    assert "wrote no log" in str(e.value) and "can be written" in str(e.value)
+    assert str(e.value).startswith("paper/q.pdf cannot be written (permission denied: paper): ")
     assert sorted(p.name for p in paper.iterdir()) == ["q.aux", "q.tex", "refs.bib"]
 
 

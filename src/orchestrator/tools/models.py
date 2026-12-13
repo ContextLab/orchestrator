@@ -16,7 +16,7 @@ from typing import Any, TypedDict
 
 from .._lazy import lazy_import
 from .core import ToolContext, ToolError, _truncate, ask_once, tool_from_function
-from .files import _walk_files
+from .files import _cannot, _existing_path, _readable, _walk_files
 from .hf import hub_id, pinned_safetensors_model
 from .research import DATASET_TIME_FACTOR, _fit, _hub_error
 
@@ -88,7 +88,8 @@ def _index_dir(context: ToolContext, index: str) -> Path:
 def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str, str]], int]:
     """``{path, chunk}`` for each chunk of each file in ``paths``, and the number of files skipped; a
     folder gives its text files (binary, over-5 MB and unreadable files in it are skipped and counted,
-    and so is each folder in it that cannot be listed; hidden ones are skipped without being counted).
+    and so is each folder in it that cannot be listed or entered; hidden ones are skipped without being
+    counted).
     Stops with a ToolError as soon as there are more than
     ``MAX_CHUNKS``, so a huge folder is never read whole."""
     if not paths:
@@ -96,21 +97,19 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str,
     found: list[dict[str, str]] = []
     skipped = read = 0
     for given in paths:
-        path = context.path(given)
-        if not path.exists():
-            raise ToolError(f"{given} does not exist: list files first (list_dir) and pass existing paths")
+        path = _readable(context, _existing_path(context, given), given)
         explicit = path.is_file()
-        unlisted: list[tuple[Path, OSError]] = []
-        for file, rel in _walk_files(context, path, unlisted):  # skips links that leave the workspace
+        left_out: list[Path] = []
+        for file, rel in _walk_files(context, path, left_out):  # skips links that leave the workspace
             if not explicit and any(part.startswith(".") for part in file.relative_to(path).parts):
                 continue
-            if file.stat().st_size > MAX_FILE_BYTES:
-                if explicit:
-                    raise ToolError(f"{given} is over {MAX_FILE_BYTES // 1024 // 1024} MB: split it into "
-                                    "smaller files first")
-                skipped += 1
-                continue
             try:
+                if file.stat().st_size > MAX_FILE_BYTES:
+                    if explicit:
+                        raise ToolError(f"{given} is over {MAX_FILE_BYTES // 1024 // 1024} MB: split it "
+                                        "into smaller files first")
+                    skipped += 1
+                    continue
                 text = file.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 if explicit:
@@ -118,10 +117,9 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str,
                                     "(read_pdf, read_docx ...)") from None
                 skipped += 1
                 continue
-            except OSError as exc:
+            except OSError as exc:  # (it changed since it was found)
                 if explicit:
-                    raise ToolError(f"{rel} cannot be read ({exc.strerror}): check its permissions, or "
-                                    "leave it out of paths") from None
+                    raise _cannot(context, given, "read", exc) from None
                 skipped += 1
                 continue
             read += 1
@@ -129,12 +127,7 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str,
             if len(found) > MAX_CHUNKS:
                 raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit (reached "
                                 f"after reading {read} files): index fewer or smaller files")
-        for folder, exc in unlisted:
-            if folder == path:
-                raise ToolError(f"{given} cannot be read ({exc.strerror}): check its permissions, or leave "
-                                "it out of paths")
-            if not any(part.startswith(".") for part in folder.relative_to(path).parts):
-                skipped += 1
+        skipped += sum(not any(part.startswith(".") for part in p.relative_to(path).parts) for p in left_out)
     return found, skipped
 
 
@@ -176,10 +169,10 @@ async def embed_index(paths: list[str], index: str = "default",
                       model: str = DEFAULT_EMBEDDING_MODEL, *, context: ToolContext) -> EmbedIndexResult:
     """Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
     skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
-    unreadable files in it, and folders in it that cannot be listed, are skipped and counted in ``skipped``,
-    and hidden files and folders are skipped without being counted; a binary, over-5 MB or unreadable file
-    named in ``paths``, or a folder there that cannot be listed, is an error, and a hidden file or folder
-    named there is indexed); each file is cut into chunks of up
+    unreadable files in it, and folders in it that cannot be listed or entered, are skipped and counted in
+    ``skipped``, and hidden files and folders are skipped without being counted; a binary, over-5 MB or
+    unreadable file named in ``paths``, or a folder there that cannot be listed or entered, is an error,
+    and a hidden file or folder named there is indexed); each file is cut into chunks of up
     to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
     ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
     ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
