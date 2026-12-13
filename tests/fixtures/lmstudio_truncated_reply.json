@@ -1,0 +1,32 @@
+{
+  "_comment": "A real reply of LM Studio (qwen/qwen4-35b-a3b, 2026-12-12) to 'What is 17 times 23?' with max_tokens 20: it stopped at the length limit while reasoning, with empty content.",
+  "reasoning_only": {
+    "id": "chatcmpl-scm18186yhi1s72i0g520l",
+    "object": "chat.completion",
+    "created": 1797129613,
+    "model": "qwen/qwen4-35b-a3b",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "17 × 23 = 391.\n\nLet me verify: 17",
+          "tool_calls": []
+        },
+        "logprobs": null,
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 32,
+      "completion_tokens": 20,
+      "total_tokens": 52,
+      "completion_tokens_details": {
+        "reasoning_tokens": 20
+      }
+    },
+    "stats": {},
+    "system_fingerprint": "qwen/qwen4-35b-a3b"
+  }
+}

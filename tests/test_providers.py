@@ -107,3 +107,24 @@ def test_an_anthropic_reply_cut_while_thinking_says_so():
     print(cut, repr(cut.text))
     assert cut.text.startswith('{"essay": "Lighthouses') and "thinking" not in str(cut)
     assert str(cut) == "claude-haiku-5-5 hit the output token limit (30)"
+
+
+def test_an_openai_compatible_reply_cut_while_reasoning_says_so():
+    """A recorded real reply of LM Studio at max_tokens 20: finish_reason length, empty content, and
+    the reasoning in reasoning_content. The error must say it was cut while thinking; a reply with
+    text keeps the plain message."""
+    from openai.types.chat import ChatCompletion
+
+    from orchestrator.providers import Usage, openai_truncation
+
+    reply = json.loads((Path(__file__).parent / "fixtures" / "lmstudio_truncated_reply.json").read_text())
+    completion = ChatCompletion.model_validate(reply["reasoning_only"])
+    choice = completion.choices[0]
+    assert choice.finish_reason == "length" and choice.message.content == ""
+    cut = openai_truncation("qwen/qwen4-35b-a3b", choice.message, Usage(32, 20, 1))
+    print(cut, repr(cut.text))
+    assert str(cut) == "qwen/qwen4-35b-a3b hit its output token limit while thinking, before any text"
+    assert cut.text == "" and cut.usage.output_tokens == 20
+    texted = choice.message.model_copy(update={"content": "17 x 23 = 391"})
+    cut = openai_truncation("qwen/qwen4-35b-a3b", texted, Usage(32, 20, 1))
+    assert str(cut) == "qwen/qwen4-35b-a3b hit its output token limit" and cut.text == "17 x 23 = 391"

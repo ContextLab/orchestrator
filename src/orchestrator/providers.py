@@ -51,13 +51,27 @@ class TruncatedOutput(ProviderError):
         self.text = text
 
 
+_WHILE_THINKING = " while thinking, before any text"
+
+
 def anthropic_truncation(model: str, limit: int, message: Any, usage: Usage) -> TruncatedOutput:
     """The error for an Anthropic reply that stopped at ``limit`` output tokens, with its text. A
     reply cut inside its thinking has no text, and the message says so."""
     text = "".join(b.text for b in message.content if b.type == "text")
     thinking = not text and any(b.type in ("thinking", "redacted_thinking") for b in message.content)
     return TruncatedOutput(f"{model} hit the output token limit ({limit})"
-                           + (" while thinking, before any text" if thinking else ""), usage, text)
+                           + (_WHILE_THINKING if thinking else ""), usage, text)
+
+
+def openai_truncation(model: str, message: Any, usage: Usage) -> TruncatedOutput:
+    """The error for a Chat Completions reply that stopped at the length limit, with its text. A reply
+    cut while reasoning has no text but reasoning in ``reasoning_content`` (LM Studio) or
+    ``reasoning``, and the message says so."""
+    text = message.content or ""
+    extra = message.model_extra or {}
+    thinking = not text and any(extra.get(k) for k in ("reasoning_content", "reasoning"))
+    return TruncatedOutput(f"{model} hit its output token limit" + (_WHILE_THINKING if thinking else ""),
+                           usage, text)
 
 
 @dataclass(frozen=True)
@@ -502,8 +516,7 @@ class OpenAISession(Session):
         usage = Usage(u.prompt_tokens if u else 0, u.completion_tokens if u else 0, 1)
         self.usage.add(usage)
         if choice.finish_reason == "length":
-            raise TruncatedOutput(f"{self.model} hit its output token limit", usage,
-                                  choice.message.content or "")
+            raise openai_truncation(self.model, choice.message, usage)
         message = choice.message
         calls = [_tool_call(tc.id, tc.function.name, tc.function.arguments)
                  for tc in message.tool_calls or []]
