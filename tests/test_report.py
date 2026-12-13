@@ -116,8 +116,8 @@ def test_pdf_report_draws_images_only_from_the_workspace(tmp_path):
 
     def images(text):
         md = write_report("t", None, {}, {"text": text}, tmp_path, ws, seconds=0, tokens=0, warnings=[])
-        listing = subprocess.run(["pdfimages", "-list", str(asyncio.run(report_pdf(md, ws)))], capture_output=True,
-                                 text=True, check=True).stdout
+        listing = subprocess.run(["pdfimages", "-list", str(asyncio.run(report_pdf(md, ws)))],
+                                 capture_output=True, text=True, check=True).stdout
         print(text, listing)
         return sum(1 for line in listing.splitlines()[2:] if " image " in line)
 
