@@ -135,8 +135,8 @@ async def _guard_response(response: Any) -> None:
         raise
 
 
-_CONNECT_TIMEOUT = 5.0  # seconds to wait for one connection attempt
-_CONNECT_RETRIES = 3
+_CONNECT_TIMEOUT = 4.0  # seconds to wait for one connection attempt
+_CONNECT_RETRIES = 5  # six attempts in all fit in the 30 s limit
 
 
 @contextlib.asynccontextmanager
