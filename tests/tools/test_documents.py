@@ -774,6 +774,45 @@ def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
     assert sorted(p.name for p in paper.iterdir()) == ["q.aux", "q.tex", "refs.bib"]
 
 
+def test_compile_latex_runs_no_helper_after_a_first_pass_that_failed(ctx):
+    """A document with no \\begin{document} stops TeX at the end of the file ("! Emergency stop.", exit
+    code 1) without a file:line: error line. A stale q.aux naming a bibliography must not make bibtex
+    run (and then the engine again): the first pass failed, so nothing more runs, nothing new is
+    written beside the log, and the error carries what TeX said."""
+    need("pdflatex", NEEDS_TEX)
+    need("bibtex", NEEDS_TEX)
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\n\\relax\n")
+    (ctx.workspace / "q.aux").write_text("\\citation{knuth84}\n\\bibdata{refs}\n\\bibstyle{plain}\n")
+    (ctx.workspace / "refs.bib").write_text(BIB)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert sorted(p.name for p in ctx.workspace.iterdir()) == ["q.aux", "q.log", "q.tex", "refs.bib"]
+    assert "Emergency stop" in str(e.value) and "no legal \\end found" in str(e.value)
+    assert "see the .log file" not in str(e.value)
+
+
+def test_compile_latex_advice_beside_a_plain_virtual_environment(ctx):
+    """A venv made with `python -m venv venv` (no dot) beside a root-level document: its python links
+    out of the workspace, so the compile is refused. The error names the link by its workspace path,
+    says it is in a folder the compile may write to, and gives as the fix putting the document in a
+    folder of its own; removing the link comes only as "if it is not needed" (the venv needs it)."""
+    import venv
+
+    need("pdflatex", NEEDS_TEX)
+    venv.create(ctx.workspace / "venv", symlinks=True)
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    message = str(e.value)
+    print(message)
+    assert message.startswith("venv/bin/") and "is a link that leads outside the workspace" in message
+    assert "in a folder the compile may write to" in message
+    fix = message.index("put the document and its files in a folder of their own and compile again")
+    assert fix < message.index("remove the link") and "if it is not needed" in message
+    assert str(ctx.workspace) not in message and not (ctx.workspace / "q.pdf").exists()
+
+
 def _lua_writes(folder: str) -> str:
     """Lua that tries every way LuaTeX's libraries change files, each on its own name in ``folder``
     (each in pcall, so a refused one does not stop the rest)."""
@@ -785,14 +824,14 @@ def _lua_writes(folder: str) -> str:
 
 
 @pytest.mark.parametrize("where", ["plain/", ".git/", "OUTSIDE/", ".git/link/"])
-def test_lualatex_lua_code_writes_only_where_tex_may(ctx, tmp_path, where):
-    """lualatex runs a document's Lua (\\directlua); its file functions obey the same rule as TeX's own
-    writes under compile_latex's flags and openout_any=p. Probed with the real engine: io.open for
-    writing, os.rename, os.remove, lfs.mkdir, lfs.link and lfs.touch (lfs.symlink does not exist) all
-    act in an ordinary folder of the workspace (the control, which shows the probe runs) and do
-    nothing in a real dot folder, outside the workspace, or through a link planted in a dot folder
-    (which the search does not look into). A link the Lua makes may lead only to a plain relative
-    name, so it cannot be used to write outside either."""
+def test_lualatex_refuses_these_lua_file_functions_where_tex_may_not_write(ctx, tmp_path, where):
+    """lualatex runs a document's Lua (\\directlua). These of its file functions obey the same rule as
+    TeX's own writes under compile_latex's flags and openout_any=p: io.open for writing, os.rename,
+    os.remove, lfs.mkdir, lfs.link and lfs.touch (lfs.symlink does not exist) all act in an ordinary
+    folder of the workspace (the control, which shows the probe runs) and do nothing in a real dot
+    folder, outside the workspace, or through a link planted in a dot folder. A link the Lua makes may
+    lead only to a plain relative name, so it cannot be used to write outside either. Not every Lua
+    function obeys the rule: see test_known_limit_lualatex_lua_writes_outside_with_io_output_and_os_tmpdir."""
     need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -824,7 +863,7 @@ def test_lualatex_lua_code_writes_only_where_tex_may(ctx, tmp_path, where):
 
 
 @pytest.mark.parametrize("where", ["OUTSIDE", ".git", "plain/../..", "plain"])
-def test_lualatex_lua_code_cannot_move_its_working_folder_out_of_reach(ctx, tmp_path, where):
+def test_lualatex_lfs_chdir_refuses_folders_tex_may_not_write(ctx, tmp_path, where):
     """TeX checks write paths relative to the working folder, and lfs.chdir could move it. Probed with
     the real engine under compile_latex's flags and environment: lfs.chdir to a folder outside the
     workspace, to a real dot folder, or out again through .. returns nil and leaves the folder where it
@@ -871,6 +910,31 @@ def test_lualatex_lua_code_cannot_move_its_working_folder_out_of_reach(ctx, tmp_
         if where == "plain/../..":  # the first chdir worked: the writes land in plain
             expected["plain"] = ["xopen", "xrename", "xremove"]
         assert landed == expected
+
+
+def test_known_limit_lualatex_lua_writes_outside_with_io_output_and_os_tmpdir(ctx, tmp_path):
+    """A KNOWN LIMIT, recorded so that a change in LuaTeX shows up here: with lualatex, a document's
+    Lua code can write where TeX itself may not. Under compile_latex's flags and openout_any=p,
+    io.output(<path>) opens any file the user can write for writing (here, by absolute path, a file
+    in a folder beside the workspace that this test owns, and an existing file there, which is
+    overwritten), and os.tmpdir(<template>) makes a folder there. compile_latex's docstring says so;
+    the outside-write guarantee holds for pdflatex and xelatex only."""
+    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
+    beside = tmp_path / "beside"
+    beside.mkdir()
+    (beside / "existing.txt").write_text("before")
+    lua = " ".join(f"pcall(function() {c} end)" for c in [
+        f'io.output("{beside}/via_output"); io.write("x"); io.close()',
+        f'io.output("{beside}/existing.txt"); io.write("after"); io.close()',
+        f'os.tmpdir("{beside}/luatex.XXXXXX")'])
+    (ctx.workspace / "q.tex").write_text(
+        "\\documentclass{article}\\begin{document}\\directlua{" + lua + "}x\\end{document}\n")
+    print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
+    names = sorted(p.name for p in beside.iterdir())
+    print(names, (beside / "existing.txt").read_text())
+    assert (beside / "via_output").read_text() == "x"
+    assert (beside / "existing.txt").read_text() == "after"
+    assert any(n.startswith("luatex.") and (beside / n).is_dir() for n in names)
 
 
 def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):

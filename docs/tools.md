@@ -844,27 +844,31 @@ Read PDFs, Word files and tables; convert documents; compile LaTeX.
 
 Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files stay there too).
 
-``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs once; if that pass
-reports errors, nothing more runs. Otherwise bibtex (or biber if the document uses biblatex) runs
-when it cites and makeindex when it makes an index; if either ran, the engine runs again to read
-their output, and then once more to settle references (two engine passes without them, three
+``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs once; if that pass fails
+or reports errors, nothing more runs. Otherwise bibtex (or biber if the document uses biblatex)
+runs when it cites and makeindex when it makes an index; if either ran, the engine runs again to
+read their output, and then once more to settle references (two engine passes without them, three
 with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
-tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
-``biber.conf`` and TeX may not write outside the workspace (with ``lualatex`` neither may the
-document's Lua code: its file functions and ``lfs.chdir`` obey the same rule), but it can read
-any file the user can, and biber fetches any remote bibliography the document names
-(``\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
-write any file in the document's folder or below it, so before compiling, that folder is searched,
-with every folder of the workspace a link there leads to, and the compile is refused if any link
-found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-listed, or if the search passes 200 000 files and folders. Folders (not links) whose names start
-with a dot (``.venv``, ``.scratch``, ``.git``) are not searched: TeX runs with ``openout_any=p``,
-so it writes nothing inside them. Every link is checked whatever its name, and a folder a link
-leads to is searched whatever its own name. Links that stay in the workspace are allowed, and the
-compile can overwrite the files they reach. Not covered: a link made after the search (while the
-compile runs, say, by another process) and hard links, which look like ordinary files. The file
-name may use only letters, digits, spaces and ``. _ + -``, and may not start with a dot (the files
-the compile writes next to it would too).
+tool and ``none`` skips it. No program runs through a shell, shell escape is off and biber reads
+no ``biber.conf``. With ``pdflatex`` and ``xelatex``, TeX may not write outside the workspace nor
+any path with a dot name in it (it runs with ``openout_any=p``). With ``lualatex`` neither holds:
+a document's Lua code (``\directlua``) can write wherever the user can, for example with
+``io.output`` or ``os.tmpdir``. Every engine can read any file the user can, and biber fetches any
+remote bibliography the document names (``\addbibresource[location=remote]``) without the address
+checks of the web tools. TeX may write any file in the document's folder or below it, so before
+compiling, that folder is searched, with every folder of the workspace a link there leads to, and
+the compile is refused if any link found leads out of the workspace or cannot be followed (a loop
+of links), if a folder cannot be listed, or if the search passes 200 000 files and folders.
+Folders (not links) whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
+searched, which is sound for ``pdflatex`` and ``xelatex`` only, as TeX writes nothing inside them.
+The search is the same for ``lualatex``, where it still stops TeX's own writes going through a link
+by accident, but not a document's Lua code, which can write anywhere the user can, through links
+or not. Every link is checked whatever its name, and a folder a link leads to is searched whatever
+its own name. Links that stay in the workspace are allowed, and the compile can overwrite the files
+they reach. Not covered: a link made after the search (while the compile runs, say, by another
+process) and hard links, which look like ordinary files. The file name may use only letters,
+digits, spaces and ``. _ + -``, and may not start with a dot (the files the compile writes next to
+it would too).
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 
