@@ -138,3 +138,28 @@ def _png() -> bytes:
     raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def test_a_pdf_that_takes_too_long_is_a_report_error_and_leaves_nothing_running(tmp_path, monkeypatch):
+    """pandoc and its LaTeX run take far more than 0.05 s: the whole process group is stopped and
+    the error says what to do."""
+    import os
+
+    from orchestrator.report import ReportError, report_pdf
+
+    if shutil.which("pandoc") is None or shutil.which("pdflatex") is None:
+        pytest.skip("pandoc and pdflatex are needed: brew install pandoc; brew install --cask mactex-no-gui")
+    md = write_report("slow", None, {}, {"text": "Some text."}, tmp_path, tmp_path / "ws",
+                      seconds=0, tokens=0, warnings=[])
+    marker = f"orchestrator-report-test-{os.getpid()}"
+    monkeypatch.setenv("ORCH_REPORT_TEST_MARKER", marker)  # pandoc's children inherit it
+    with pytest.raises(ReportError, match=r"did not finish within 0\.05 s") as e:
+        report_pdf(md, tmp_path / "ws", timeout=0.05)
+    print(e.value)
+    assert "shorten" in str(e.value)
+    assert not md.with_suffix(".pdf").exists()
+    left = subprocess.run(["pgrep", "-f", "pdflatex|pandoc"], capture_output=True, text=True).stdout.split()
+    mine = [pid for pid in left
+            if marker in subprocess.run(["ps", "eww", "-o", "command=", "-p", pid], capture_output=True,
+                                        text=True).stdout]
+    assert mine == [], "pandoc and the LaTeX engine it started were stopped"

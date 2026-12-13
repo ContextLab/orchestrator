@@ -230,7 +230,7 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
         raise ToolError(f"{default.relative_to(context.workspace.resolve())} already exists and would be "
                         "overwritten: choose that name as the output, or move or delete it first")
     try:
-        made = await asyncio.to_thread(report_pdf, src, context.workspace)
+        made = await asyncio.to_thread(report_pdf, src, context.workspace, timeout=context.shell_timeout)
     except ReportError as exc:
         raise ToolError(f"{exc}: fix the Markdown, or check that a LaTeX engine is installed") from None
     if made != dst:

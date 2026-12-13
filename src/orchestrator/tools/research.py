@@ -1,8 +1,9 @@
 """Research tools: search arXiv and Semantic Scholar, read a paper, check a citation, and find and
 download Hugging Face datasets.
 
-Every web call is bounded by the context's ``fetch_timeout``; failures raise ToolError, and a service
-that rate limits says so (``HTTP 429``) and what to do. No tool here runs code from what it reads."""
+Every web call is bounded by the context's ``fetch_timeout``, a fixed 30 s; failures raise ToolError,
+and a service that rate limits says so (``HTTP 429``) and what to do. No tool here runs code from
+what it reads."""
 
 from __future__ import annotations
 

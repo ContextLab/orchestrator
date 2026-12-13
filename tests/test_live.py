@@ -179,7 +179,9 @@ def test_truncated_reply_is_logged_and_the_retry_asks_for_brevity(anthropic_mode
     for e in cut:
         print(e["attempt"], e["output_tokens"], repr(e["text_start"][:80]))
     assert [e["attempt"] for e in cut] == [0, 1, 2]
-    assert all(e["output_tokens"] == 30 and e["text_start"] for e in cut)
+    # each cut reply is recorded with its start, or (cut inside its thinking) says it has no text
+    assert all(e["output_tokens"] == 30
+               and (e["text_start"] or "while thinking, before any text" in e["error"]) for e in cut)
     transcript = next(e for e in found if e["event"] == "transcript")["messages"]
     notes = [m for m in transcript if m["role"] == "user" and m["content"] == TRUNCATED_PROMPT]
     assert len(notes) == 2  # one before each retry

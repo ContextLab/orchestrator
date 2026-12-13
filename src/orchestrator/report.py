@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+from .tools.core import SHELL_TIMEOUT
 
 _IMAGES_LUA = """
 local workspace = os.getenv("ORCHESTRATOR_WORKSPACE")
@@ -68,9 +71,10 @@ def write_report(name: str, description: str | None, inputs: dict[str, Any], out
     return path
 
 
-def report_pdf(markdown: Path, workspace: Path) -> Path:
+def report_pdf(markdown: Path, workspace: Path, *, timeout: float = SHELL_TIMEOUT) -> Path:
     """Convert a report to PDF with pandoc (which needs a LaTeX engine for PDF output). Images are
-    drawn only from the run's ``workspace``; any other image becomes a link."""
+    drawn only from the run's ``workspace``; any other image becomes a link. pandoc and the programs
+    it starts are stopped after ``timeout`` seconds (the tools' fixed limit), which is a ReportError."""
     if shutil.which("pandoc") is None:
         raise ReportError("PDF reports need pandoc (https://pandoc.org/installing.html); "
                           f"the markdown report is at {markdown}")
@@ -83,11 +87,21 @@ def report_pdf(markdown: Path, workspace: Path) -> Path:
         lua = Path(tmp) / "images.lua"
         lua.write_text(_IMAGES_LUA)
         env = os.environ | {"ORCHESTRATOR_WORKSPACE": str(workspace.resolve())}
-        proc = subprocess.run(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, "--lua-filter", str(lua),
-                               str(markdown), "-o", str(out), "-V", "geometry:margin=2.5cm"],
-                              capture_output=True, text=True, timeout=300, env=env)
+        # its own process group, so a timeout stops the LaTeX engine pandoc started as well
+        proc = subprocess.Popen(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, "--lua-filter", str(lua),
+                                 str(markdown), "-o", str(out), "-V", "geometry:margin=2.5cm"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
+        try:
+            _, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            out.unlink(missing_ok=True)
+            raise ReportError(f"pandoc did not finish within {timeout:g} s (the fixed limit): shorten the "
+                              f"document; the markdown is at {markdown}") from None
     if proc.returncode != 0:
-        raise ReportError(f"pandoc could not make a PDF: {proc.stderr.strip()[:500]}")
+        raise ReportError(f"pandoc could not make a PDF: {stderr.strip()[:500]}")
     return out
 
 

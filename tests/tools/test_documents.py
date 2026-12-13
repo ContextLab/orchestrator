@@ -260,6 +260,18 @@ def test_convert_document_does_not_read_files_outside_the_input(ctx, tmp_path):
     assert "TOP-SECRET" not in (out.read_text() if out.exists() else "")
 
 
+def test_markdown_to_pdf_keeps_to_the_tools_time_limit(tmp_path):
+    need("pandoc", NEEDS_PANDOC)
+    need("pdflatex", NEEDS_TEX)
+    (tmp_path / "ws").mkdir()
+    slow = ToolContext(tmp_path / "ws", shell_timeout=0.05)
+    (slow.workspace / "in.md").write_text("# Title\n\nSome text.\n")
+    with pytest.raises(ToolError, match=r"did not finish within 0\.05 s") as e:
+        call(slow, "markdown_to_pdf", path="in.md", output="in.pdf")
+    print(e.value)
+    assert not (slow.workspace / "in.pdf").exists()
+
+
 def test_missing_pandoc_names_every_installer(ctx, monkeypatch, tmp_path):
     (ctx.workspace / "in.md").write_text("hi")
     monkeypatch.setenv("PATH", str(tmp_path))

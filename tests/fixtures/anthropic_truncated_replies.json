@@ -1,0 +1,72 @@
+{
+ "thinking_only": {
+  "id": "msg_011ChxvFTKcTWzW55aVRod8q",
+  "container": null,
+  "content": [
+   {
+    "signature": "CAQS0wUKEwgUGAI4AUIIdGhpbmtpbmfgAQESDGb0rWLE4DWib0tKHhoM80uxHQJZy9hpy+mfIjDXb76BOC51nWty2gedqE1mEZdzVgcGUwYDY7s5L18ucv3OPGmJ4iUmcY7UemTwHZAq7QTjrrCqjCSJ4MirlcCSxj+8OhFxQxLO+k0D8gpsHkRizu1YKAs2QFDIdw4m3bC8LZAMwXRj1d1vzR/NU+bu3xLTokI1nzgIoqZvHh7Wl6Tgz2+FCLPgfdbs0mwZ/Yae0oYrAavknJhiGBqV7c417IVIHUeU92uDiZvqB8McPcoDzNfAiRPrhP+9D2X6ZeWtwR6oX1LYUN+M+n7/iN778b66yVzDsm5ZDjMX7cs94phgk2PpHev98lrpccrSEiLgI8gUBeTrJCAnRP9WhA1mrAIqlO+GnETMjewJL+qTaiVYRPRjlfiekStNs+rw+YhCNW2yFxswVLVPtGC3FapRYfi9xV/YQUW+IFF88mW2mm9BfTo/PcNVBQkV2NMAVC4NKU9sUF9jKxuTS7toWYQd0eye9IF5lsKyLmJQ8vUf0HFtSbQr58V0m39Cr3dhLZ3AGujnWCo0nxdDZ2BsV+vKVsXwejZLB5vuGvQETO3sZwPPZuV7CAslk4B33Xg7K17dgI3nX5dE2+xptZf+wWxZ6w1ccurKW0yDGDY7yHRsgolaLY2pbSmnBRWJ9gAccRRG4PwHCBqb4sp788dBsyFskhdZrSqFw6cKOtZwd1fSdzL6+4eeCHKGRb5AP+H3pROnh4RB5Hiv17w2KE3rY4lkxSe1CAzFkjzqnlMQmC5yFuggPF3bgDuF3O3kkCK/5d0rJ6ct+1RvOlZosiRYvqKkArmxtt8mhzDveRRHSQcPa4uOKPTT/61olRnJBKXitRGcBw+y/f3G3YxsmUeFZv18IE4Jmce2TEz48BDtpHm1TtsVp7wOa0p2BpOc2EDy5KoYAQ==",
+    "thinking": "",
+    "type": "thinking"
+   }
+  ],
+  "diagnostics": null,
+  "model": "claude-haiku-5-5",
+  "role": "assistant",
+  "stop_details": null,
+  "stop_reason": "max_tokens",
+  "stop_sequence": null,
+  "type": "message",
+  "usage": {
+   "cache_creation": {
+    "ephemeral_1h_input_tokens": 0,
+    "ephemeral_5m_input_tokens": 0
+   },
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "inference_geo": "global",
+   "input_tokens": 464,
+   "output_tokens": 30,
+   "output_tokens_details": {
+    "thinking_tokens": 30
+   },
+   "server_tool_use": null,
+   "service_tier": "standard",
+   "speed": "standard"
+  }
+ },
+ "text": {
+  "id": "msg_011ChxvFNb7K6jVZxj289Vmv",
+  "container": null,
+  "content": [
+   {
+    "citations": null,
+    "text": "{\"essay\": \"Lighthouses have stood as silent guardians along coastlines for centuries",
+    "type": "text"
+   }
+  ],
+  "diagnostics": null,
+  "model": "claude-haiku-5-5",
+  "role": "assistant",
+  "stop_details": null,
+  "stop_reason": "max_tokens",
+  "stop_sequence": null,
+  "type": "message",
+  "usage": {
+   "cache_creation": {
+    "ephemeral_1h_input_tokens": 0,
+    "ephemeral_5m_input_tokens": 0
+   },
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "inference_geo": "global",
+   "input_tokens": 409,
+   "output_tokens": 30,
+   "output_tokens_details": {
+    "thinking_tokens": 0
+   },
+   "server_tool_use": null,
+   "service_tier": "standard",
+   "speed": "standard"
+  }
+ }
+}

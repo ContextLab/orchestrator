@@ -1,4 +1,8 @@
-"""Provider configuration from the user's providers.yaml (real files), and finding a local model."""
+"""Provider configuration from the user's providers.yaml (real files), finding a local model, and how
+a reply cut at the output token limit is reported (recorded real replies)."""
+
+import json
+from pathlib import Path
 
 import pytest
 
@@ -78,3 +82,28 @@ def test_context_errors_say_how_to_fix_them():
     other = _context_hint("openai", "gpt", "This model's maximum context length is 128000 tokens")
     assert "larger window" in other and "lms" not in other
     assert _context_hint("lmstudio", "qwen/q", "rate limited") == ""
+
+
+# ------------------------------------------------------------------ replies cut at the token limit
+REPLIES = Path(__file__).parent / "fixtures" / "anthropic_truncated_replies.json"
+
+
+def test_an_anthropic_reply_cut_while_thinking_says_so():
+    """Recorded real replies of claude-haiku-5-5 at max_tokens 30 (the live truncation test): one was
+    cut inside its thinking block, so it has no text at all; the error must say so rather than leave
+    the record with an unexplained empty text."""
+    from anthropic.types import Message
+
+    from orchestrator.providers import Usage, anthropic_truncation
+
+    replies = json.loads(REPLIES.read_text())
+    thinking = Message.model_validate(replies["thinking_only"])
+    assert [b.type for b in thinking.content] == ["thinking"] and thinking.stop_reason == "max_tokens"
+    cut = anthropic_truncation("claude-haiku-5-5", 30, thinking, Usage(10, 30, 1))
+    print(cut, repr(cut.text))
+    assert cut.text == "" and "while thinking, before any text" in str(cut)
+    texted = Message.model_validate(replies["text"])
+    cut = anthropic_truncation("claude-haiku-5-5", 30, texted, Usage(10, 30, 1))
+    print(cut, repr(cut.text))
+    assert cut.text.startswith('{"essay": "Lighthouses') and "thinking" not in str(cut)
+    assert str(cut) == "claude-haiku-5-5 hit the output token limit (30)"

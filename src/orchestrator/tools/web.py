@@ -1,8 +1,9 @@
 """Web tools: search and fetch pages, download files, call HTTP APIs, drive a browser, and look up
 weather, stock quotes, news and Wikipedia.
 
-Every network call is bounded by the context's ``fetch_timeout`` (30 s by default); a downloaded file
-is bounded by its size cap instead of a total time. Failures raise ToolError.
+Every network call is bounded by the context's ``fetch_timeout``, a fixed 30 s (no pipeline setting
+changes it); a downloaded file is bounded by its size cap instead of a total time. Failures raise
+ToolError.
 
 Every tool here but ``http_request`` (a code tool) refuses link-local and cloud-metadata addresses
 (see ``_BLOCKED_NETWORKS`` and ``_METADATA_NAMES``): the host is checked after it is resolved and on

@@ -226,10 +226,13 @@ it cannot run itself, directly or through other files. Its own `models:` aliases
 parent's aliases fill in any it does not define, and command-line `-m` overrides apply to both.
 
 A pipeline produced during the run (`pipeline: $expr`) is validated before it runs, and a pipeline
-with problems fails the step. It may not run code on your machine: function steps, function checks,
-custom tools, every tool that counts as a code tool (marked in the [tool reference](tools.md), including `shell`,
-`run_python` and `http_request`), and pipeline files that use any of these are all refused. A generated
-pipeline may use only tools that are not code tools. That guarantees it cannot run code it wrote or
+with problems fails the step. It may not run code on your machine: custom tools, MCP servers (a
+command server runs on your machine; a URL server is reached from it), function steps, function
+checks, every tool that counts as a code tool (marked in the [tool reference](tools.md), including
+`shell`, `run_python` and `http_request`) or is not built in (saved and MCP tools), whether a tool
+step, an agent or a reviewer uses it, and sub-pipeline files that do any of these or cannot be read
+are all refused. The same holds for every pipeline it starts in turn, and each step is checked again
+as it runs. A generated pipeline may use only built-in tools that are not code tools. That guarantees it cannot run code it wrote or
 chose; it does not make it harmless, since the other tools read and write the workspace, reach the
 network and devices, and run fixed programs and models on inputs it picks.
 

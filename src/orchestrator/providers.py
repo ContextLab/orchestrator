@@ -51,6 +51,15 @@ class TruncatedOutput(ProviderError):
         self.text = text
 
 
+def anthropic_truncation(model: str, limit: int, message: Any, usage: Usage) -> TruncatedOutput:
+    """The error for an Anthropic reply that stopped at ``limit`` output tokens, with its text. A
+    reply cut inside its thinking has no text, and the message says so."""
+    text = "".join(b.text for b in message.content if b.type == "text")
+    thinking = not text and any(b.type in ("thinking", "redacted_thinking") for b in message.content)
+    return TruncatedOutput(f"{model} hit the output token limit ({limit})"
+                           + (" while thinking, before any text" if thinking else ""), usage, text)
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     name: str
@@ -430,8 +439,7 @@ class AnthropicSession(Session):
         if message.stop_reason == "refusal":
             raise ProviderError(f"{self.model} declined the request (refusal)")
         if message.stop_reason == "max_tokens":
-            raise TruncatedOutput(f"{self.model} hit the output token limit ({self.MAX_TOKENS})", usage,
-                                  "".join(getattr(b, "text", "") for b in message.content))
+            raise anthropic_truncation(self.model, self.MAX_TOKENS, message, usage)
         self.messages.append({"role": "assistant", "content": message.content})
         text = "".join(b.text for b in message.content if b.type == "text")
         calls = [ToolCall(b.id, b.name, dict(b.input)) for b in message.content if b.type == "tool_use"]

@@ -22,12 +22,13 @@ from typing import Any
 from ..types import Type, from_annotation
 
 MAX_OUTPUT_CHARS = 20_000
+SHELL_TIMEOUT = 300.0  # seconds a program or model call may take (ToolContext.shell_timeout); fixed
 
 
 @dataclass
 class ToolContext:
     workspace: Path
-    shell_timeout: float = 300.0
+    shell_timeout: float = SHELL_TIMEOUT
     fetch_timeout: float = 30.0
     run_id: str = ""
     step_path: str = ""
