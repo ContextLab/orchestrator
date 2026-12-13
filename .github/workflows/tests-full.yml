@@ -11,7 +11,7 @@ on:
     types: [prereleased]
 
 jobs:
-  test:
+  full:  # not "test": that name's checks are the ones main requires, and these wait for approval
     runs-on: ubuntu-latest
     environment: full-tests
     strategy:
