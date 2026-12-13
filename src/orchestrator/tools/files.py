@@ -95,11 +95,11 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     """Read a text file from the workspace.
 
     ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
-    file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
-    ``truncated`` is true when the selection was longer, and the content then ends with a note
-    saying which line to read on from; when the first selected line alone is longer than the limit,
-    the note says so, as read_file cannot return the rest of that line, and that a ``start_line`` one
-    past it reads the lines after it."""
+    file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned
+    (not counting the newline that ends the last line); ``truncated`` is true when the selection was
+    longer, and the content then ends with a note saying which line to read on from; when the first
+    selected line alone is longer than the limit, the note says so, as read_file cannot return the rest
+    of that line, and that a ``start_line`` one past it reads the lines after it."""
     p = _existing_file(context, path)
     start = 1 if start_line is None else start_line
     if start < 1:
@@ -122,11 +122,14 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
             total += at_line_start
             at_line_start = piece.endswith("\n")
             if total >= start:
-                room = MAX_OUTPUT_CHARS - size
-                parts.append(piece[:room])
-                size += min(len(piece), room)
-                if len(piece.rstrip("\n")) > room:  # a newline alone past the limit cuts nothing
+                room = max(MAX_OUTPUT_CHARS - size, 0)
+                if len(piece.rstrip("\n")) > room:
+                    parts.append(piece[:room])
+                    size += room
                     cut = total
+                else:  # a line's newline may end one past the limit: the line is whole
+                    parts.append(piece)
+                    size += len(piece)
         # the rest of the file is only counted, a block at a time
         while block := f.read(1 << 20):
             total += at_line_start + block.count("\n") - block.endswith("\n")

@@ -134,6 +134,22 @@ def test_the_note_after_a_long_first_line_is_true(ctx, length):
     assert call(ctx, "read_file", path="f.txt", start_line=2)["content"] == "second\nthird\n"
 
 
+@pytest.mark.parametrize("length", [19_999, 20_000, 20_001])
+@pytest.mark.parametrize("ending", ["\n", ""])
+def test_a_long_last_line_is_returned_byte_for_byte(ctx, length, ending):
+    """A file of one line of 19,999 / 20,000 / 20,001 characters, with and without a final newline:
+    where nothing is cut, the content equals the file exactly (its final newline included)."""
+    text = "x" * length + ending
+    write(ctx, "f.txt", text)
+    result = call(ctx, "read_file", path="f.txt")
+    print(length, repr(ending), result["truncated"], repr(result["content"][-80:]))
+    if length <= MAX_OUTPUT_CHARS:
+        assert result["content"] == text and result["truncated"] is False
+    else:
+        assert result["truncated"] is True and result["content"].startswith("x" * MAX_OUTPUT_CHARS)
+    assert result["total_lines"] == 1
+
+
 def test_read_counts_lines_like_universal_newlines(ctx):
     (ctx.workspace / "nl.txt").write_bytes(b"a\r\nb\rc\nd")
     result = call(ctx, "read_file", path="nl.txt")

@@ -224,3 +224,47 @@ def test_a_pdf_that_takes_too_long_stops_the_engine_and_leaves_no_files(tmp_path
                                                             capture_output=True, text=True).stdout] == []
     assert not md.with_suffix(".pdf").exists()
     assert list(temp_root.rglob("*")) == [], "nothing pandoc wrote is left in the temporary folder"
+
+
+def test_a_pdf_report_is_built_off_the_event_loop(tmp_path):
+    """--pdf: a real, slow pandoc run (several seconds) while a ticker task shares the run's event
+    loop. The ticker must keep turning: no gap between its ticks may come near the build's length."""
+    import asyncio
+    import time
+
+    from orchestrator import load_pipeline
+    from orchestrator.runtime import arun
+
+    if shutil.which("pandoc") is None or shutil.which("pdflatex") is None:
+        pytest.skip("pandoc and pdflatex are needed: brew install pandoc; brew install --cask mactex-no-gui")
+    (tmp_path / "helpers.py").write_text(
+        "def long_text() -> str:\n"
+        "    line = 'Paragraph {} has words enough to fill a line of the page. ' * 3\n"
+        "    return '\\n\\n'.join(line.format(i, i, i) for i in range(6_000))\n")
+    (tmp_path / "pipeline.yaml").write_text(
+        "name: long-report\nsteps:\n  - id: text\n    function: helpers.py:long_text\n    output: string\n"
+        "outputs:\n  text: $text\n")
+
+    async def scenario():
+        ticks, done = [], asyncio.Event()
+
+        async def ticker():
+            while not done.is_set():
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.05)
+
+        task = asyncio.create_task(ticker())
+        began = time.monotonic()
+        result = await arun(load_pipeline(tmp_path / "pipeline.yaml"), runs_dir=tmp_path / "runs",
+                            workspace=tmp_path, echo=None, pdf=True)
+        took = time.monotonic() - began
+        done.set()
+        await task
+        return result, ticks, took
+
+    result, ticks, took = asyncio.run(scenario())
+    gap = max((b - a for a, b in zip(ticks, ticks[1:], strict=False)), default=took)
+    print(f"run took {took:.1f} s; {len(ticks)} ticks; longest gap {gap:.2f} s")
+    assert (result.run_dir / "report.pdf").read_bytes().startswith(b"%PDF-")
+    assert took > 2, "the build must be slow enough to show a frozen loop"
+    assert gap < 1, "the event loop kept turning while the PDF was built"

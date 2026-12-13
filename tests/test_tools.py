@@ -190,6 +190,36 @@ def test_kill_process_group_takes_a_leader_that_has_exited_but_is_not_reaped():
         assert proc.wait(5) == 0
 
 
+def test_kill_process_group_kills_a_child_that_outlives_its_leader():
+    """The other macOS case: the leader has exited (a zombie, not reaped) while a child in its group
+    still runs. os.killpg then succeeds, so the child is killed; only a group whose members have all
+    exited raises PermissionError (the test above)."""
+    import subprocess
+
+    from orchestrator.tools.core import kill_process_group
+
+    def state(pid):
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                              text=True).stdout.strip()
+
+    proc = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!"], start_new_session=True,
+                            stdout=subprocess.PIPE, text=True)
+    child = int(proc.stdout.readline())
+    deadline = time.time() + 5
+    while state(proc.pid) != "Z" and time.time() < deadline:
+        time.sleep(0.02)
+    print("leader", state(proc.pid), "child", state(child))
+    assert state(proc.pid) == "Z" and state(child) not in ("", "Z")
+    kill_process_group(proc)
+    deadline = time.time() + 5
+    while state(child) not in ("", "Z") and time.time() < deadline:
+        time.sleep(0.02)
+    print("child after", repr(state(child)))
+    assert state(child) in ("", "Z")
+    proc.wait(5)
+    proc.stdout.close()
+
+
 @pytest.mark.network
 def test_web_fetch_real_page(ctx):
     result = call(ctx, "web_fetch", url="https://example.com/")
