@@ -481,7 +481,14 @@ Each run writes `runs/<timestamp>-<name>-<id>/` containing:
 | `report.md` | the inputs, the outputs in readable form and the files written (`report.pdf` too with `--pdf`) |
 | `workspace/` | the files the steps worked on (unless you passed `--workspace`) |
 
-`orchestrator run ... --resume runs/<id>` reruns a pipeline in the same run directory. A step whose
+The last event of `events.jsonl` says how the run ended: `run_done` (with the outputs, the token
+totals per model in `usage` and the `seconds`), `run_failed` (with the `error` and `usage`) or
+`run_interrupted` (Ctrl-C, or a caller cancelling `arun`; with the `usage` and `seconds` so far). A
+record with none of them belongs to a run that was killed or is still running. An interrupted run's
+`report.md` says it was interrupted and lists no outputs.
+
+`orchestrator run ... --resume runs/<id>` reruns a pipeline in the same run directory, and its first
+line of progress says how the run it resumes ended. A step whose
 definition and resolved inputs match a step that already finished there is not run again: its
 recorded value is reused. Everything else runs.
 

@@ -330,3 +330,62 @@ def test_ctrl_c_during_a_pdf_report_stops_the_build(tmp_path):
     assert (run_dir / "report.pdf").read_bytes() == earlier
     assert sorted(p.name for p in run_dir.iterdir() if p.name.startswith(".report.pdf")) == []
     assert list(temp_root.rglob("*")) == [], "nothing is left in the temporary folder"
+
+
+def test_ctrl_c_during_a_step_is_recorded_and_reported(tmp_path):
+    """A real CLI run is stopped with a real SIGINT (what Ctrl-C sends) while a step is waiting. Its
+    record must say so: the last event is run_interrupted, with the token totals so far and the
+    seconds, after the waiting step's step_start; report.md says the run was interrupted and lists no
+    outputs (an earlier report.md in the folder is replaced, so it cannot pass for this run); and a
+    resume of the run says the run it resumes was interrupted."""
+    import json
+    import os
+    import signal
+    import sys
+    import time
+
+    (tmp_path / "pipeline.yaml").write_text(
+        "name: pause\ninputs:\n  seconds: number\nsteps:\n  - id: first\n    value: '\"started\"'\n"
+        "  - id: pause\n    tool: wait\n    args: {seconds: $inputs.seconds}\noutputs:\n  first: $first\n")
+    cli = [sys.executable, "-m", "orchestrator.cli", "run", str(tmp_path / "pipeline.yaml"),
+           "--runs-dir", str(tmp_path / "runs"), "--workspace", str(tmp_path / "ws")]
+    subprocess.run([*cli, "-i", "seconds=0", "--quiet"], check=True, capture_output=True, timeout=120)
+    run_dir = next((tmp_path / "runs").iterdir())
+    assert "## First" in (run_dir / "report.md").read_text()  # the finished run's report
+    events = run_dir / "events.jsonl"
+
+    def records() -> list[dict]:
+        return [json.loads(line) for line in events.read_text().splitlines() if line.strip()]
+
+    earlier = len(records())  # the finished run's events; the resumed run's come after them
+    proc = subprocess.Popen([*cli, "-i", "seconds=60", "--resume", str(run_dir)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=os.environ | {"PYTHONUNBUFFERED": "1"})
+    try:
+        began = time.monotonic()
+        while proc.poll() is None and time.monotonic() - began < 60:
+            if any(r["event"] == "step_start" and r["path"] == "pause" for r in records()[earlier:]):
+                break
+            time.sleep(0.05)
+        assert proc.poll() is None, "the run must still be waiting when Ctrl-C comes"
+        time.sleep(0.3)
+        proc.send_signal(signal.SIGINT)
+        _, stderr = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    print(f"exit {proc.returncode}; stderr: {stderr!r}")
+    assert proc.returncode == 130 and "Traceback" not in stderr and "interrupted" in stderr
+    tail = records()[-2:]
+    print(tail)
+    assert tail[0]["event"] == "step_start" and tail[0]["path"] == "pause"
+    assert tail[1]["event"] == "run_interrupted" and tail[1]["usage"] == {}, tail[1]
+    assert 0.3 <= tail[1]["seconds"] < 30, tail[1]
+    report = (run_dir / "report.md").read_text()
+    print(report)
+    assert "interrupted" in report and "## First" not in report
+
+    again = subprocess.run([*cli, "-i", "seconds=0", "--resume", str(run_dir)], capture_output=True,
+                           text=True, timeout=120)
+    print(again.stderr)
+    assert again.returncode == 0 and "the run it resumes was interrupted" in again.stderr

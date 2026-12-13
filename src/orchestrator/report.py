@@ -43,12 +43,14 @@ class ReportTimeout(ReportError):
 
 def write_report(name: str, description: str | None, inputs: dict[str, Any], outputs: dict[str, Any],
                  run_dir: Path, workspace: Path, *, seconds: float, tokens: int,
-                 warnings: list[str]) -> Path:
-    """Write ``report.md`` for a finished run and return its path."""
+                 warnings: list[str], interrupted: bool = False) -> Path:
+    """Write ``report.md`` for a finished run, or for one that was ``interrupted`` (it has no outputs),
+    and return its path."""
     lines = [f"# {name}", ""]
     if description:
         lines += [description.strip(), ""]
-    lines += [f"Run {time.strftime('%Y-%m-%d %H:%M')}, {seconds:.0f} s, {tokens:,} tokens. "
+    ended = f"interrupted after {seconds:.0f} s, before it finished" if interrupted else f"{seconds:.0f} s"
+    lines += [f"Run {time.strftime('%Y-%m-%d %H:%M')}, {ended}, {tokens:,} tokens. "
               f"Full record: `{run_dir}`.", ""]
     if inputs:
         lines += ["## Inputs", ""]

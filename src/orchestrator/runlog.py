@@ -112,6 +112,22 @@ class RunLog:
         self.close()
 
 
+def run_ending(run_dir: Path) -> str | None:
+    """How the run recorded in ``run_dir`` ended: ``done``, ``failed`` or ``interrupted`` (its last
+    ``run_done``, ``run_failed`` or ``run_interrupted`` event), or None when the record has none of
+    them (the run was killed, or is still running)."""
+    ending = None
+    with (run_dir / "events.jsonl").open(encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                event = json.loads(line).get("event", "")
+            except json.JSONDecodeError:
+                continue  # a run killed mid-write leaves a partial last line
+            if event in ("run_done", "run_failed", "run_interrupted"):
+                ending = event.removeprefix("run_")
+    return ending
+
+
 def load_completed(run_dir: Path) -> dict[str, tuple[str, Any]]:
     """Map step path -> (fingerprint, output) for every step that finished in an earlier run."""
     path = run_dir / "events.jsonl"

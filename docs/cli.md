@@ -30,7 +30,8 @@ text as written, lists of records as tables) and the files the run left in its w
 The exit status is 0 on success, 1 if the run failed (the failing step's path and the location of its
 record are printed), 2 if the pipeline is invalid, and 130 if the run was interrupted with Ctrl-C
 (`interrupted` is printed; a `--pdf` build that is under way is stopped, and an earlier `report.pdf`
-is left as it was).
+is left as it was). A run interrupted before it finished ends its record with a `run_interrupted`
+event, and its `report.md` says it was interrupted.
 
 ## validate
 

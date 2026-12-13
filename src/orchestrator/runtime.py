@@ -22,7 +22,7 @@ from .functions import call_function, load_function
 from .mcp_client import open_mcp_tools
 from .providers import UsageTotals
 from .report import report_pdf, write_report
-from .runlog import RunLog, fingerprint, load_completed, redact, secrets_in_environment
+from .runlog import RunLog, fingerprint, load_completed, redact, run_ending, secrets_in_environment
 from .spec import (
     AgentStep,
     ForEachStep,
@@ -363,9 +363,11 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
     validate(pipeline, start_servers=True)
     values = resolve_inputs(pipeline, inputs or {})
     completed: dict[str, tuple[str, Any]] = {}
+    ending = ""
     if resume is not None:
         run_dir = Path(resume)
         completed = load_completed(run_dir)
+        ending = _ENDINGS[run_ending(run_dir)]
     else:
         run_dir = new_run_dir(Path(runs_dir), pipeline.name)
     ws = Path(workspace) if workspace is not None else run_dir / "workspace"
@@ -378,7 +380,8 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
                   models=models or {}, workspace=str(ws), resumed=resume is not None)
         if pipeline.source and resume is None:
             shutil.copyfile(pipeline.source, run_dir / "pipeline.yaml")
-        log.say(f"Running '{pipeline.name}' → {run_dir}")
+        log.say(f"Running '{pipeline.name}' → {run_dir}"
+                + (f" (resumed; the run it resumes {ending})" if ending else ""))
         tool_context = ToolContext(ws, run_id=run_dir.name, pipeline_name=pipeline.name, usage=usage,
                                    log=log)
         try:
@@ -402,25 +405,43 @@ async def arun(pipeline: Pipeline, inputs: dict[str, Any] | None = None, *,
         except ExprError as exc:
             log.event("run_failed", error=str(exc), usage=usage.as_dict())
             raise RunFailed(f"outputs: {exc}", run_dir) from exc
+        except asyncio.CancelledError:  # Ctrl-C (asyncio.run then cancels the run) or a caller's cancel
+            seconds = time.time() - started
+            log.event("run_interrupted", usage=usage.as_dict(), seconds=round(seconds, 2))
+            write_report(pipeline.name, pipeline.description, _shown(values), {}, run_dir, ws,
+                         seconds=seconds, tokens=_tokens(usage.as_dict()), warnings=_shown(warnings),
+                         interrupted=True)
+            log.say(f"✗ interrupted after {seconds:.1f}s\n  record: {run_dir / 'events.jsonl'}")
+            raise
         seconds = time.time() - started
         result = RunResult(outputs, run_dir, ws, usage.as_dict(), round(seconds, 2), warnings)
         log.event("run_done", outputs=outputs, usage=result.usage, seconds=result.seconds,
                   warnings=warnings)
-        # the files in the run directory hide secrets as the record does (RunResult.outputs keeps them)
-        secrets = secrets_in_environment()
-        shown_outputs, shown_inputs = (redact(json.loads(json.dumps(v, default=str)), secrets)
-                                       for v in (outputs, values))
+        shown_outputs = _shown(outputs)
         (run_dir / "outputs.json").write_text(json.dumps(shown_outputs, indent=2, ensure_ascii=False))
-        tokens = sum(u["input_tokens"] + u["output_tokens"] for u in result.usage.values())
-        result.report = write_report(pipeline.name, pipeline.description, shown_inputs, shown_outputs,
-                                     run_dir, ws, seconds=seconds, tokens=tokens,
-                                     warnings=redact(warnings, secrets))
+        tokens = _tokens(result.usage)
+        result.report = write_report(pipeline.name, pipeline.description, _shown(values), shown_outputs,
+                                     run_dir, ws, seconds=seconds, tokens=tokens, warnings=_shown(warnings))
         if pdf:
             await report_pdf(result.report, ws, timeout=tool_context.shell_timeout)
         log.say(f"✓ done in {seconds:.1f}s, {tokens:,} tokens"
                 + (f", {len(warnings)} warning(s)" if warnings else "")
                 + f"\n  report: {result.report.with_suffix('.pdf') if pdf else result.report}")
     return result
+
+
+def _shown(value: Any) -> Any:
+    """``value`` as the files in the run directory show it: secrets hidden as the record hides them
+    (RunResult.outputs keeps them)."""
+    return redact(json.loads(json.dumps(value, default=str)), secrets_in_environment())
+
+
+def _tokens(usage: dict[str, dict[str, int]]) -> int:
+    return sum(u["input_tokens"] + u["output_tokens"] for u in usage.values())
+
+
+_ENDINGS = {"done": "finished", "failed": "failed", "interrupted": "was interrupted",
+            None: "has no record of how it ended (it was killed, or is still running)"}
 
 
 def run(pipeline: Pipeline | str | Path, inputs: dict[str, Any] | None = None, **kwargs: Any) -> RunResult:
