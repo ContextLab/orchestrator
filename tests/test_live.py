@@ -40,6 +40,12 @@ def test_structured_extraction(provider, request, write_pipeline):
               people:
                 - name: string
                   born: integer?
+            check:
+              - expr: >-
+                  all([n in [p.name for p in $output.people]
+                       for n in ["Ada Lovelace", "Grace Hopper", "Charles Babbage"]])
+                message: list every person named in the text, by full name, including Charles Babbage
+            max_attempts: 3
         outputs:
           people: $people.people
     """)
