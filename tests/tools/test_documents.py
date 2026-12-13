@@ -68,12 +68,11 @@ def test_read_pdf_returns_text_of_report_pdf(ctx):
 
 
 def test_read_pdf_page_range_of_a_600_page_pdf(ctx):
-    from pypdf import PdfReader, PdfWriter
-
     one = make_pdf(ctx, "one", "page text " * 50)
-    writer = PdfWriter()
+    pypdf = pytest.importorskip("pypdf", reason="pypdf is not installed (extra 'documents')")
+    writer = pypdf.PdfWriter()
     for _ in range(600):
-        writer.append(PdfReader(str(one)))
+        writer.append(pypdf.PdfReader(str(one)))
     with open(ctx.workspace / "big.pdf", "wb") as f:
         writer.write(f)
     first = call(ctx, "read_pdf", path="big.pdf", last_page=2)
