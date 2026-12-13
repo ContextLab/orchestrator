@@ -432,7 +432,8 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     their output, and then once more to settle references (two engine passes without them, three
     with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
     tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
-    ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
+    ``biber.conf`` and TeX may not write outside the workspace (with ``lualatex`` neither may the
+    document's Lua code: its file functions obey the same rule), but it can read any file the user
     can, and biber fetches any remote bibliography the document names
     (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
     write any file in the document's folder or below it, so before compiling, that folder is searched,

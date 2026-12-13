@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -769,6 +770,55 @@ def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
     print(e.value)
     assert "wrote no log" in str(e.value) and "can be written" in str(e.value)
     assert sorted(p.name for p in paper.iterdir()) == ["q.aux", "q.tex", "refs.bib"]
+
+
+def _lua_writes(folder: str) -> str:
+    """Lua that tries every way LuaTeX's libraries change files, each on its own name in ``folder``
+    (each in pcall, so a refused one does not stop the rest)."""
+    calls = [f'local f = io.open("{folder}xopen", "w"); if f then f:write("x"); f:close() end',
+             f'os.rename("src.txt", "{folder}xrename")', f'os.remove("{folder}xremove")',
+             f'lfs.mkdir("{folder}xmkdir")', f'lfs.link("src.txt", "{folder}xlink", true)',
+             f'lfs.touch("{folder}xtouch", 1000000, 1000000)']
+    return " ".join(f"pcall(function() {c} end)" for c in calls)
+
+
+@pytest.mark.parametrize("where", ["plain/", ".git/", "OUTSIDE/", ".git/link/"])
+def test_lualatex_lua_code_writes_only_where_tex_may(ctx, tmp_path, where):
+    """lualatex runs a document's Lua (\\directlua); its file functions obey the same rule as TeX's own
+    writes under compile_latex's flags and openout_any=p. Probed with the real engine: io.open for
+    writing, os.rename, os.remove, lfs.mkdir, lfs.link and lfs.touch (lfs.symlink does not exist) all
+    act in an ordinary folder of the workspace (the control, which shows the probe runs) and do
+    nothing in a real dot folder, outside the workspace, or through a link planted in a dot folder
+    (which the search does not look into). A link the Lua makes may lead only to a plain relative
+    name, so it cannot be used to write outside either."""
+    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / "plain").mkdir()
+    (ctx.workspace / ".git").mkdir()
+    (ctx.workspace / ".git" / "link").symlink_to(outside)
+    (ctx.workspace / "src.txt").write_text("src")
+    folder = where.replace("OUTSIDE/", f"{outside}/")
+    real = {"plain/": ctx.workspace / "plain", ".git/": ctx.workspace / ".git"}.get(where, outside)
+    for name in ("xremove", "xtouch"):
+        (real / name).write_text("keep")
+        os.utime(real / name, (2_000_000_000, 2_000_000_000))
+    links = (f'pcall(function() lfs.link("{outside}/viaabs", "evil1", true) end) '
+             'pcall(function() lfs.link(".git/link/viadot", "evil2", true) end) '
+             'for _, n in ipairs({"evil1", "evil2"}) do pcall(function() local f = io.open(n, "w"); '
+             'f:write("x"); f:close() end) end')
+    (ctx.workspace / "q.tex").write_text(
+        "\\documentclass{article}\\begin{document}\\directlua{" + _lua_writes(folder) + " " + links
+        + "}x\\end{document}\n")
+    print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
+    done = {"io.open": (real / "xopen").exists(), "os.rename": (real / "xrename").exists(),
+            "os.remove": not (real / "xremove").exists(), "lfs.mkdir": (real / "xmkdir").is_dir(),
+            "lfs.link": (real / "xlink").is_symlink(),
+            "lfs.touch": (real / "xtouch").stat().st_mtime != 2_000_000_000}
+    print(where, done)
+    assert set(done.values()) == ({True} if where == "plain/" else {False})
+    assert not (ctx.workspace / "evil1").is_symlink() and not (ctx.workspace / "evil2").is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == (["xremove", "xtouch"] if real == outside else [])
 
 
 def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):
