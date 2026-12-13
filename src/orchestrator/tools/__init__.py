@@ -35,7 +35,7 @@ from . import (
     vcs,
     web,
 )
-from .core import ToolContext, ToolError, ToolSpec, tool_from_function
+from .core import ToolContext, ToolError, ToolSpec, call_tool, tool_from_function
 
 if TYPE_CHECKING:
     from ..spec import Pipeline
@@ -121,4 +121,4 @@ def resolve_tool(name: str, pipeline: Pipeline, mcp_tools: dict[str, ToolSpec] |
 
 
 __all__ = ["BUILTIN_TOOLS", "assemble", "resolve_tool", "saved_tools", "tool_folders", "CODE_TOOLS",
-           "ToolContext", "ToolError", "ToolSpec", "tool_from_function"]
+           "ToolContext", "ToolError", "ToolSpec", "call_tool", "tool_from_function"]

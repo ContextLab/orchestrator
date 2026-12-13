@@ -17,7 +17,7 @@ from typing import Any, TypedDict
 from .._lazy import lazy_import
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, ToolSpec, run_process, tool_from_function
 from .documents import MAX_CELL_CHARS, _cell, _suffix
-from .files import _existing_file, _output_path, _read_utf8
+from .files import _existing_file, _named_output, _read_utf8
 
 
 class SqlQueryResult(TypedDict):
@@ -547,8 +547,7 @@ def plot(
         raise ToolError("give exactly one of path and rows: a table file or JSON rows")
     if Path(output).suffix.lower() != ".png":
         raise ToolError(f"output '{output}' must be a .png file name")
-    # (savefig writes the file itself)
-    target = _output_path(context, output, in_place=True, format_by_name=True)
+    target = _named_output(context, output)
     lazy_import("matplotlib", "plot", "drawing plots")
     pd = lazy_import("pandas", "plot", "drawing plots")
     if path is not None:

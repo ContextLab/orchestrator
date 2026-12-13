@@ -42,12 +42,10 @@ wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The o
 on your machine: they read and write the workspace, reach the network and devices, and run fixed
 programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
 
-A workspace path given to a tool that cannot be read (a file without read permission, or a folder that
-cannot be listed or entered) is an error that names it and says it cannot be read, and a path a tool
-would write that cannot be written is an error that says so. Files and folders that a tool only meets
-while going through a folder (`find_files`, `list_files`, `search_files`, `embed_index`) are left out
-when they cannot be read. A tool that picks the format of a file it writes by the name it is given
-refuses a name that is a link to a file with another extension.
+A file-system error a tool meets (a file it may not read, a folder it may not list, a loop of links, a
+name too long) is an error that gives what the system said, the path and what to do. A tool that
+picks the format of a file it writes by the name it is given refuses a name that is a link to a file
+with another extension.
 """
 
 

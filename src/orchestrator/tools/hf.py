@@ -20,7 +20,6 @@ from typing import Any, TypedDict
 
 from .._lazy import lazy_import
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, part_file, tool_from_function
-from .files import _existing_file, _output_path
 from .research import DATASET_TIME_FACTOR, HUB_ID, _fit, _hub_error, _tree_bytes
 
 CODE = {"hf_bucket", "hf_run_model"}  # see the module docstring
@@ -104,7 +103,9 @@ async def hf_download(repo_id: str, kind: str = "model", filename: str | None = 
         raise ToolError(f"filename '{filename}' must be a path inside the repo, such as config.json: "
                         "no leading / and no ..")
     rel = path if path is not None else f"hf/{repo_id.replace('/', '__')}"
-    out = _output_path(context, rel, folder=True)
+    out = context.path(rel)
+    if out.exists() and not out.is_dir():
+        raise ToolError(f"{rel} is a file: give a folder name for the downloaded files")
     hub = lazy_import("huggingface_hub", "hf", "downloading from Hugging Face")
     cap = int(DOWNLOAD_MB * 1024 * 1024)
     limit = context.fetch_timeout * DATASET_TIME_FACTOR
@@ -293,12 +294,11 @@ async def hf_bucket(action: str, bucket: str, path: str = "", local: str | None 
     if action in ("download", "upload") and not local:
         raise ToolError(f"{action} needs local: give the workspace file to "
                         f"{'write' if action == 'download' else 'send'}")
-    target = None
-    if local:
-        target = (_existing_file(context, local) if action == "upload" else
-                  _output_path(context, local) if action == "download" else context.path(local))
+    target = context.path(local) if local else None
     if action == "upload":
         assert target is not None
+        if not target.is_file():
+            raise ToolError(f"{local} is not a file in the workspace: give an existing file to upload")
         if not _hub_token():
             raise ToolError("upload needs HF_TOKEN in the environment: set it to a token that can write "
                             "to the bucket")

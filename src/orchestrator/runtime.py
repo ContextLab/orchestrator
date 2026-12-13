@@ -39,7 +39,7 @@ from .spec import (
     load_yaml_text,
     parse_pipeline,
 )
-from .tools import ToolContext, ToolError, ToolSpec, resolve_tool
+from .tools import ToolContext, ToolError, ToolSpec, call_tool, resolve_tool
 from .validate import all_steps, code_execution, step_runs_code, tool_names, validate
 
 
@@ -221,7 +221,7 @@ class Runner:
             return step.value.evaluate(scope)
         if isinstance(step, ToolStep):
             spec = self.tools[step.tool]
-            result = await spec.fn(replace(self.tool_context, step_path=path), **copy.deepcopy(inputs))
+            result = await call_tool(spec, replace(self.tool_context, step_path=path), copy.deepcopy(inputs))
             self.log.event("tool_call", path=path, tool=step.tool, arguments=inputs,
                            result=json.dumps(result, default=str)[:4000])
             return result

@@ -25,7 +25,7 @@ from .core import (
     system_program,
     tool_from_function,
 )
-from .files import _existing_file, _folder_entries, _lookup, _output_path, _read_utf8
+from .files import _existing_file, _named_output, _read_utf8
 
 
 class PdfPage(TypedDict):
@@ -80,17 +80,11 @@ MAX_CELL_CHARS = 500  # a longer table cell is cut to this
 TABLE_SUFFIXES = (".csv", ".tsv", ".xlsx", ".parquet")
 LATEX_ENGINES = ("pdflatex", "xelatex", "lualatex")
 BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
-MAX_LATEX_FOLDER_ENTRIES = 200_000  # files and folders checked for links before a compile
-# TeX's own writes may not leave the working folder nor go to a name with a part that starts with a dot,
-# relative to that folder, a leading ./ aside (openout_any=p; lualatex's Lua code can get round it, with
-# io.output or os.tmpdir); a working folder that is itself in a dot folder is fine; TeX may read any
-# file (openin_any=a); set here, so the user's environment cannot change them
-_TEX_ENV = {"openout_any": "p", "openin_any": "a"}
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
 # a .tex name TeX reads as a file name: its command line is TeX input, so \, %, quotes and the like
-# would be read as something else
-_TEX_NAME = re.compile(r"[\w.+ -]+")  # (a dot first is refused before, with its own reason)
+# would be read as something else; no dot first, as the .aux, .log ... named after it would be hidden
+_TEX_NAME = re.compile(r"[\w+ -][\w.+ -]*")
 # a pandoc format name with +/- extensions; a value with '.' or '/' would name a Lua writer script
 _FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
 _TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra", "conda": "texlive-core"}
@@ -203,7 +197,7 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
     in other files. PDF output is not offered here: use markdown_to_pdf."""
     pandoc = _pandoc()
     src = _existing_file(context, path)
-    dst = _output_path(context, output, in_place=True, format_by_name=True)  # (pandoc writes it itself)
+    dst = _named_output(context, output)
     # pandoc makes a PDF (running LaTeX) for a pdf format or for any output named *.pdf
     if to.lower().lstrip(".") in ("pdf", "beamer") or dst.suffix.lower() == ".pdf":
         raise ToolError(f"cannot make a PDF (to={to}, output={output}): "
@@ -225,18 +219,15 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
 
     Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
     workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
-    made, so it survives a failure or a timeout. The PDF is made next to the Markdown file and then
-    moved to ``output``, so the Markdown file's folder must allow writing."""
+    made, so it survives a failure or a timeout."""
     _pandoc()
     system_program("pdflatex", **_TEX_INSTALL)
     src = _existing_file(context, path)
-    dst = _output_path(context, output, format_by_name=True)
+    dst = _named_output(context, output)
     default = src.with_suffix(".pdf")  # where report_pdf writes
-    default_name = str(default.relative_to(context.workspace.resolve()))
-    if dst != default and _lookup(context, default, default_name, "written") is not None:
-        raise ToolError(f"{default_name} already exists and would be overwritten: choose that name as the "
-                        "output, or move or delete it first")
-    _output_path(context, default_name)
+    if dst != default and default.exists():
+        raise ToolError(f"{default.relative_to(context.workspace.resolve())} already exists and would be "
+                        "overwritten: choose that name as the output, or move or delete it first")
     try:
         made = await report_pdf(src, context.workspace, timeout=context.shell_timeout)
     except ReportTimeout:
@@ -369,7 +360,7 @@ def write_table(path: str, columns: list[str], rows: list[list[str]], *,
 
     ``columns`` are the column names and ``rows`` a list of rows, each a list of cells (text, numbers,
     true/false or null) with one cell per column. Parquet needs one type per column."""
-    p = _output_path(context, path, in_place=True, format_by_name=True)
+    p = _named_output(context, path)
     suffix = _suffix(p, path)
     for number, row in enumerate(rows, 1):
         if len(row) != len(columns):
@@ -437,7 +428,7 @@ def _latex_detail(errors: list[LatexError], stops: list[str]) -> str:
 
 
 async def _tex(argv: list[str], context: ToolContext, cwd: Path) -> dict[str, Any]:
-    result = await run_process(argv, cwd, context.shell_timeout, env=_TEX_ENV)
+    result = await run_process(argv, cwd, context.shell_timeout)
     if result["timed_out"]:
         raise ToolError(f"{Path(argv[0]).name} timed out after {context.shell_timeout:.0f}s: simplify the "
                         "document or compile it in parts")
@@ -453,48 +444,24 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     runs when it cites and makeindex when it makes an index; if either ran, the engine runs again to
     read their output, and then once more to settle references (two engine passes without them, three
     with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
-    tool and ``none`` skips it. No program runs through a shell, shell escape is off and biber reads
-    no ``biber.conf``. With ``pdflatex`` and ``xelatex``, TeX may not write outside the workspace nor
-    to any name with a part that starts with a dot, relative to the document's folder (such as
-    ``.hidden``, ``sub/.x`` or ``../x``; a leading ``./`` is allowed; it runs with ``openout_any=p``);
-    a document in a dot folder, such as ``.scratch/p/q.tex``, is compiled and written there as usual.
-    With ``lualatex`` neither holds: a document's Lua code (``\\directlua``) can write wherever the
-    user can, for example with ``io.output`` or ``os.tmpdir``. Every engine can read any file the user
-    can, and biber fetches any remote bibliography the document names
-    (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
-    write any file in the document's folder or below it, so before compiling, that folder is searched,
-    with every folder of the workspace a link there leads to, and the compile is refused if any link
-    found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-    listed or entered, or if the search passes 200 000 files and folders. Folders (not links) below
-    the document's folder whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
-    searched, which is sound for ``pdflatex`` and ``xelatex`` only, as TeX writes nothing inside them.
-    The search is the same for ``lualatex``, where it still stops TeX's own writes going through a link
-    by accident, but not a document's Lua code, which can write anywhere the user can, through links
-    or not. Every link is checked whatever its name, and a folder a link leads to is searched whatever
-    its own name. Links that stay in the workspace are allowed, and the compile can overwrite the files
-    they reach. Not covered: a link made after the search (while the compile runs, say, by another
-    process) and hard links, which look like ordinary files. The file name may use only letters,
-    digits, spaces and ``. _ + -``, and may not start with a dot (the files the compile writes next to
-    it would too).
+    tool and ``none`` skips it. Each program is run directly (no shell, no latexmk), with shell escape
+    off; biber reads no ``biber.conf``. The file name may use only letters, digits, spaces and
+    ``. _ + -``, and may not start with a dot. TeX runs as you, so the document can read and write
+    whatever you can (with ``lualatex``, through its Lua code too).
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
-    compile with errors can still give a PDF, but a PDF-less one raises."""
+    compile with errors can still give a PDF, but a PDF-less one raises; its error starts with what TeX
+    said."""
     if engine not in LATEX_ENGINES:
         raise ToolError(f"unknown engine '{engine}': use one of {', '.join(LATEX_ENGINES)}")
     if bibliography not in BIBLIOGRAPHY_MODES:
         raise ToolError(f"unknown bibliography '{bibliography}': use one of {', '.join(BIBLIOGRAPHY_MODES)}")
     engine_path = system_program(engine, **_TEX_INSTALL)
     tex = _existing_file(context, path)
-    if tex.name.startswith("."):
-        raise ToolError(f"the file name {tex.name!r} starts with a dot, and so would the files the compile "
-                        "writes next to it (.aux, .log ...): rename the file so that it does not start "
-                        "with a dot and compile again")
     if not _TEX_NAME.fullmatch(tex.name):
-        raise ToolError(f"the file name {tex.name!r} has characters TeX would not read as a file name "
-                        "(only letters, digits, spaces and . _ + - are allowed): rename the file and "
+        raise ToolError(f"the file name {tex.name!r} is not one TeX reads as a file name (only letters, "
+                        "digits, spaces and . _ + -, not starting with a dot): rename the file and "
                         "compile again")
-    _refuse_links_out(tex.parent, context.workspace.resolve())
     pdf = tex.with_suffix(".pdf")
-    _output_path(context, str(pdf.relative_to(context.workspace.resolve())))  # and its .aux, .log ...
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one
     tex.with_suffix(".log").unlink(missing_ok=True)
     cwd = tex.parent
@@ -530,58 +497,6 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
                         "errors and compile again")
     return {"pdf": str(pdf.relative_to(context.workspace.resolve())), "errors": errors,
             "warnings": warnings}
-
-
-_LINK_FIX = ("put the document and its files in a folder of their own and compile again (or remove the "
-             "link, if it is not needed)")
-
-
-def _refuse_links_out(folder: Path, workspace: Path) -> None:
-    """Refuse a link under ``folder`` that leads out of the workspace or cannot be followed: TeX may
-    write any name in the folder or below it, and would write through the link. A link to a folder in
-    the workspace is searched too (each folder once); a folder that cannot be listed or entered is
-    refused, and
-    so is a search of over MAX_LATEX_FOLDER_ENTRIES entries. A real folder whose name starts with a
-    dot is not searched: TeX itself writes nothing inside it (openout_any=p in _TEX_ENV); lualatex's
-    Lua code can write there and through any link, so for it the search only stops accidents. Links
-    are checked whatever their names."""
-    seen, visited, pending = 0, set(), [folder.resolve()]
-    while pending:
-        top = pending.pop()
-        if top in visited:
-            continue
-        visited.add(top)
-        try:
-            entries = sorted(_folder_entries(top), key=lambda e: e.name, reverse=True)
-        except OSError as exc:
-            raise ToolError(f"{top.relative_to(workspace)} cannot be listed or entered ({exc.strerror}), "
-                            "so it cannot be checked for links: make it readable, or move it out of the "
-                            "document's folder") from None
-        for entry in entries:
-            seen += 1
-            if seen > MAX_LATEX_FOLDER_ENTRIES:
-                raise ToolError(f"the folder of the document holds over {MAX_LATEX_FOLDER_ENTRIES} files "
-                                "and folders, too many to check for links: move the document and its "
-                                "files into a folder of their own")
-            path = Path(entry.path)
-            if entry.is_symlink():
-                try:  # Python 3.11 and 3.12 raise RuntimeError on a loop; later ones return a link
-                    target = path.resolve()
-                    loop = target.is_symlink()
-                except (RuntimeError, OSError):
-                    loop = True
-                if loop:
-                    raise ToolError(f"{path.relative_to(workspace)} is a link that cannot be followed (a "
-                                    "loop of links), in a folder the compile may write to, so where the "
-                                    f"compile could write through it cannot be checked: {_LINK_FIX}")
-                if target != workspace and workspace not in target.parents:
-                    raise ToolError(f"{path.relative_to(workspace)} is a link that leads outside the "
-                                    "workspace, in a folder the compile may write to, so the compile "
-                                    f"could write through it: {_LINK_FIX}")
-                if target.is_dir():
-                    pending.append(target)
-            elif entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
-                pending.append(path)
 
 
 def _read_aux(tex: Path) -> str:

@@ -30,7 +30,7 @@ from .._lazy import lazy_import
 from ..runlog import redact, register_env_secret, secrets_in_environment
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, part_file, tool_from_function
 from .documents import html_text_to_markdown
-from .files import _output_path
+from .files import _named_output
 
 _USER_AGENT = "Mozilla/5.0 (compatible; orchestrator-pipeline/2.0)"
 WEB_FETCH_CHARS = 40_000  # web_fetch returns more than the usual cap: pages are long
@@ -288,7 +288,9 @@ async def download_file(url: str, path: str, max_mb: float = 200, *, context: To
     limit = int(max_mb * 1024 * 1024)
     too_big = (f"the file is larger than max_mb={max_mb:g}: raise max_mb if you really want "
                "a file that large")
-    dest = _output_path(context, path)
+    dest = context.path(path)
+    if dest.is_dir():
+        raise ToolError(f"{path} is a folder: give a file name")
     size = 0
     with part_file(dest) as partial:
         async with _network(context, "download", total=False) as client:
@@ -517,8 +519,7 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
         raise ToolError("action type needs text: pass the text to type")
     if action == "screenshot" and Path(output or "").suffix.lower() != ".png":
         raise ToolError(f"output '{output}' must be a .png file name: name the screenshot like shot.png")
-    shot = (_output_path(context, output, format_by_name=True)
-            if output is not None and action == "screenshot" else None)
+    shot = _named_output(context, output) if output is not None and action == "screenshot" else None
     pw_api = lazy_import("playwright.async_api", "browser", "driving a browser")
     async with context.browser_lock:
         if not context.browser and url is None:

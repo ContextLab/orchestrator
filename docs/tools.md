@@ -20,12 +20,10 @@ wrote or chose (see [sub-pipelines](pipelines.md#pipeline-sub-pipelines)). The o
 on your machine: they read and write the workspace, reach the network and devices, and run fixed
 programs (`ffmpeg`, `tesseract`) and models on the inputs a step gives them.
 
-A workspace path given to a tool that cannot be read (a file without read permission, or a folder that
-cannot be listed or entered) is an error that names it and says it cannot be read, and a path a tool
-would write that cannot be written is an error that says so. Files and folders that a tool only meets
-while going through a folder (`find_files`, `list_files`, `search_files`, `embed_index`) are left out
-when they cannot be read. A tool that picks the format of a file it writes by the name it is given
-refuses a name that is a link to a file with another extension.
+A file-system error a tool meets (a file it may not read, a folder it may not list, a loop of links, a
+name too long) is an error that gives what the system said, the path and what to do. A tool that
+picks the format of a file it writes by the name it is given refuses a name that is a link to a file
+with another extension.
 
 ## Audio and video tools
 
@@ -585,10 +583,8 @@ Python in a throwaway venv, notebooks, pytest and ruff.
 Check Python files in the workspace with ruff (using the project's ruff configuration if any).
 
 Returns ``{issues: [{file, line, code, message}], truncated}``; ``file`` is relative to the
-workspace, ``code`` is the rule (for example ``F401``), a file that does not parse gives one
-issue with the code ``syntax-error`` and one that ruff cannot read one with the code ``E902`` (ruff
-passes over a folder it cannot list without an issue). At most 1 000 issues come back. Needs
-ruff.
+workspace, ``code`` is the rule (for example ``F401``) and a file that does not parse gives one
+issue with the code ``syntax-error``. At most 1 000 issues come back. Needs ruff.
 
 **Programs:** `ruff`  
 **Runs code as you.**
@@ -858,31 +854,13 @@ or reports errors, nothing more runs. Otherwise bibtex (or biber if the document
 runs when it cites and makeindex when it makes an index; if either ran, the engine runs again to
 read their output, and then once more to settle references (two engine passes without them, three
 with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
-tool and ``none`` skips it. No program runs through a shell, shell escape is off and biber reads
-no ``biber.conf``. With ``pdflatex`` and ``xelatex``, TeX may not write outside the workspace nor
-to any name with a part that starts with a dot, relative to the document's folder (such as
-``.hidden``, ``sub/.x`` or ``../x``; a leading ``./`` is allowed; it runs with ``openout_any=p``);
-a document in a dot folder, such as ``.scratch/p/q.tex``, is compiled and written there as usual.
-With ``lualatex`` neither holds: a document's Lua code (``\directlua``) can write wherever the
-user can, for example with ``io.output`` or ``os.tmpdir``. Every engine can read any file the user
-can, and biber fetches any remote bibliography the document names
-(``\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
-write any file in the document's folder or below it, so before compiling, that folder is searched,
-with every folder of the workspace a link there leads to, and the compile is refused if any link
-found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
-listed or entered, or if the search passes 200 000 files and folders. Folders (not links) below
-the document's folder whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
-searched, which is sound for ``pdflatex`` and ``xelatex`` only, as TeX writes nothing inside them.
-The search is the same for ``lualatex``, where it still stops TeX's own writes going through a link
-by accident, but not a document's Lua code, which can write anywhere the user can, through links
-or not. Every link is checked whatever its name, and a folder a link leads to is searched whatever
-its own name. Links that stay in the workspace are allowed, and the compile can overwrite the files
-they reach. Not covered: a link made after the search (while the compile runs, say, by another
-process) and hard links, which look like ordinary files. The file name may use only letters,
-digits, spaces and ``. _ + -``, and may not start with a dot (the files the compile writes next to
-it would too).
+tool and ``none`` skips it. Each program is run directly (no shell, no latexmk), with shell escape
+off; biber reads no ``biber.conf``. The file name may use only letters, digits, spaces and
+``. _ + -``, and may not start with a dot. TeX runs as you, so the document can read and write
+whatever you can (with ``lualatex``, through its Lua code too).
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
-compile with errors can still give a PDF, but a PDF-less one raises.
+compile with errors can still give a PDF, but a PDF-less one raises; its error starts with what TeX
+said.
 
 **Programs:** `pdflatex`, `xelatex`, `lualatex`, `bibtex`, `biber`, `makeindex`  
 **Runs code as you.**
@@ -975,8 +953,7 @@ Make a PDF from a Markdown file in the workspace with pandoc and LaTeX.
 
 Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
 workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
-made, so it survives a failure or a timeout. The PDF is made next to the Markdown file and then
-moved to ``output``, so the Markdown file's folder must allow writing.
+made, so it survives a failure or a timeout.
 
 **Programs:** `pandoc`, `pdflatex`  
 **Runs code as you.**
@@ -1281,8 +1258,7 @@ Find files by glob pattern, e.g. ``**/*.py``, under a workspace folder.
 
 The pattern is matched against each file's path relative to ``path``; ``**`` spans folders. Returns
 workspace-relative paths in sorted order (at most 1000 and 20 000 characters;
-``truncated`` says there were more). Files that cannot be read and folders that cannot be listed or
-entered are skipped; ``path`` itself must be a folder that can be listed and entered.
+``truncated`` says there were more). Folders that cannot be listed are skipped.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1306,7 +1282,7 @@ Example:
 
 ### `list_files`
 
-List files under a workspace directory (recursive). Files that cannot be read and folders that cannot be listed or entered are left out.
+List files under a workspace directory (recursive).
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1396,8 +1372,7 @@ Search file contents for a regular expression (Python syntax), line by line.
 and after each match. ``names_only`` gives one match per file (its first). At most ``max_matches``
 matches come back (``context_lines`` at most 20, and about 20 000 characters in all), and ``truncated``
 says there were more. Binary, non-UTF-8, over-10 MB and unreadable files, and folders that cannot
-be listed or entered, are skipped; ``path`` itself, a file or a folder, must be one that can be read
-(a folder: listed and entered).
+be listed, are skipped.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1856,10 +1831,10 @@ Example:
 
 Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
 skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
-unreadable files in it, and folders in it that cannot be listed or entered, are skipped and counted in
-``skipped``, and hidden files and folders are skipped without being counted; a binary, over-5 MB or
-unreadable file named in ``paths``, or a folder there that cannot be listed or entered, is an error,
-and a hidden file or folder named there is indexed); each file is cut into chunks of up
+unreadable files in it, and folders in it that cannot be listed, are skipped and counted in ``skipped``,
+and hidden files and folders are skipped without being counted; a binary, over-5 MB or unreadable file
+named in ``paths``, or a folder there that cannot be listed, is an error, and a hidden file or folder
+named there is indexed); each file is cut into chunks of up
 to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
 ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
 ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default

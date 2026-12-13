@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 import tempfile
 import time
 from collections.abc import Iterator
@@ -20,7 +19,6 @@ from pathlib import Path
 from typing import TypedDict
 
 from .core import ToolContext, ToolError, ToolSpec, tool_from_function
-from .files import _cannot, _stat_or_none
 
 LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
 LOCK_RETRY = 0.01
@@ -188,11 +186,11 @@ def scratchpad(action: str, scope: str = "run", pad: str = "shared", path: str |
                                  if p.is_file() and not _is_bookkeeping(p.relative_to(root))
                                  ) if root.is_dir() else []
         return result
-    doing = {"read": "read", "append": "written", "write": "written", "delete": "deleted"}.get(action, "used")
+    target = _inside(root, name)
     try:
-        target = _inside(root, name)
         if action == "read":
-            _pad_file(target, name)
+            if not target.is_file():
+                raise ToolError(f"no such file in the scratchpad: {name}")
             result["text"] = target.read_text(errors="replace")
         elif action in ("append", "write"):
             if text is None:
@@ -206,20 +204,14 @@ def scratchpad(action: str, scope: str = "run", pad: str = "shared", path: str |
                     _replace_text(target, text)
         elif action == "delete":
             with _locked(root, label):
-                _pad_file(target, name)
+                if not target.is_file():
+                    raise ToolError(f"no such file in the scratchpad: {name}")
                 target.unlink()
         else:
             raise ToolError(f"unknown action '{action}': use read, append, write, list or delete")
     except OSError as err:
-        raise _cannot(context, name, doing, err, root) from None
+        raise ToolError(f"{name}: {err.strerror or err}") from err
     return result
-
-
-def _pad_file(target: Path, name: str) -> None:
-    """A ToolError unless ``target`` is a file; OSError when that cannot be found out."""
-    found = _stat_or_none(target)
-    if found is None or not stat.S_ISREG(found.st_mode):
-        raise ToolError(f"no such file in the scratchpad: {name}")
 
 
 def memory(action: str, key: str | None = None, value: str | None = None, scope: str = "run",

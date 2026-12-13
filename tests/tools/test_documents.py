@@ -2,7 +2,6 @@
 
 import asyncio
 import datetime
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -551,72 +550,6 @@ def test_compile_latex_takes_a_file_whose_name_starts_with_a_dash(ctx):
     assert call(ctx, "compile_latex", path="-d.tex")["pdf"] == "-d.pdf"
 
 
-def test_compile_latex_cannot_write_outside_the_workspace(ctx, tmp_path):
-    need("pdflatex", NEEDS_TEX)
-    target = tmp_path / "written.txt"
-    (ctx.workspace / "w.tex").write_text(
-        f"\\documentclass{{article}}\n\\begin{{document}}\n\\newwrite\\f\n"
-        f"\\immediate\\openout\\f={target}\n\\immediate\\write\\f{{x}}\nx\n\\end{{document}}\n")
-    with pytest.raises(ToolError, match="write on file"):
-        call(ctx, "compile_latex", path="w.tex")
-    assert not target.exists()
-
-
-@pytest.mark.parametrize("planted", ["q.aux", "q.ind", "q.log", "q.pdf"])
-def test_compile_latex_refuses_a_link_at_a_name_it_writes(ctx, tmp_path, planted):
-    """The engine and the helpers write <stem>.aux, .ind, .bbl ... in the document's folder; a link
-    planted at one of those names would send the write to the file it points to."""
-    need("pdflatex", NEEDS_TEX)
-    need("makeindex", NEEDS_TEX)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep me\n")
-    (ctx.workspace / "q.tex").write_text(
-        "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n"
-        "Zebras\\index{zebra}.\n\\printindex\n\\end{document}\n")
-    (ctx.workspace / planted).symlink_to(outside)
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    assert planted in str(e.value) and "remove the link" in str(e.value)
-    assert outside.read_text() == "keep me\n"
-    assert (ctx.workspace / planted).is_symlink(), "the link is left for the user to remove"
-
-
-def test_compile_latex_refuses_a_link_out_of_the_workspace_under_any_name(ctx, tmp_path):
-    """The document writes a file named unlike itself (\\openout); a link planted at that name would
-    send the write outside the workspace."""
-    need("pdflatex", NEEDS_TEX)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep me\n")
-    (ctx.workspace / "q.tex").write_text(
-        "\\documentclass{article}\n\\newwrite\\f\n\\immediate\\openout\\f=notes.txt\n"
-        "\\immediate\\write\\f{overwritten}\n\\immediate\\closeout\\f\n"
-        "\\begin{document}x\\end{document}\n")
-    (ctx.workspace / "notes.txt").symlink_to(outside)
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    assert "notes.txt" in str(e.value) and "outside the workspace" in str(e.value)
-    assert outside.read_text() == "keep me\n"
-
-
-def test_compile_latex_refuses_a_link_out_of_the_workspace_in_a_subfolder(ctx, tmp_path):
-    """\\include{sub/x} makes TeX write sub/x.aux."""
-    need("pdflatex", NEEDS_TEX)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep me\n")
-    (ctx.workspace / "sub").mkdir()
-    (ctx.workspace / "sub" / "x.tex").write_text("Included text.\n")
-    (ctx.workspace / "main.tex").write_text(
-        "\\documentclass{article}\n\\begin{document}\n\\include{sub/x}\n\\end{document}\n")
-    (ctx.workspace / "sub" / "x.aux").symlink_to(outside)
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="main.tex")
-    print(e.value)
-    assert "sub/x.aux" in str(e.value) and "outside the workspace" in str(e.value)
-    assert outside.read_text() == "keep me\n"
-
-
 def test_compile_latex_takes_links_that_stay_in_the_workspace(ctx):
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / "library").mkdir()
@@ -631,150 +564,20 @@ def test_compile_latex_takes_links_that_stay_in_the_workspace(ctx):
     assert "Knuth" in pdftotext(ctx.workspace / "paper" / "paper.pdf")
 
 
-def test_compile_latex_searches_a_linked_folder_in_the_workspace(ctx, tmp_path):
-    """paper/shared links to library (inside the workspace), where notes.txt links outside: TeX could
-    write outside through shared/notes.txt."""
-    need("pdflatex", NEEDS_TEX)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep me\n")
-    (ctx.workspace / "library").mkdir()
-    (ctx.workspace / "library" / "notes.txt").symlink_to(outside)
-    (ctx.workspace / "paper").mkdir()
-    (ctx.workspace / "paper" / "shared").symlink_to(ctx.workspace / "library")
-    (ctx.workspace / "paper" / "loop").symlink_to(ctx.workspace / "paper")  # must not loop forever
-    (ctx.workspace / "paper" / "q.tex").write_text(
-        "\\documentclass{article}\n\\newwrite\\f\n\\immediate\\openout\\f=shared/notes.txt\n"
-        "\\immediate\\write\\f{overwritten}\n\\immediate\\closeout\\f\n"
-        "\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="paper/q.tex")
-    print(e.value)
-    assert "library/notes.txt" in str(e.value) and "outside the workspace" in str(e.value)
-    assert outside.read_text() == "keep me\n"
-
-
-@pytest.mark.parametrize("loop", [["x"], ["a", "b"]])
-def test_compile_latex_refuses_a_loop_of_links(ctx, loop):
-    """A link that leads to itself (x -> x) or a pair that lead to each other (a -> b -> a): Python 3.11
-    and 3.12 raise RuntimeError from Path.resolve() on these, later versions do not; either way the
-    compile is refused with a ToolError that names the link."""
-    need("pdflatex", NEEDS_TEX)
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    for name, to in zip(loop, loop[1:] + loop[:1], strict=True):
-        (ctx.workspace / name).symlink_to(ctx.workspace / to)
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    assert any(f"{name} is a link that cannot be followed" in str(e.value) for name in loop)
-    assert not (ctx.workspace / "q.pdf").exists()
-
-
-def test_compile_latex_compiles_next_to_a_virtual_environment(ctx, tmp_path):
-    """A real venv at <workspace>/.venv (its python links out of the workspace) and python_env's under
-    .scratch: TeX refuses to write any path with a dot name in it, so the search skips them and a
-    document at the workspace root compiles. A non-dot link to such a folder is still searched, and a
-    non-dot link out of the workspace is still refused."""
-    import venv
-
-    need("pdflatex", NEEDS_TEX)
-    venv.create(ctx.workspace / ".venv", symlinks=True)
-    venv.create(ctx.workspace / ".scratch" / "run" / "venv-x", symlinks=True)
-    python = next((ctx.workspace / ".venv" / "bin").glob("python3*"))
-    assert python.is_symlink() and ctx.workspace not in python.resolve().parents
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
-
-    (ctx.workspace / "env").symlink_to(ctx.workspace / ".venv")
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    assert ".venv/bin/" in str(e.value) and "outside the workspace" in str(e.value)
-    (ctx.workspace / "env").unlink()
-
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep me\n")
-    (ctx.workspace / "notes.txt").symlink_to(outside)
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    message = str(e.value)
-    assert "notes.txt is a link that leads outside the workspace" in message
-    assert str(outside) not in message and str(tmp_path) not in message, "the target is not shown"
-    assert "folder of their own" in message and "delete" not in message
-
-
-@pytest.mark.parametrize("engine", ["pdflatex", "xelatex", "lualatex"])
-@pytest.mark.parametrize("target", [".hidden.txt", ".out/x.txt", "sub/.h/x.txt"])
-def test_tex_writes_no_dot_path(ctx, monkeypatch, engine, target):
-    """The search does not go into real folders whose names start with a dot, because TeX refuses to
-    write them: compile_latex runs each engine with openout_any=p whatever the user's environment says
-    (here openout_any=a), so a document that opens a dot file, or a file in a real dot folder, for
-    writing writes nothing."""
-    need(engine, NEEDS_TEX)
-    monkeypatch.setenv("openout_any", "a")
-    (ctx.workspace / ".out").mkdir()
-    (ctx.workspace / "sub" / ".h").mkdir(parents=True)
-    (ctx.workspace / "q.tex").write_text(
-        f"\\documentclass{{article}}\n\\newwrite\\f\n\\immediate\\openout\\f={target}\n"
-        "\\immediate\\write\\f{written}\n\\immediate\\closeout\\f\n\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError, match="write on file") as e:
-        call(ctx, "compile_latex", path="q.tex", engine=engine)
-    print(e.value)
-    assert not (ctx.workspace / ".hidden.txt").exists()
-    assert list((ctx.workspace / ".out").iterdir()) == []
-    assert list((ctx.workspace / "sub" / ".h").iterdir()) == []
-
-
-@pytest.mark.parametrize("link", [".tex", "sub/.tex", ".notes.txt", ".out"])
-def test_compile_latex_checks_links_whatever_their_names(ctx, tmp_path, link):
-    """Only real dot folders are skipped: a link is checked whatever its name. TeX writes a file named
-    .tex (the one dot name its check lets through), and a dot-named link is not a real dot folder."""
-    need("pdflatex", NEEDS_TEX)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (ctx.workspace / "sub").mkdir()
-    (ctx.workspace / link).symlink_to(outside if link == ".out" else outside / "file.txt")
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    print(e.value)
-    assert f"{link} is a link that leads outside the workspace" in str(e.value)
-    assert str(tmp_path) not in str(e.value), "the target is not shown"
-    assert list(outside.iterdir()) == [] and not (ctx.workspace / "q.pdf").exists()
-
-
 def test_compile_latex_refuses_a_document_whose_name_starts_with_a_dot(ctx):
-    """.q.tex would make .q.aux, .q.log ... next to it, dot names the search does not treat apart."""
+    """.q.tex would make .q.aux, .q.log ... next to it, hidden files."""
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / ".q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError, match=r"starts with a dot.*rename the file") as e:
+    with pytest.raises(ToolError, match=r"not starting with a dot\): rename the file") as e:
         call(ctx, "compile_latex", path=".q.tex")
     print(e.value)
     assert sorted(p.name for p in ctx.workspace.iterdir()) == [".q.tex"], "nothing ran"
 
 
-def test_compile_latex_refuses_a_folder_below_it_that_cannot_be_entered(ctx):
-    """A folder below the document's that can be listed but not entered (mode 444): the links in it
-    cannot be followed, so it cannot be checked, and the compile is refused before TeX runs."""
-    need("pdflatex", NEEDS_TEX)
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    locked = ctx.workspace / "sub"
-    locked.mkdir()
-    (locked / "link").symlink_to("/tmp")
-    locked.chmod(0o444)
-    try:
-        with pytest.raises(ToolError) as e:
-            call(ctx, "compile_latex", path="q.tex")
-    finally:
-        locked.chmod(0o755)
-    print(e.value)
-    assert str(e.value).startswith("sub cannot be listed or entered (")
-    assert not (ctx.workspace / "q.log").exists()
-
-
-def test_compile_latex_runs_nothing_in_a_folder_it_cannot_write(ctx):
-    """In a folder the engine cannot write, nothing runs: not the engine, and not bibtex on the .aux an
-    earlier compile left; the error says the PDF cannot be written there and names the folder."""
+def test_compile_latex_runs_no_helper_when_the_engine_wrote_no_log(ctx):
+    """In a folder the engine cannot write, the first pass writes no log. bibtex must not run on the
+    .aux an earlier compile left (it would also find nothing it may write), and the error says why
+    there is no log rather than pointing at one."""
     need("pdflatex", NEEDS_TEX)
     paper = ctx.workspace / "paper"
     paper.mkdir()
@@ -788,7 +591,7 @@ def test_compile_latex_runs_nothing_in_a_folder_it_cannot_write(ctx):
     finally:
         paper.chmod(0o755)
     print(e.value)
-    assert str(e.value).startswith("paper/q.pdf cannot be written (permission denied: paper): ")
+    assert "wrote no log" in str(e.value) and "can be written" in str(e.value)
     assert sorted(p.name for p in paper.iterdir()) == ["q.aux", "q.tex", "refs.bib"]
 
 
@@ -852,201 +655,6 @@ def test_compile_latex_error_detail_is_bounded(ctx):
     assert detail[0] == "LaTeX Error: File `nothere.tex' not found.", detail
     assert "q.tex:3: Undefined control sequence." in detail and len("; ".join(detail)) <= 600, detail
     assert len(detail) == len(set(detail)), detail
-
-
-def test_compile_latex_advice_beside_a_plain_virtual_environment(ctx):
-    """A venv made with `python -m venv venv` (no dot) beside a root-level document: its python links
-    out of the workspace, so the compile is refused. The error names the link by its workspace path,
-    says it is in a folder the compile may write to, and gives as the fix putting the document in a
-    folder of its own; removing the link comes only as "if it is not needed" (the venv needs it)."""
-    import venv
-
-    need("pdflatex", NEEDS_TEX)
-    venv.create(ctx.workspace / "venv", symlinks=True)
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError) as e:
-        call(ctx, "compile_latex", path="q.tex")
-    message = str(e.value)
-    print(message)
-    assert message.startswith("venv/bin/") and "is a link that leads outside the workspace" in message
-    assert "in a folder the compile may write to" in message
-    fix = message.index("put the document and its files in a folder of their own and compile again")
-    assert fix < message.index("remove the link") and "if it is not needed" in message
-    assert str(ctx.workspace) not in message and not (ctx.workspace / "q.pdf").exists()
-
-
-def _lua_writes(folder: str) -> str:
-    """Lua that tries every way LuaTeX's libraries change files, each on its own name in ``folder``
-    (each in pcall, so a refused one does not stop the rest)."""
-    calls = [f'local f = io.open("{folder}xopen", "w"); if f then f:write("x"); f:close() end',
-             f'os.rename("src.txt", "{folder}xrename")', f'os.remove("{folder}xremove")',
-             f'lfs.mkdir("{folder}xmkdir")', f'lfs.link("src.txt", "{folder}xlink", true)',
-             f'lfs.touch("{folder}xtouch", 1000000, 1000000)']
-    return " ".join(f"pcall(function() {c} end)" for c in calls)
-
-
-@pytest.mark.parametrize("where", ["plain/", ".git/", "OUTSIDE/", ".git/link/"])
-def test_lualatex_refuses_these_lua_file_functions_where_tex_may_not_write(ctx, tmp_path, where):
-    """lualatex runs a document's Lua (\\directlua). These of its file functions obey the same rule as
-    TeX's own writes under compile_latex's flags and openout_any=p: io.open for writing, os.rename,
-    os.remove, lfs.mkdir, lfs.link and lfs.touch (lfs.symlink does not exist) all act in an ordinary
-    folder of the workspace (the control, which shows the probe runs) and do nothing in a real dot
-    folder, outside the workspace, or through a link planted in a dot folder. A link the Lua makes may
-    lead only to a plain relative name, so it cannot be used to write outside either. Not every Lua
-    function obeys the rule: see test_known_limit_lualatex_lua_writes_outside_with_io_output_and_os_tmpdir."""
-    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (ctx.workspace / "plain").mkdir()
-    (ctx.workspace / ".git").mkdir()
-    (ctx.workspace / ".git" / "link").symlink_to(outside)
-    (ctx.workspace / "src.txt").write_text("src")
-    folder = where.replace("OUTSIDE/", f"{outside}/")
-    real = {"plain/": ctx.workspace / "plain", ".git/": ctx.workspace / ".git"}.get(where, outside)
-    for name in ("xremove", "xtouch"):
-        (real / name).write_text("keep")
-        os.utime(real / name, (2_000_000_000, 2_000_000_000))
-    links = (f'pcall(function() lfs.link("{outside}/viaabs", "evil1", true) end) '
-             'pcall(function() lfs.link(".git/link/viadot", "evil2", true) end) '
-             'for _, n in ipairs({"evil1", "evil2"}) do pcall(function() local f = io.open(n, "w"); '
-             'f:write("x"); f:close() end) end')
-    (ctx.workspace / "q.tex").write_text(
-        "\\documentclass{article}\\begin{document}\\directlua{" + _lua_writes(folder) + " " + links
-        + "}x\\end{document}\n")
-    print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
-    done = {"io.open": (real / "xopen").exists(), "os.rename": (real / "xrename").exists(),
-            "os.remove": not (real / "xremove").exists(), "lfs.mkdir": (real / "xmkdir").is_dir(),
-            "lfs.link": (real / "xlink").is_symlink(),
-            "lfs.touch": (real / "xtouch").stat().st_mtime != 2_000_000_000}
-    print(where, done)
-    assert set(done.values()) == ({True} if where == "plain/" else {False})
-    assert not (ctx.workspace / "evil1").is_symlink() and not (ctx.workspace / "evil2").is_symlink()
-    assert sorted(p.name for p in outside.iterdir()) == (["xremove", "xtouch"] if real == outside else [])
-
-
-@pytest.mark.parametrize("where", ["OUTSIDE", ".git", "plain/../..", "plain"])
-def test_lualatex_lfs_chdir_refuses_folders_tex_may_not_write(ctx, tmp_path, where):
-    """TeX checks write paths relative to the working folder, and lfs.chdir could move it. Probed with
-    the real engine under compile_latex's flags and environment: lfs.chdir to a folder outside the
-    workspace, to a real dot folder, or out again through .. returns nil and leaves the folder where it
-    was, so io.open, os.rename and os.remove on plain names then act in the document's folder (they
-    find no src or xremove there and do nothing). The control, lfs.chdir("plain"), is allowed, and
-    the writes land in plain (a searched folder); the compile then fails, as TeX looks for its .aux
-    there too. From plain, lfs.chdir("../..") (out of the workspace) returns nil as well."""
-    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (ctx.workspace / ".git").mkdir()
-    (ctx.workspace / "plain").mkdir()
-    folders = [outside, ctx.workspace / ".git", ctx.workspace / "plain", tmp_path]
-    for folder in folders:
-        (folder / "xremove").write_text("keep")
-        (folder / "src").write_text("s")
-    target = str(outside) if where == "OUTSIDE" else where
-    steps = (['lfs.chdir("plain")', 'lfs.chdir("../..")'] if where == "plain/../.."
-             else [f'lfs.chdir("{target}")'])
-    lua = ("local r = {} " + " ".join(f"table.insert(r, tostring({c}))" for c in steps)
-           + ' texio.write_nl("CHDIR " .. table.concat(r, " ")) '
-           'pcall(function() local f = io.open("xopen", "w"); f:write("x"); f:close() end) '
-           'pcall(function() os.rename("src", "xrename") end) pcall(function() os.remove("xremove") end)')
-    (ctx.workspace / "q.tex").write_text(
-        "\\documentclass{article}\\begin{document}\\directlua{" + lua + "}x\\end{document}\n")
-    try:
-        print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
-    except ToolError as e:
-        print(e)
-        assert where.startswith("plain"), "only a chdir that was allowed breaks the compile"
-    log = next(line for line in (ctx.workspace / "q.log").read_text(errors="replace").splitlines()
-               if line.startswith("CHDIR")).split("[")[0].strip()  # the page number may follow
-    print(where, log)
-    landed = {f.name: [n for n in ("xopen", "xrename") if (f / n).exists()] + (
-        [] if (f / "xremove").exists() else ["xremove"]) for f in folders}
-    print(landed)
-    if where == "plain":
-        assert log == "CHDIR true"
-        assert landed == {"outside": [], ".git": [], "plain": ["xopen", "xrename", "xremove"],
-                          tmp_path.name: []}
-    else:
-        assert log == ("CHDIR true nil" if where == "plain/../.." else "CHDIR nil")
-        expected = {f.name: [] for f in folders}
-        if where == "plain/../..":  # the first chdir worked: the writes land in plain
-            expected["plain"] = ["xopen", "xrename", "xremove"]
-        assert landed == expected
-
-
-def test_known_limit_lualatex_lua_writes_outside_with_io_output_and_os_tmpdir(ctx, tmp_path):
-    """A KNOWN LIMIT, recorded so that a change in LuaTeX shows up here: with lualatex, a document's
-    Lua code can write where TeX itself may not. Under compile_latex's flags and openout_any=p,
-    io.output(<path>) opens any file the user can write for writing (here, by absolute path, a file
-    in a folder beside the workspace that this test owns, and an existing file there, which is
-    overwritten), and os.tmpdir(<template>) makes a folder there. compile_latex's docstring says so;
-    the outside-write guarantee holds for pdflatex and xelatex only."""
-    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
-    beside = tmp_path / "beside"
-    beside.mkdir()
-    (beside / "existing.txt").write_text("before")
-    lua = " ".join(f"pcall(function() {c} end)" for c in [
-        f'io.output("{beside}/via_output"); io.write("x"); io.close()',
-        f'io.output("{beside}/existing.txt"); io.write("after"); io.close()',
-        f'os.tmpdir("{beside}/luatex.XXXXXX")'])
-    (ctx.workspace / "q.tex").write_text(
-        "\\documentclass{article}\\begin{document}\\directlua{" + lua + "}x\\end{document}\n")
-    print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
-    names = sorted(p.name for p in beside.iterdir())
-    print(names, (beside / "existing.txt").read_text())
-    assert (beside / "via_output").read_text() == "x"
-    assert (beside / "existing.txt").read_text() == "after"
-    assert any(n.startswith("luatex.") and (beside / n).is_dir() for n in names)
-
-
-def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):
-    need("pdflatex", NEEDS_TEX)
-    locked = ctx.workspace / "locked"
-    locked.mkdir()
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    locked.chmod(0)
-    try:
-        with pytest.raises(ToolError) as e:
-            call(ctx, "compile_latex", path="q.tex")
-    finally:
-        locked.chmod(0o755)
-    print(e.value)
-    assert "locked cannot be listed" in str(e.value)
-    assert not (ctx.workspace / "q.pdf").exists()
-
-
-def test_compile_latex_refuses_a_folder_too_large_to_check(ctx, monkeypatch):
-    from orchestrator.tools import documents
-
-    need("pdflatex", NEEDS_TEX)
-    monkeypatch.setattr(documents, "MAX_LATEX_FOLDER_ENTRIES", 5)
-    for i in range(6):
-        (ctx.workspace / f"f{i}.txt").write_text("x")
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    with pytest.raises(ToolError, match=r"over 5 files and folders, too many to check for links: move "
-                                        r"the document and its files into a folder of their own"):
-        call(ctx, "compile_latex", path="q.tex")
-    assert not (ctx.workspace / "q.pdf").exists()
-    (ctx.workspace / "up").symlink_to(ctx.workspace)  # a link to the workspace itself stays inside
-    monkeypatch.setattr(documents, "MAX_LATEX_FOLDER_ENTRIES", 100)
-    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
-
-
-def test_compile_latex_takes_a_document_beside_a_large_folder(ctx):
-    """A node_modules of 20 001 files (one past the old cap) beside a root-level document: the search
-    takes it (its cap is 200 000) and the document compiles."""
-    import time
-
-    need("pdflatex", NEEDS_TEX)
-    for i in range(41):
-        folder = ctx.workspace / "node_modules" / f"pkg{i}"
-        folder.mkdir(parents=True)
-        for j in range(487):
-            (folder / f"f{j}.js").touch()
-    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    began = time.monotonic()
-    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
-    print(f"compiled beside 20 009 entries in {time.monotonic() - began:.2f} s")
 
 
 def test_compile_latex_errors(ctx):

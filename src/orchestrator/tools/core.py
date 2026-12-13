@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import inspect
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -110,6 +112,39 @@ class ToolSpec:
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
+
+
+_OS_FIXES = {
+    errno.EACCES: "check its permissions and those of the folders above it, or use another path",
+    errno.EPERM: "check its permissions and those of the folders above it, or use another path",
+    errno.ENAMETOOLONG: "use a shorter name",
+    errno.ELOOP: "a link on the path leads back to itself: fix or remove the link",
+    errno.ENOSPC: "free some disk space and try again",
+}
+_LINK_LOOP = re.compile(r"Symlink loop from '(.*)'")  # pathlib's RuntimeError on Python 3.11 and 3.12
+
+
+async def call_tool(spec: ToolSpec, context: ToolContext, arguments: dict[str, Any]) -> Any:
+    """Run the tool ``spec`` with ``arguments``: every tool call, in a tool step or by an agent, goes
+    through here. A file-system error (``OSError``, or the ``RuntimeError`` Python 3.11 and 3.12 raise
+    for a loop of links) that escapes the tool becomes a ToolError saying what the system said, the
+    path (relative to the workspace when it is in it) and what to do."""
+    try:
+        return await spec.fn(context, **arguments)
+    except OSError as exc:
+        error = exc
+    except RuntimeError as exc:
+        loop = _LINK_LOOP.match(str(exc))
+        if loop is None:
+            raise
+        error = OSError(errno.ELOOP, os.strerror(errno.ELOOP), loop[1])
+    said = error.strerror or str(error)
+    if error.filename is not None:
+        path = Path(os.fsdecode(error.filename))
+        root = context.workspace.resolve()
+        said += f", {path.relative_to(root) if path.is_relative_to(root) else path}"
+    fix = _OS_FIXES.get(error.errno or 0, "check the path and try again")
+    raise ToolError(f"{said}: {fix}") from error
 
 
 def _schema(**props: tuple[str, str]) -> dict[str, Any]:

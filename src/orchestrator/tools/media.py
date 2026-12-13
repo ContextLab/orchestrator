@@ -34,7 +34,7 @@ from .core import (
     system_program,
     tool_from_function,
 )
-from .files import _existing_file, _output_path
+from .files import _existing_file, _named_output
 from .images import _clean_secret, hf_inference_error, need_vision_model
 from .research import HUB_ID
 
@@ -136,7 +136,10 @@ def _output_file(context: ToolContext, output: str, allowed: tuple[str, ...]) ->
     if Path(output).suffix.lower() not in allowed:
         raise ToolError(f"output '{output}' must end in {', '.join(allowed)}: the extension picks the "
                         "format")
-    return _output_path(context, output, format_by_name=True)
+    dest = _named_output(context, output)
+    if dest.is_dir():
+        raise ToolError(f"{output} is a folder: give a file name")
+    return dest
 
 
 def _finite(value: float, name: str) -> float:
@@ -238,7 +241,9 @@ async def video_frames(path: str, output_dir: str, every_seconds: float | None =
     if "%" in output_dir:
         raise ToolError("output_dir may not contain '%': ffmpeg reads it as a file name pattern; "
                         "rename the folder")
-    folder = _output_path(context, output_dir, folder=True)
+    folder = context.path(output_dir)
+    if folder.exists() and not folder.is_dir():
+        raise ToolError(f"{output_dir} is not a folder: give a folder name")
     file, duration = await _video_file(context, path)
     # samefile and IGNORECASE: the default macOS filesystem ignores case
     if folder.is_dir() and file.parent.samefile(folder) and re.fullmatch(

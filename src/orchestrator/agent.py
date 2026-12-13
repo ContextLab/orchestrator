@@ -27,7 +27,7 @@ from .functions import call_function, load_function
 from .providers import ModelResponse, Session, ToolResult, TruncatedOutput, accepts_images, open_session
 from .runlog import redact, secrets_in_environment
 from .spec import AgentStep, ExprCheck, FunctionCheck, ReviewCheck
-from .tools import ToolContext, ToolError, ToolSpec
+from .tools import ToolContext, ToolError, ToolSpec, call_tool
 from .types import BOOLEAN, STRING, Type, describe_for_prompt, obj
 
 SYSTEM_PROMPT = """\
@@ -148,7 +148,7 @@ async def _call_tool(env: AgentEnv, context: ToolContext, specs: dict[str, ToolS
         content, is_error = f"unknown tool '{call.name}' (available: {', '.join(specs) or 'none'})", True
     else:
         try:
-            result = await spec.fn(ctx, **call.arguments)
+            result = await call_tool(spec, ctx, call.arguments)
             content, is_error = json.dumps(result, ensure_ascii=False, default=str), False
         except ToolError as exc:
             content, is_error = str(exc), True
