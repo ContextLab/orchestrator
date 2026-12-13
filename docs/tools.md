@@ -2610,10 +2610,11 @@ Example:
 
 Search the web (through the ddgs library's search backends). Returns titles, URLs and snippets.
 
-The backends (Yahoo, Startpage, DuckDuckGo, Brave and others, encyclopedias last) are asked one at
-a time, twice round if need be, until ``max_results`` results (at most 20) are found. An empty list
-means the backends that answered found nothing; when every backend refused or failed, that is an
-error.
+The backends (Yahoo, Startpage, DuckDuckGo, Brave, Mojeek, then Wikipedia and Grokipedia) are
+asked one at a time, twice round if need be, until ``max_results`` results (at most 20) are found.
+A backend that refuses a search (too many searches) answers as one that found nothing, so an
+empty list means no backend gave a result; when every backend failed with an error (a timeout,
+no connection), that is an error. The library's ``DDGS_PROXY`` environment variable is honoured.
 
 | parameter | type | required | default |
 |-|-|-|-|
