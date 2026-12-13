@@ -192,7 +192,8 @@ def test_bluetooth_scan_returns_a_list():
     line = next(ln for ln in done.stdout.splitlines() if ln.startswith(("RESULT", "TOOLERROR")))
     if line.startswith("TOOLERROR"):
         message = line[len("TOOLERROR "):]
-        if any(w in message.lower() for w in ("adapter", "permission", "authoriz", "powered", "turned off")):
+        if any(w in message.lower() for w in ("adapter", "permission", "authoriz", "powered", "turned off",
+                                                  "org.bluez")):  # Linux with no Bluetooth service
             pytest.skip(message)
         pytest.fail(message)
     out = json.loads(line[len("RESULT "):])
