@@ -1,14 +1,19 @@
 name: tests-full
 
 # Every optional tool library is installed, so no tool test is skipped for a missing library.
-# Started by hand (Actions > tests-full > Run workflow, on any branch, a pull request's included)
-# by someone with write access: before a release, and for pull requests that touch the tools.
+# It is queued for each pull request and each pre-release, and from the Actions tab by hand, and
+# then waits: it runs only once a reviewer of the "full-tests" environment approves it (the
+# "Review deployments" button on the run).
 on:
   workflow_dispatch:
+  pull_request:
+  release:
+    types: [prereleased]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    environment: full-tests
     strategy:
       fail-fast: false
       matrix:
