@@ -21,6 +21,7 @@ import json as _json
 import os
 import re
 import urllib.parse
+import urllib.request
 import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -134,6 +135,10 @@ async def _guard_response(response: Any) -> None:
         raise
 
 
+_CONNECT_TIMEOUT = 5.0  # seconds to wait for one connection attempt
+_CONNECT_RETRIES = 3
+
+
 @contextlib.asynccontextmanager
 async def _network(context: ToolContext, what: str, *, total: bool = True,
                    follow: bool = True, guard: bool = True) -> AsyncIterator[Any]:
@@ -148,7 +153,13 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
             if total:
                 await stack.enter_async_context(asyncio.timeout(limit))
             client = await stack.enter_async_context(httpx.AsyncClient(
-                follow_redirects=follow, timeout=limit, headers={"User-Agent": _USER_AGENT},
+                follow_redirects=follow, headers={"User-Agent": _USER_AGENT},
+                # a connection that stalls is tried again (httpx's own retry) instead of using up the
+                # limit. Giving httpx a transport turns off its proxy settings from the environment, so
+                # with a proxy configured the default transport (no retry) is kept.
+                transport=(None if urllib.request.getproxies()
+                           else httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)),
+                timeout=httpx.Timeout(limit, connect=min(limit, _CONNECT_TIMEOUT)),
                 event_hooks={"request": [_guard_request] if guard else [],
                              "response": [_guard_response] if guard else []}))
             yield client
