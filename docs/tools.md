@@ -2394,7 +2394,7 @@ Search and fetch pages, download files, call HTTP APIs, drive a browser, and loo
 | [`stock_quote`](#stock_quote) | Latest price of a stock, ETF or index (``AAPL``, ``MSFT``, ``^GSPC``) from Yahoo Finance's public data, no key needed. |
 | [`weather`](#weather) | Daily weather forecast for a place (Open-Meteo, no key needed): ``place`` is a name such as ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). |
 | [`web_fetch`](#web_fetch) | Fetch a web page and return it. |
-| [`web_search`](#web_search) | Search the web (through the ddgs library's search backends). |
+| [`web_search`](#web_search) | Search the web (with the ddgs library, which asks several search backends). |
 | [`wikipedia`](#wikipedia) | Look up Wikipedia (MediaWiki API). |
 
 ### `browser`
@@ -2608,13 +2608,14 @@ Example:
 
 ### `web_search`
 
-Search the web (through the ddgs library's search backends). Returns titles, URLs and snippets.
+Search the web (with the ddgs library, which asks several search backends). Returns titles,
+URLs and snippets.
 
-The backends (Yahoo, Startpage, DuckDuckGo, Brave, Mojeek, then Wikipedia and Grokipedia) are
-asked one at a time, twice round if need be, until ``max_results`` results (at most 20) are found.
-A backend that refuses a search (too many searches) answers as one that found nothing, so an
-empty list means no backend gave a result; when every backend failed with an error (a timeout,
-no connection), that is an error. The library's ``DDGS_PROXY`` environment variable is honoured.
+A search that finds nothing is asked again, up to three times in all, as the backends often
+refuse or answer nothing at one moment and give results the next. An empty list means no round
+found anything (a backend that timed out counts as finding nothing); a search whose every round
+failed with another error (no connection, say) is an error. ``max_results`` is at most 20. The
+library's ``DDGS_PROXY`` environment variable is honoured.
 
 | parameter | type | required | default |
 |-|-|-|-|

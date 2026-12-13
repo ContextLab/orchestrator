@@ -183,55 +183,42 @@ class WebSearchResult(TypedDict):
     results: list[SearchHit]
 
 
-SEARCH_ROUNDS = 2  # a backend's answer can be a page of another layout or a block page: ask again
-# the ddgs text backends, asked in this order (encyclopedias last: they find only articles named like
-# the query); see `ddgs text --help` for the names a ddgs release offers
-SEARCH_BACKENDS = ("yahoo", "startpage", "duckduckgo", "brave", "mojeek", "wikipedia", "grokipedia")
+SEARCH_ROUNDS = 3  # the library's backends often answer nothing at one moment and results the next
 
 
 async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
-    """Search the web (through the ddgs library's search backends). Returns titles, URLs and snippets.
+    """Search the web (with the ddgs library, which asks several search backends). Returns titles,
+    URLs and snippets.
 
-    The backends (Yahoo, Startpage, DuckDuckGo, Brave, Mojeek, then Wikipedia and Grokipedia) are
-    asked one at a time, twice round if need be, until ``max_results`` results (at most 20) are found.
-    A backend that refuses a search (too many searches) answers as one that found nothing, so an
-    empty list means no backend gave a result; when every backend failed with an error (a timeout,
-    no connection), that is an error. The library's ``DDGS_PROXY`` environment variable is honoured."""
+    A search that finds nothing is asked again, up to three times in all, as the backends often
+    refuse or answer nothing at one moment and give results the next. An empty list means no round
+    found anything (a backend that timed out counts as finding nothing); a search whose every round
+    failed with another error (no connection, say) is an error. ``max_results`` is at most 20. The
+    library's ``DDGS_PROXY`` environment variable is honoured."""
     from ddgs import DDGS
+    from ddgs.exceptions import TimeoutException
 
-    limit = max(1, min(max_results, 20))
-
-    def search() -> tuple[dict[str, SearchHit], dict[str, str]]:
-        found: dict[str, SearchHit] = {}
-        failed: dict[str, str] = {}  # backend: the error, for those that never answered
+    def search() -> list[dict[str, Any]]:
+        errors: list[Exception] = []  # of the rounds that failed with an error, not "No results found."
         for _ in range(SEARCH_ROUNDS):
-            for name in SEARCH_BACKENDS:
-                try:
-                    hits = DDGS(timeout=5).text(query, backend=name, max_results=limit)
-                except Exception as exc:  # the library raises its own exception types
-                    if "no results found" in str(exc).lower():  # (also what a refused search gives)
-                        failed.pop(name, None)
-                    else:
-                        failed.setdefault(name, f"{type(exc).__name__}: {exc}"[:200])
-                    continue
-                failed.pop(name, None)
-                for hit in hits:
-                    url = hit.get("href") or ""
-                    if url.startswith(("http://", "https://")):
-                        found.setdefault(url, {"title": hit.get("title", ""), "url": url,
-                                               "snippet": hit.get("body", "")})
-                if len(found) >= limit:
-                    return found, failed
-            if found:
-                break
-        return found, failed
+            try:
+                return DDGS().text(query, backend="auto", max_results=max(1, min(max_results, 20)))
+            except TimeoutException:  # a slow backend, while the others found nothing
+                continue
+            except Exception as exc:  # the library raises its own exception types
+                if "no results found" not in str(exc).lower():
+                    errors.append(exc)
+        if len(errors) < SEARCH_ROUNDS:  # some round found nothing, without an error
+            return []
+        raise ToolError(f"search failed: {type(errors[-1]).__name__}: {errors[-1]}: check the network "
+                        "connection, or try again in a minute") from errors[-1]
 
-    found, failed = await asyncio.to_thread(search)
-    if not found and len(failed) == len(SEARCH_BACKENDS):
-        raise ToolError("search failed: every backend failed ("
-                        + "; ".join(f"{name}: {why}" for name, why in failed.items())
-                        + "): check the network connection, or try again in a minute")
-    return {"results": list(found.values())[:limit]}
+    results: list[SearchHit] = []
+    for hit in await asyncio.to_thread(search):
+        url = hit.get("href") or hit.get("url") or ""
+        if url.startswith(("http://", "https://")):
+            results.append({"title": hit.get("title", ""), "url": url, "snippet": hit.get("body", "")})
+    return {"results": results}
 
 
 # content types that are text even though they are not text/*: JSON and XML APIs (Atom, RSS), CSV, YAML
