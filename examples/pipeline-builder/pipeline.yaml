@@ -19,8 +19,8 @@ inputs:
       Declare `models:` with `default: anthropic:claude-sonnet-5-5` and
       `fast: anthropic:claude-haiku-5-5`, and use `model: fast` for per-review steps. A pipeline
       written during a run may not run code: use no function steps, function checks, custom or MCP
-      tools, and none of the code tools (such as shell, run_python and http_request; see the
-      reference). Every other built-in tool is allowed, in tool steps too.
+      tools, and none of the code tools (the reference names them all, where it describes a pipeline
+      produced during a run). Every other built-in tool is allowed, in tool steps too.
 
 models:
   default: anthropic:claude-sonnet-5-5

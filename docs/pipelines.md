@@ -228,13 +228,16 @@ parent's aliases fill in any it does not define, and command-line `-m` overrides
 A pipeline produced during the run (`pipeline: $expr`) is validated before it runs, and a pipeline
 with problems fails the step. It may not run code on your machine: custom tools, MCP servers (a
 command server runs on your machine; a URL server is reached from it), function steps, function
-checks, every tool that counts as a code tool (marked in the [tool reference](tools.md), including
-`shell`, `run_python` and `http_request`) or is not built in (saved and MCP tools), whether a tool
+checks, every tool that counts as a code tool (`compile_latex`, `convert_document`, `git`, `github`,
+`hf_bucket`, `hf_run_model`, `http_request`, `lint`, `markdown_to_pdf`, `python_env`,
+`run_notebook`, `run_python`, `run_tests`, `shell`, `start_process` and `write_process`; each is
+marked in the [tool reference](tools.md)) or is not built in (saved and MCP tools), whether a tool
 step, an agent or a reviewer uses it, and sub-pipeline files that do any of these or cannot be read
 are all refused. The same holds for every pipeline it starts in turn, and each step is checked again
-as it runs. A generated pipeline may use only built-in tools that are not code tools. That guarantees it cannot run code it wrote or
-chose; it does not make it harmless, since the other tools read and write the workspace, reach the
-network and devices, and run fixed programs and models on inputs it picks.
+as it runs. A generated pipeline may use only built-in tools that are not code tools. That
+guarantees it cannot run code it wrote or chose; it does not make it harmless, since the other
+tools read and write the workspace, reach the network and devices, and run fixed programs and models
+on inputs it picks.
 
 ## Types
 
@@ -318,7 +321,8 @@ read and write the workspace, reach the network and devices, and run fixed progr
 Tools have fixed time limits, which no pipeline setting changes. A tool that runs a program (`shell`,
 `run_python`, `git`, `compile_latex`, `ffmpeg` for the media tools ...) or asks a model (`ask_model`,
 `describe_video`) gives it 300 seconds, except `python_env` and `run_notebook`, which take a
-`timeout` argument. One network request may take 30 seconds (`github` 60 seconds,
+`timeout` argument, and `start_process`, whose program has no time limit: it runs until it is
+stopped (`stop_process`) or the run ends. One network request may take 30 seconds (`github` 60 seconds,
 `generate_image` 2 minutes). `ask_human` waits up to 1 hour for an answer; `generate_video` up to 10
 minutes on a provider and 30 minutes with `model="local"`; the Hugging Face tools that download or
 load a model or dataset (`hf_download`, `hf_run_model`, `hf_bucket`, `download_dataset`,

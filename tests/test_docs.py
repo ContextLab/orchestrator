@@ -251,6 +251,20 @@ def test_pipelines_md_lists_every_builtin_tool_once_in_its_kinds_table():
         "missing or listed twice", set(listed) ^ set(BUILTIN_TOOLS))
 
 
+def test_pipelines_md_names_every_code_tool_where_generated_pipelines_are_described():
+    """The pipeline-builder's model reads docs/pipelines.md and is told not to use code tools: the
+    paragraph on generated pipelines lists them all by name, and exactly CODE_TOOLS."""
+    import re
+
+    from orchestrator.tools import CODE_TOOLS
+
+    text = " ".join((ROOT / "docs" / "pipelines.md").read_text().split())
+    start = text.index("every tool that counts as a code tool (")
+    listed = re.findall(r"`(\w+)`", text[start:text.index(")", start)])
+    print(listed)
+    assert sorted(listed) == sorted(CODE_TOOLS), ("missing or not a code tool", set(listed) ^ CODE_TOOLS)
+
+
 def test_the_drafting_reference_has_every_tool_signature_and_stays_small():
     from orchestrator.drafting import syntax_reference
     from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS
