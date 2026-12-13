@@ -725,6 +725,34 @@ def test_weather_state_picks_the_right_boston(ctx):
 
 
 @pytest.mark.network
+@pytest.mark.parametrize(("place", "expected"), [
+    ("Hanover, NH", "Hanover, New Hampshire, United States"),
+    ("Springfield, IL", "Springfield, Illinois, United States"),
+    ("Paris, TX", "Paris, Texas, United States"),
+    ("Paris, France", "Paris, Île-de-France Region, France"),
+    ("Hanover, Germany", "Hanover, Lower Saxony, Germany"),
+    ("Hanover, New Hampshire", "Hanover, New Hampshire, United States"),
+    ("Boston, MA", "Boston, Massachusetts, United States"),
+])
+def test_weather_place_follows_the_region_after_the_comma(ctx, place, expected):
+    """What follows the comma (a US state's abbreviation or name, a region or a country) picks among
+    the places of that name."""
+    result = asyncio.run(call(ctx, "weather", place=place, days=1))
+    print(place, "->", result["place"], result["latitude"], result["longitude"])
+    assert result["place"] == expected
+
+
+@pytest.mark.network
+def test_weather_region_that_fits_no_place_is_refused(ctx):
+    """A region no place of that name is in is an error that lists the places found, not another
+    place."""
+    with pytest.raises(ToolError) as e:
+        asyncio.run(call(ctx, "weather", place="Hanover, Atlantis", days=1))
+    print(e.value)
+    assert "Atlantis" in str(e.value) and "Hanover, New Hampshire, United States" in str(e.value)
+
+
+@pytest.mark.network
 def test_weather_unknown_place_and_bad_days(ctx):
     with pytest.raises(ToolError, match="place"):
         asyncio.run(call(ctx, "weather", place="Qzxvvrrq Nowhereville 8812"))

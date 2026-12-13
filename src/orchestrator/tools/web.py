@@ -584,6 +584,7 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
 # ------------------------------------------------------------------ weather
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODING_CANDIDATES = 30  # places of the name to choose among by the region after the comma
 _WMO = {0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45: "fog",
         48: "rime fog", 51: "light drizzle", 53: "drizzle", 55: "dense drizzle",
         56: "freezing drizzle", 57: "dense freezing drizzle", 61: "light rain", 63: "rain",
@@ -609,31 +610,66 @@ class WeatherResult(TypedDict):
     days: list[WeatherDay]
 
 
-def _best_match(candidates: list[dict[str, Any]], qualifiers: list[str]) -> dict[str, Any]:
-    """The candidate place that fits the words after the comma in ``Boston, England`` best (the first,
-    i.e. the best-known one, when none fits)."""
-    def score(candidate: dict[str, Any]) -> int:
-        area = " ".join(str(candidate.get(k, "")) for k in ("admin1", "admin2", "country")).lower()
-        code = str(candidate.get("country_code", "")).lower()
-        return sum(1 for q in qualifiers if q == code or (len(q) > 2 and q in area))
+_US_STATES = {
+    "al": "alabama", "ak": "alaska", "az": "arizona", "ar": "arkansas", "ca": "california",
+    "co": "colorado", "ct": "connecticut", "de": "delaware", "dc": "district of columbia",
+    "fl": "florida", "ga": "georgia", "hi": "hawaii", "id": "idaho", "il": "illinois", "in": "indiana",
+    "ia": "iowa", "ks": "kansas", "ky": "kentucky", "la": "louisiana", "me": "maine", "md": "maryland",
+    "ma": "massachusetts", "mi": "michigan", "mn": "minnesota", "ms": "mississippi", "mo": "missouri",
+    "mt": "montana", "ne": "nebraska", "nv": "nevada", "nh": "new hampshire", "nj": "new jersey",
+    "nm": "new mexico", "ny": "new york", "nc": "north carolina", "nd": "north dakota", "oh": "ohio",
+    "ok": "oklahoma", "or": "oregon", "pa": "pennsylvania", "ri": "rhode island",
+    "sc": "south carolina", "sd": "south dakota", "tn": "tennessee", "tx": "texas", "ut": "utah",
+    "vt": "vermont", "va": "virginia", "wa": "washington", "wv": "west virginia", "wi": "wisconsin",
+    "wy": "wyoming", "pr": "puerto rico"}
+_COUNTRY_NAMES = {"usa": "us", "u.s.": "us", "u.s.a.": "us", "america": "us", "uk": "gb", "u.k.": "gb"}
 
-    return max(candidates, key=score)  # max keeps the first of equals
+
+def _place_label(spot: dict[str, Any]) -> str:
+    return ", ".join(str(spot[k]) for k in ("name", "admin1", "country") if spot.get(k))
+
+
+def _fits(candidate: dict[str, Any], qualifier: str) -> bool:
+    """Whether ``qualifier`` (a part after the comma, lower case) names the candidate's region or
+    country: its name or the start of it (``Île-de-France`` for ``Île-de-France Region``), a country
+    code, or a US state's abbreviation."""
+    names = [str(candidate.get(k) or "").lower() for k in ("admin1", "admin2", "country")]
+    code = str(candidate.get("country_code") or "").lower()
+    if code == "us" and _US_STATES.get(qualifier) == names[0]:
+        return True
+    return (qualifier == code or _COUNTRY_NAMES.get(qualifier) == code
+            or any(name == qualifier or name.startswith(qualifier + " ") for name in names if name))
+
+
+def _best_match(place: str, candidates: list[dict[str, Any]], qualifiers: list[str]) -> dict[str, Any]:
+    """The first (best-known) candidate that every part after the comma in ``place`` fits; a
+    ToolError listing the candidates when none does."""
+    for candidate in candidates:
+        if all(_fits(candidate, q) for q in qualifiers):
+            return candidate
+    known = "; ".join(dict.fromkeys(_place_label(c) for c in candidates[:10]))
+    raise ToolError(f"no place called '{place}' was found (places of that name: {known}): give one of "
+                    "these regions or countries after the comma")
 
 
 async def weather(place: str, days: int = 3, *, context: ToolContext) -> WeatherResult:
     """Daily weather forecast for a place (Open-Meteo, no key needed): ``place`` is a name such as
     ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). Temperatures are in degrees
-    Celsius, precipitation in mm and its probability in percent."""
+    Celsius, precipitation in mm and its probability in percent.
+
+    What follows a comma (a region, a US state or its abbreviation, a country or its code) picks the
+    place among those of that name; without it, the best-known one is taken. A region that fits none
+    of them is an error that lists them."""
     if not 1 <= days <= 16:
         raise ToolError("days must be between 1 and 16: the forecast covers at most 16 days")
     name, *rest = (part.strip() for part in place.split(","))
-    qualifiers = [w for part in rest for w in part.lower().split() if w]
-    found = (await _get_json(context, GEOCODING_URL, "place lookup", name=name, count=10,
+    qualifiers = [" ".join(part.lower().split()) for part in rest if part.strip()]
+    found = (await _get_json(context, GEOCODING_URL, "place lookup", name=name, count=GEOCODING_CANDIDATES,
                              language="en")).get("results") or []
     if not found:
         raise ToolError(f"no place called '{place}' was found: try the city name alone, "
                         "or add the country")
-    spot = _best_match(found, qualifiers)
+    spot = _best_match(place, found, qualifiers)
     daily = (await _get_json(
         context, FORECAST_URL, "forecast", latitude=spot["latitude"], longitude=spot["longitude"],
         timezone="auto", forecast_days=days,
@@ -645,8 +681,8 @@ async def weather(place: str, days: int = 3, *, context: ToolContext) -> Weather
          "precip_mm": daily["precipitation_sum"][i],
          "summary": _WMO.get(daily["weather_code"][i], f"weather code {daily['weather_code'][i]}")}
         for i, date in enumerate(daily["time"])]
-    label = ", ".join(str(spot[k]) for k in ("name", "admin1", "country") if spot.get(k))
-    return {"place": label, "latitude": spot["latitude"], "longitude": spot["longitude"], "days": rows}
+    return {"place": _place_label(spot), "latitude": spot["latitude"], "longitude": spot["longitude"],
+            "days": rows}
 
 
 # ------------------------------------------------------------------ stock_quote

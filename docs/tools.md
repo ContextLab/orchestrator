@@ -2548,6 +2548,10 @@ Daily weather forecast for a place (Open-Meteo, no key needed): ``place`` is a n
 ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). Temperatures are in degrees
 Celsius, precipitation in mm and its probability in percent.
 
+What follows a comma (a region, a US state or its abbreviation, a country or its code) picks the
+place among those of that name; without it, the best-known one is taken. A region that fits none
+of them is an error that lists them.
+
 | parameter | type | required | default |
 |-|-|-|-|
 | `place` | `string` | yes |  |
