@@ -150,6 +150,23 @@ def test_a_long_last_line_is_returned_byte_for_byte(ctx, length, ending):
     assert result["total_lines"] == 1
 
 
+@pytest.mark.parametrize("text", ["\n" * 50_000, "x" * 20_000 + "\n" * 30_000, "y" * 19_999 + "\n" * 30_000],
+                         ids=["only-newlines", "full-line-then-blank-lines", "short-line-then-blank-lines"])
+def test_blank_lines_past_the_limit_are_cut(ctx, text):
+    """A newline may pass the limit only to end the line being read; a blank line that starts once the
+    limit is used up is cut like any other, so the content stays bounded, truncated is true, and the
+    note names the line to read on from (which really returns the next text)."""
+    write(ctx, "f.txt", text)
+    result = call(ctx, "read_file", path="f.txt")
+    note = result["content"][result["content"].rindex("\n... ["):]
+    print(len(result["content"]), result["truncated"], repr(note))
+    assert result["truncated"] is True and len(result["content"]) < MAX_OUTPUT_CHARS + 200
+    line = int(re.search(r"read on with start_line (\d+)", note)[1])
+    returned = result["content"][:-len(note)]
+    assert returned == "".join(text.splitlines(keepends=True)[:line - 1])
+    assert call(ctx, "read_file", path="f.txt", start_line=line)["content"].startswith("\n")
+
+
 def test_read_counts_lines_like_universal_newlines(ctx):
     (ctx.workspace / "nl.txt").write_bytes(b"a\r\nb\rc\nd")
     result = call(ctx, "read_file", path="nl.txt")

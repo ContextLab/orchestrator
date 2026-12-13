@@ -119,15 +119,18 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
             piece = f.readline(MAX_OUTPUT_CHARS)  # a bounded piece of one line
             if not piece:
                 break
+            starts_line = at_line_start
             total += at_line_start
             at_line_start = piece.endswith("\n")
             if total >= start:
                 room = max(MAX_OUTPUT_CHARS - size, 0)
-                if len(piece.rstrip("\n")) > room:
+                # past the limit only a newline that ends the line being read is kept (the line is
+                # whole); a line that starts with no room left, blank or not, is cut
+                if len(piece.rstrip("\n")) > room or (starts_line and room == 0):
                     parts.append(piece[:room])
                     size += room
                     cut = total
-                else:  # a line's newline may end one past the limit: the line is whole
+                else:
                     parts.append(piece)
                     size += len(piece)
         # the rest of the file is only counted, a block at a time
