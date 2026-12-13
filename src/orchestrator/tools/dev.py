@@ -120,7 +120,7 @@ async def python_env(code: str, packages: list[str], timeout: float = 300, *,
 
     ``packages`` are plain requirements such as ``tabulate`` or ``pandas>=2,<3`` (no URLs, file paths,
     options such as ``--index-url``, or environment markers). The environment lives in
-    ``.scratch/run/venv-<hash of the packages>`` of the workspace and is reused by later calls with the
+    ``.scratch/venvs/venv-<hash of the packages>`` of the workspace and is reused by later calls with the
     same packages, so only the first call installs. ``timeout`` (seconds) limits the install and the
     code separately. Returns the same shape as run_python. Packages run as you: install only trusted ones."""
     for spec in packages:
@@ -128,7 +128,7 @@ async def python_env(code: str, packages: list[str], timeout: float = 300, *,
             raise ToolError(f"package '{spec}' is not a plain requirement: use a PyPI name with optional "
                             "extras and version bounds, such as 'pandas>=2,<3'")
     key = hashlib.sha256("\n".join(sorted({p.replace(" ", "") for p in packages})).encode()).hexdigest()[:12]
-    venv = context.path(".scratch/run") / f"venv-{key}"
+    venv = context.path(".scratch/venvs") / f"venv-{key}"
     if not (venv / ".ready").exists():
         shutil.rmtree(venv, ignore_errors=True)  # a build that was interrupted
         venv.parent.mkdir(parents=True, exist_ok=True)

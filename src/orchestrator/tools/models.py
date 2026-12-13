@@ -22,7 +22,7 @@ from .research import DATASET_TIME_FACTOR, _fit, _hub_error
 
 CODE: set[str] = set()  # no code runs: see the module docstring
 
-EMBEDDINGS_DIR = ".scratch/run/embeddings"
+EMBEDDINGS_DIR = ".scratch/embeddings"
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 CHUNK_CHARS = 1000  # about 200 words: long enough to carry a topic, short enough to find it
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -183,7 +183,7 @@ async def embed_index(paths: list[str], index: str = "default",
     named there is indexed); each file is cut into chunks of up
     to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
     ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
-    ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
+    ``.scratch/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
     ``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like ``hf_run_model`` it is loaded
     at its current commit from ``.safetensors`` weights only, with no remote code. At most 10000 chunks. Needs
     the ``embeddings`` extra."""

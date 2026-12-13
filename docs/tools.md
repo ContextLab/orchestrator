@@ -612,7 +612,7 @@ Run Python source in a virtual environment with the given PyPI packages installe
 
 ``packages`` are plain requirements such as ``tabulate`` or ``pandas>=2,<3`` (no URLs, file paths,
 options such as ``--index-url``, or environment markers). The environment lives in
-``.scratch/run/venv-<hash of the packages>`` of the workspace and is reused by later calls with the
+``.scratch/venvs/venv-<hash of the packages>`` of the workspace and is reused by later calls with the
 same packages, so only the first call installs. ``timeout`` (seconds) limits the install and the
 code separately. Returns the same shape as run_python. Packages run as you: install only trusted ones.
 
@@ -1839,7 +1839,7 @@ named in ``paths``, or a folder there that cannot be listed, is an error, and a 
 named there is indexed); each file is cut into chunks of up
 to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
 ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
-``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
+``.scratch/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
 ``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like ``hf_run_model`` it is loaded
 at its current commit from ``.safetensors`` weights only, with no remote code. At most 10000 chunks. Needs
 the ``embeddings`` extra.

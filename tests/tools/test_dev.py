@@ -32,7 +32,7 @@ def test_python_env_without_packages_runs_in_its_own_venv(ctx):
     out = call(ctx, "python_env", code="import sys; print(sys.prefix)", packages=[])
     assert out["exit_code"] == 0 and not out["timed_out"], out
     venv = out["stdout"].strip()
-    assert venv.startswith(str((ctx.workspace / ".scratch" / "run").resolve())), venv
+    assert venv.startswith(str((ctx.workspace / ".scratch" / "venvs").resolve())), venv
     assert "venv-" in venv
 
 
@@ -41,7 +41,7 @@ def test_python_env_reuses_the_venv_per_package_set(ctx):
     one = call(ctx, "python_env", code=code, packages=[])["stdout"]
     two = call(ctx, "python_env", code=code, packages=[])["stdout"]
     assert one == two
-    assert len(list((ctx.workspace / ".scratch" / "run").glob("venv-*"))) == 1
+    assert len(list((ctx.workspace / ".scratch" / "venvs").glob("venv-*"))) == 1
 
 
 def test_python_env_reports_failure_and_timeout(ctx):
@@ -72,7 +72,7 @@ def test_python_env_unknown_package_is_a_tool_error(ctx):
     with pytest.raises(ToolError, match="install"):
         call(ctx, "python_env", code="pass", packages=["no-such-package-orchestrator-xyz==9.9.9"],
              timeout=120)
-    assert not list((ctx.workspace / ".scratch" / "run").glob("venv-*")), "a failed venv is removed"
+    assert not list((ctx.workspace / ".scratch" / "venvs").glob("venv-*")), "a failed venv is removed"
 
 
 # --------------------------------------------------------------------------- run_notebook

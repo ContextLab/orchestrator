@@ -24,9 +24,6 @@ LOCK_TIMEOUT = 30.0  # seconds to wait for another writer before giving up
 LOCK_RETRY = 0.01
 TEMP_NAME = re.compile(r"\..+\.tmp", re.IGNORECASE)  # see _replace_text
 BOOKKEEPING = ("memory.json", "tasks.json")
-# folders other tools keep in the run pad's folder: python_env's virtual environments and embed_index's
-# indexes (models.EMBEDDINGS_DIR)
-OTHER_TOOLS_FOLDERS = re.compile(r"venv-[0-9a-f]{12}|embeddings")
 SCOPES = ("step", "run", "pipeline", "global")
 TASK_STATUSES = ("pending", "in_progress", "done")
 
@@ -106,8 +103,7 @@ def _is_reserved(relative: Path) -> bool:
 
 def _is_bookkeeping(relative: Path) -> bool:
     """Files other tools keep in the pad: not listed by scratchpad."""
-    return (_is_reserved(relative) or relative.as_posix() in BOOKKEEPING
-            or len(relative.parts) > 1 and bool(OTHER_TOOLS_FOLDERS.fullmatch(relative.parts[0])))
+    return _is_reserved(relative) or relative.as_posix() in BOOKKEEPING
 
 
 def _confined(root: Path, relative: str) -> Path:

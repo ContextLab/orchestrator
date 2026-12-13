@@ -174,7 +174,7 @@ def docs(ctx):
 def test_embed_index_then_search_ranks_the_cat_file_first(ctx, docs):
     built = call(ctx, "embed_index", paths=docs)
     assert built["index"] == "default" and built["chunks"] == 3
-    assert ctx.path(".scratch/run/embeddings/default").is_dir()
+    assert ctx.path(".scratch/embeddings/default").is_dir()
     hits = call(ctx, "embed_search", query="my kitten purrs and chases mice", k=3)["hits"]
     assert [h["path"] for h in hits][0] == "notes/cats.txt"
     assert len(hits) == 3
@@ -212,7 +212,7 @@ def test_embed_index_unknown_model_is_a_tool_error(ctx, docs):
 
 
 def test_embed_search_with_a_damaged_index_is_a_tool_error(ctx):
-    d = ctx.path(".scratch/run/embeddings/broken")
+    d = ctx.path(".scratch/embeddings/broken")
     d.mkdir(parents=True)
     (d / "chunks.json").write_text("{not json")
     with pytest.raises(ToolError, match="damaged.*embed_index"):
