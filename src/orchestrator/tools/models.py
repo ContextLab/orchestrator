@@ -85,13 +85,15 @@ def _index_dir(context: ToolContext, index: str) -> Path:
     return context.path(f"{EMBEDDINGS_DIR}/{index}")
 
 
-def _file_chunks(context: ToolContext, paths: list[str]) -> list[dict[str, str]]:
-    """``{path, chunk}`` for each chunk of each file in ``paths``; a folder gives its text files
-    (hidden, binary and over-5 MB files in it are skipped). Stops with a ToolError as soon as there
-    are more than ``MAX_CHUNKS``, so a huge folder is never read whole."""
+def _file_chunks(context: ToolContext, paths: list[str]) -> tuple[list[dict[str, str]], int]:
+    """``{path, chunk}`` for each chunk of each file in ``paths``, and the number of files skipped; a
+    folder gives its text files (binary, over-5 MB and unreadable files in it are skipped and counted,
+    hidden ones skipped without being counted). Stops with a ToolError as soon as there are more than
+    ``MAX_CHUNKS``, so a huge folder is never read whole."""
     if not paths:
         raise ToolError("paths is empty: list the files or folders to index")
     found: list[dict[str, str]] = []
+    skipped = 0
     for given in paths:
         path = context.path(given)
         if not path.exists():
@@ -104,6 +106,7 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> list[dict[str, str]]
                 if explicit:
                     raise ToolError(f"{given} is over {MAX_FILE_BYTES // 1024 // 1024} MB: split it into "
                                     "smaller files first")
+                skipped += 1
                 continue
             try:
                 text = file.read_text(encoding="utf-8")
@@ -111,15 +114,19 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> list[dict[str, str]]
                 if explicit:
                     raise ToolError(f"{given} is not UTF-8 text: convert it to text first "
                                     "(read_pdf, read_docx ...)") from None
+                skipped += 1
                 continue
             except OSError as exc:
-                raise ToolError(f"{rel} cannot be read ({exc.strerror}): check its permissions, or "
-                                "leave it out of paths") from None
+                if explicit:
+                    raise ToolError(f"{rel} cannot be read ({exc.strerror}): check its permissions, or "
+                                    "leave it out of paths") from None
+                skipped += 1
+                continue
             found += [{"path": rel, "chunk": chunk} for chunk in _chunks(text)]
             if len(found) > MAX_CHUNKS:
                 raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit: index "
                                 "fewer or smaller files")
-    return found
+    return found, skipped
 
 
 def _load_encoder(model: str, what: str) -> Any:
@@ -153,22 +160,24 @@ def _load_encoder(model: str, what: str) -> Any:
 class EmbedIndexResult(TypedDict):
     chunks: int
     index: str
+    skipped: int
 
 
 async def embed_index(paths: list[str], index: str = "default",
                       model: str = DEFAULT_EMBEDDING_MODEL, *, context: ToolContext) -> EmbedIndexResult:
-    """Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks,
-    index}``. ``paths`` are workspace files or folders (a folder gives its text files; hidden, binary
-    and over-5 MB files in it are skipped); each file is cut into chunks of up to 1000 characters
-    (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``, ``_``);
-    indexing under an existing name replaces it. The index is stored in the workspace under
-    ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model
-    (default ``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like
-    ``hf_run_model`` it is loaded at its current commit from ``.safetensors`` weights only, with no
-    remote code. At most 10000 chunks. Needs the ``embeddings`` extra."""
+    """Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
+    skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
+    unreadable files in it are skipped and counted in ``skipped``, and hidden files are skipped without being
+    counted; a file named in ``paths`` that is one of these is an error); each file is cut into chunks of up
+    to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
+    ``_``); indexing under an existing name replaces it. The index is stored in the workspace under
+    ``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
+    ``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like ``hf_run_model`` it is loaded
+    at its current commit from ``.safetensors`` weights only, with no remote code. At most 10000 chunks. Needs
+    the ``embeddings`` extra."""
     hub_id(model, "model", bare=True)
     directory = _index_dir(context, index)
-    chunks = await asyncio.to_thread(_file_chunks, context, paths)  # reads files: off the event loop
+    chunks, skipped = await asyncio.to_thread(_file_chunks, context, paths)  # reads files: off the event loop
     if not chunks:
         raise ToolError(f"nothing to index: {', '.join(paths)} hold no text")
     limit = context.fetch_timeout * DATASET_TIME_FACTOR
@@ -199,7 +208,7 @@ async def embed_index(paths: list[str], index: str = "default",
         staging.rename(directory)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return {"chunks": len(chunks), "index": index}
+    return {"chunks": len(chunks), "index": index, "skipped": skipped}
 
 
 class EmbedHit(TypedDict):

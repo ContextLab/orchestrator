@@ -1795,7 +1795,7 @@ Ask another model a question, and index and search files by meaning.
 | tool | does |
 |-|-|
 | [`ask_model`](#ask_model) | Ask a language model one question and get its reply: ``{text, model}``. |
-| [`embed_index`](#embed_index) | Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index}``. |
+| [`embed_index`](#embed_index) | Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index, skipped}``. |
 | [`embed_search`](#embed_search) | Find the passages of an ``embed_index`` index closest in meaning to ``query``: ``{hits: [{path, chunk, score}]}``, best first, up to ``k`` (1 to 50, default 5). |
 
 ### `ask_model`
@@ -1830,15 +1830,16 @@ Example:
 
 ### `embed_index`
 
-Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks,
-index}``. ``paths`` are workspace files or folders (a folder gives its text files; hidden, binary
-and over-5 MB files in it are skipped); each file is cut into chunks of up to 1000 characters
-(whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``, ``_``);
-indexing under an existing name replaces it. The index is stored in the workspace under
-``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model
-(default ``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like
-``hf_run_model`` it is loaded at its current commit from ``.safetensors`` weights only, with no
-remote code. At most 10000 chunks. Needs the ``embeddings`` extra.
+Index text files by meaning, so ``embed_search`` can find passages by what they say: ``{chunks, index,
+skipped}``. ``paths`` are workspace files or folders (a folder gives its text files; binary, over-5 MB and
+unreadable files in it are skipped and counted in ``skipped``, and hidden files are skipped without being
+counted; a file named in ``paths`` that is one of these is an error); each file is cut into chunks of up
+to 1000 characters (whole paragraphs where they fit). ``index`` names the index (letters, digits, ``-``,
+``_``); indexing under an existing name replaces it. The index is stored in the workspace under
+``.scratch/run/embeddings/<index>``. ``model`` is a Hub ``org/name`` sentence-transformers model (default
+``sentence-transformers/all-MiniLM-L6-v2``, about 90 MB on first use); like ``hf_run_model`` it is loaded
+at its current commit from ``.safetensors`` weights only, with no remote code. At most 10000 chunks. Needs
+the ``embeddings`` extra.
 
 **Extra:** `embeddings`, `hf`
 
@@ -1851,7 +1852,7 @@ remote code. At most 10000 chunks. Needs the ``embeddings`` extra.
 Result:
 
 ```text
-{chunks: integer, index: string}
+{chunks: integer, index: string, skipped: integer}
 ```
 
 Example:

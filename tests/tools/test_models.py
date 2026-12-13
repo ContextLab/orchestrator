@@ -190,16 +190,63 @@ def test_embed_index_does_not_follow_a_symlink_out_of_the_workspace(ctx, tmp_pat
     ctx.path("notes").mkdir()
     ctx.path("notes/ok.txt").write_text("fine")
     (ctx.workspace / "notes" / "link.txt").symlink_to(outside)
-    chunks = models._file_chunks(ctx, ["notes"])
-    assert chunks == [{"path": "notes/ok.txt", "chunk": "fine"}]
+    chunks, skipped = models._file_chunks(ctx, ["notes"])
+    assert chunks == [{"path": "notes/ok.txt", "chunk": "fine"}] and skipped == 0
     with pytest.raises(ToolError, match="outside the workspace"):
         models._file_chunks(ctx, ["notes/link.txt"])
+
+
+def _folder_with_files_left_out(ctx):
+    """notes/ with one text file, and one each unreadable, binary, over 5 MB and hidden."""
+    import os
+
+    ctx.path("notes").mkdir()
+    ctx.path("notes/ok.txt").write_text("A readable note about cats.")
+    ctx.path("notes/binary.dat").write_bytes(b"\xff\xfe\x00\x81 not utf-8")
+    ctx.path("notes/big.txt").write_text("x" * (models.MAX_FILE_BYTES + 1))
+    ctx.path("notes/.hidden.txt").write_text("hidden")
+    locked = ctx.path("notes/locked.txt")
+    locked.write_text("cannot be read")
+    os.chmod(locked, 0)
+    return locked
+
+
+def test_an_unreadable_file_in_a_folder_is_skipped_and_counted(ctx):
+    """One unreadable file must not stop a folder's index: it is left out like binary and over-5 MB
+    files, and counted with them in ``skipped`` (hidden files are left out without being counted). An
+    unreadable file named in paths is still an error."""
+    import os
+
+    locked = _folder_with_files_left_out(ctx)
+    try:
+        chunks, skipped = models._file_chunks(ctx, ["notes"])
+        with pytest.raises(ToolError, match=r"^notes/locked.txt cannot be read \(.*\): check its"):
+            models._file_chunks(ctx, ["notes/locked.txt"])
+    finally:
+        os.chmod(locked, 0o644)
+    print(chunks, skipped)
+    assert chunks == [{"path": "notes/ok.txt", "chunk": "A readable note about cats."}]
+    assert skipped == 3
+
+
+@pytest.mark.network
+def test_embed_index_reports_the_files_it_skipped(ctx):
+    import os
+
+    locked = _folder_with_files_left_out(ctx)
+    try:
+        built = call(ctx, "embed_index", paths=["notes"])
+    finally:
+        os.chmod(locked, 0o644)
+    print(built)
+    assert built == {"chunks": 1, "index": "default", "skipped": 3}
 
 
 def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
     """4000 files of 4 chunks each: the cap (10 000) is passed after about 2500 files, and the call fails
     there, before any model is loaded, without reading the rest. The last file (in the walk's name
-    order) cannot be read at all, so reaching it would fail differently."""
+    order) cannot be read at all: named on its own it is an error; in the folder it would be skipped,
+    so the call must end with the cap's error, within the time limit."""
     import os
     import time
 
