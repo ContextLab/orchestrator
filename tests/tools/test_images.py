@@ -378,6 +378,13 @@ def test_image_edit_bad_arguments(tmp_path, args, message):
     assert not (ctx.workspace / "out.png").exists()
 
 
+def test_a_folder_given_as_a_file_is_named_as_a_folder(tmp_path):
+    ctx = workspace(tmp_path)
+    (ctx.workspace / "pics").mkdir()
+    with pytest.raises(ToolError, match="pics is a folder.*list_files"):
+        call("image_edit", ctx, path="pics", output="o.png")
+
+
 def test_image_edit_bad_files(tmp_path):
     ctx = workspace(tmp_path)
     (ctx.workspace / "t.txt").write_text("not an image")

@@ -733,6 +733,11 @@ def test_weather_state_picks_the_right_boston(ctx):
     ("Hanover, Germany", "Hanover, Lower Saxony, Germany"),
     ("Hanover, New Hampshire", "Hanover, New Hampshire, United States"),
     ("Boston, MA", "Boston, Massachusetts, United States"),
+    ("London, UK", "London, England, United Kingdom"),
+    ("London, U.K.", "London, England, United Kingdom"),
+    ("London, Great Britain", "London, England, United Kingdom"),
+    ("Cambridge, UK", "Cambridge, England, United Kingdom"),
+    ("Cambridge, England", "Cambridge, England, United Kingdom"),
 ])
 def test_weather_place_follows_the_region_after_the_comma(ctx, place, expected):
     """What follows the comma (a US state's abbreviation or name, a region or a country) picks among
@@ -740,6 +745,14 @@ def test_weather_place_follows_the_region_after_the_comma(ctx, place, expected):
     result = asyncio.run(call(ctx, "weather", place=place, days=1))
     print(place, "->", result["place"], result["latitude"], result["longitude"])
     assert result["place"] == expected
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("country", ["USA", "U.S.", "U.S.A.", "US", "United States", "America"])
+def test_weather_us_country_forms(ctx, country):
+    result = asyncio.run(call(ctx, "weather", place=f"Portland, {country}", days=1))
+    print(country, "->", result["place"])
+    assert result["place"].endswith(", United States") and result["place"].startswith("Portland")
 
 
 @pytest.mark.network

@@ -615,6 +615,19 @@ _US_STATES = {
     "wy": "wyoming", "pr": "puerto rico"}
 
 
+# Common ways to write a country after a comma, as the geocoder's country code.
+_COUNTRY_ALIASES = {"uk": "gb", "great britain": "gb", "britain": "gb", "usa": "us", "america": "us",
+                    "united states of america": "us"}
+
+
+def _qualifier(part: str) -> str:
+    """``part`` (the text after a comma) lower case, with a country's common spelling (``U.K.``,
+    ``USA``, ``Great Britain``) turned into its two-letter code and dots dropped from abbreviations."""
+    text = " ".join(part.lower().split())
+    bare = text.replace(".", "")
+    return _COUNTRY_ALIASES.get(bare, bare if len(bare) == 2 else text)
+
+
 def _place_label(spot: dict[str, Any]) -> str:
     return ", ".join(str(spot[k]) for k in ("name", "admin1", "country") if spot.get(k))
 
@@ -647,13 +660,13 @@ async def weather(place: str, days: int = 3, *, context: ToolContext) -> Weather
     ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). Temperatures are in degrees
     Celsius, precipitation in mm and its probability in percent.
 
-    What follows a comma (a region, a US state or its abbreviation, a country or its code) picks the
-    place among those of that name; without it, the best-known one is taken. A region that fits none
-    of them is an error that lists them."""
+    What follows a comma (a region, a US state or its abbreviation, a country, its code or a
+    common spelling such as UK or USA) picks the place among those of that name; without it, the
+    best-known one is taken. A region that fits none of them is an error that lists them."""
     if not 1 <= days <= 16:
         raise ToolError("days must be between 1 and 16: the forecast covers at most 16 days")
     name, *rest = (part.strip() for part in place.split(","))
-    qualifiers = [" ".join(part.lower().split()) for part in rest if part.strip()]
+    qualifiers = [_qualifier(part) for part in rest if part.strip()]
     found = (await _get_json(context, GEOCODING_URL, "place lookup", name=name, count=GEOCODING_CANDIDATES,
                              language="en")).get("results") or []
     if not found:

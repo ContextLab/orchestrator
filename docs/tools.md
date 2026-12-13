@@ -536,7 +536,9 @@ column, ``group``: a column with exactly two groups; Welch's test, or Student's 
 ``{"formula": "body_mass_g ~ flipper_length_mm + C(species)"}``; columns must be plain
 identifiers; functions C, I, log, exp, sqrt, log1p), ``anova`` (one-way: ``columns``: one number
 column, ``group``) and ``chi_square`` (``columns``: two category
-columns). ``options`` is JSON text. Returns ``statistic``, ``p_value``, ``df``, ``effect_size``
+columns; Yates' continuity correction is applied by default on a 2x2 table, and options
+``{"correction": false}`` turns it off). ``options`` is JSON text. Returns ``statistic``,
+``p_value``, ``df``, ``effect_size``
 (Cohen's d, dz, r, R squared, eta squared or Cramer's V; ``details`` says which), ``n`` and
 ``details``.
 
@@ -1942,7 +1944,23 @@ Send ``message`` (with an optional ``subject``) through a channel the user confi
 webhook (the text is POSTed as JSON
 ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a
 ``content`` field instead, so they do not suit) or an SMTP mailbox. ``channel`` is the name used
-in that file; an unknown one is an error that lists the configured names. Returns ``{sent: true,
+in that file; an unknown one is an error that lists the configured names. Example file::
+
+    work:
+      webhook:
+        url_env: WORK_WEBHOOK_URL
+    mail:
+      smtp:
+        host: smtp.example.org
+        port: 587
+        starttls: true
+        username_env: SMTP_USER
+        password_env: SMTP_PASS
+        from: bot@example.org
+        to: me@example.org
+
+``url_env`` and the ``*_env`` settings name environment variables that hold the secrets.
+Returns ``{sent: true,
 channel}`` once the webhook or mail server accepted it.
 
 | parameter | type | required | default |
@@ -2554,9 +2572,9 @@ Daily weather forecast for a place (Open-Meteo, no key needed): ``place`` is a n
 ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). Temperatures are in degrees
 Celsius, precipitation in mm and its probability in percent.
 
-What follows a comma (a region, a US state or its abbreviation, a country or its code) picks the
-place among those of that name; without it, the best-known one is taken. A region that fits none
-of them is an error that lists them.
+What follows a comma (a region, a US state or its abbreviation, a country, its code or a
+common spelling such as UK or USA) picks the place among those of that name; without it, the
+best-known one is taken. A region that fits none of them is an error that lists them.
 
 | parameter | type | required | default |
 |-|-|-|-|

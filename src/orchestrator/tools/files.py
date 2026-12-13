@@ -78,6 +78,8 @@ _WALK_SKIP_DIRS = _SKIP_DIRS | {".scratch"}
 
 def _existing_file(context: ToolContext, path: str) -> Path:
     p = context.path(path)
+    if p.is_dir():
+        raise ToolError(f"no such file: {path} is a folder, not a file: list_files shows what it holds")
     if not p.is_file():
         raise ToolError(f"no such file: {path}: check the path with list_files")
     return p

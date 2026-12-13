@@ -242,7 +242,7 @@ def _refuse_literals(channel: str, spec: dict[str, Any]) -> None:
 
 def _check_keys(channel: str, kind: str, spec: Any, allowed: set[str]) -> dict[str, Any]:
     if not isinstance(spec, dict):
-        raise ToolError(f"channel '{channel}': '{kind}' must be a mapping: see the example in the docs")
+        raise ToolError(f"channel '{channel}': '{kind}' must be a mapping: for example:\n{_EXAMPLE}")
     _refuse_literals(channel, spec)
     unknown = sorted(set(spec) - allowed)
     if unknown:
@@ -325,7 +325,23 @@ async def notify(channel: str, message: str, subject: str | None = None, *,
     webhook (the text is POSTed as JSON
     ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a
     ``content`` field instead, so they do not suit) or an SMTP mailbox. ``channel`` is the name used
-    in that file; an unknown one is an error that lists the configured names. Returns ``{sent: true,
+    in that file; an unknown one is an error that lists the configured names. Example file::
+
+        work:
+          webhook:
+            url_env: WORK_WEBHOOK_URL
+        mail:
+          smtp:
+            host: smtp.example.org
+            port: 587
+            starttls: true
+            username_env: SMTP_USER
+            password_env: SMTP_PASS
+            from: bot@example.org
+            to: me@example.org
+
+    ``url_env`` and the ``*_env`` settings name environment variables that hold the secrets.
+    Returns ``{sent: true,
     channel}`` once the webhook or mail server accepted it."""
     channels = _channels()
     if channel not in channels:
@@ -338,7 +354,7 @@ async def notify(channel: str, message: str, subject: str | None = None, *,
     kinds = [k for k in ("webhook", "smtp") if k in spec]
     if len(kinds) != 1:
         raise ToolError(f"channel '{channel}' needs exactly one of 'webhook' or 'smtp' "
-                        f"(only one, not both): see the example in the docs")
+                        f"(only one, not both): for example:\n{_EXAMPLE}")
     if kinds[0] == "webhook":
         await _post_webhook(context, channel, spec["webhook"], message, subject)
     else:

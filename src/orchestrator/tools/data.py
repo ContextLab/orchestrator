@@ -992,7 +992,9 @@ def stats(
     ``{"formula": "body_mass_g ~ flipper_length_mm + C(species)"}``; columns must be plain
     identifiers; functions C, I, log, exp, sqrt, log1p), ``anova`` (one-way: ``columns``: one number
     column, ``group``) and ``chi_square`` (``columns``: two category
-    columns). ``options`` is JSON text. Returns ``statistic``, ``p_value``, ``df``, ``effect_size``
+    columns; Yates' continuity correction is applied by default on a 2x2 table, and options
+    ``{"correction": false}`` turns it off). ``options`` is JSON text. Returns ``statistic``,
+    ``p_value``, ``df``, ``effect_size``
     (Cohen's d, dz, r, R squared, eta squared or Cramer's V; ``details`` says which), ``n`` and
     ``details``."""
     if test not in STATS_TESTS:

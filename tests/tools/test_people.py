@@ -395,6 +395,14 @@ def test_notify_config_errors(ctx, config, monkeypatch):
     assert "message" in err("notify", ctx, channel="t", message=" ")
 
 
+def test_notify_config_errors_show_the_example(ctx, config):
+    for text in ("t:\n  webhook: oops\n", "t:\n  smtp: oops\n", "t: {}\n"):
+        config(text)
+        msg = err("notify", ctx, channel="t", message="hi")
+        assert "url_env: WORK_WEBHOOK_URL" in msg and "starttls: true" in msg, msg
+    assert "url_env: WORK_WEBHOOK_URL" in BUILTIN_TOOLS["notify"].description
+
+
 def test_the_default_config_is_in_the_home_folder(monkeypatch, tmp_path):
     from orchestrator.tools import people
 

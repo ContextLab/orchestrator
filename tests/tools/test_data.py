@@ -728,6 +728,16 @@ def test_stats_anova(ctx, stats_data):
     assert result["effect_size"] == pytest.approx(ssb / sst)
 
 
+def test_stats_chi_square_yates_correction_on_2x2_and_option_to_turn_it_off(ctx):
+    (ctx.workspace / "t.csv").write_text("a,b\n" + "x,u\n" * 12 + "x,v\n" * 5 + "y,u\n" * 4 + "y,v\n" * 11)
+    on = stat(ctx, "chi_square", "t.csv", ["a", "b"])
+    off = stat(ctx, "chi_square", "t.csv", ["a", "b"], options={"correction": False})
+    print(on["statistic"], off["statistic"])
+    assert on["statistic"] < off["statistic"]
+    doc = BUILTIN_TOOLS["stats"].description
+    assert "Yates" in doc and "correction" in doc
+
+
 def test_stats_chi_square(ctx, stats_data):
     import pandas as pd
     from scipy import stats as sp
