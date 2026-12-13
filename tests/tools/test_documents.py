@@ -753,6 +753,25 @@ def test_compile_latex_refuses_a_document_whose_name_starts_with_a_dot(ctx):
     assert sorted(p.name for p in ctx.workspace.iterdir()) == [".q.tex"], "nothing ran"
 
 
+def test_compile_latex_refuses_a_folder_below_it_that_cannot_be_entered(ctx):
+    """A folder below the document's that can be listed but not entered (mode 444): the links in it
+    cannot be followed, so it cannot be checked, and the compile is refused before TeX runs."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    locked = ctx.workspace / "sub"
+    locked.mkdir()
+    (locked / "link").symlink_to("/tmp")
+    locked.chmod(0o444)
+    try:
+        with pytest.raises(ToolError) as e:
+            call(ctx, "compile_latex", path="q.tex")
+    finally:
+        locked.chmod(0o755)
+    print(e.value)
+    assert str(e.value).startswith("sub cannot be listed or entered (")
+    assert not (ctx.workspace / "q.log").exists()
+
+
 def test_compile_latex_runs_nothing_in_a_folder_it_cannot_write(ctx):
     """In a folder the engine cannot write, nothing runs: not the engine, and not bibtex on the .aux an
     earlier compile left; the error says the PDF cannot be written there and names the folder."""
