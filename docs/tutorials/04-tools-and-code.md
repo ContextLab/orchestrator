@@ -23,7 +23,8 @@ workspace's path is `$workspace` in expressions.
 ## Giving agents tools
 
 `tools: [write_file, read_file]` lets the `write` step's agent create files. Agents get only the
-tools their step lists. The built-in tools are:
+tools their step lists. These are the built-in tools this tutorial uses; the
+[tool reference](../tools.md) lists them all:
 
 - `read_file`, `write_file`, `edit_file` and `list_files`, which work on the workspace
 - `shell` and `run_python`, which run commands in the workspace and return
