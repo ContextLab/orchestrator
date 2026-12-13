@@ -138,6 +138,9 @@ async def _guard_response(response: Any) -> None:
 
 _CONNECT_TIMEOUT = 5.0  # seconds to wait for one connection attempt, at most
 _CONNECT_RETRIES = 3  # so four attempts, which together stay within the limit for one request
+# what a model is told to do when an outside service fails (the errors below end with it)
+_IF_IT_FAILS = ("outside services fail now and then: call again once, and if that fails too, use another "
+                "source or report the result as unavailable; never make one up")
 
 
 @contextlib.asynccontextmanager
@@ -165,11 +168,11 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
                              "response": [_guard_response] if guard else []}))
             yield client
     except (httpx.TimeoutException, TimeoutError):
-        raise ToolError(f"{what} timed out after {limit:g} s (the fixed limit for one request): check "
-                        "that the host is reachable, or try again later") from None
+        raise ToolError(f"{what} timed out after {limit:g} s (the fixed limit for one request): "
+                        f"{_IF_IT_FAILS}") from None
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise ToolError(f"{what} failed: {type(exc).__name__}: {exc}: check the URL and the "
-                        "network connection") from exc
+        raise ToolError(f"{what} failed: {type(exc).__name__}: {exc}: check the URL; "
+                        f"{_IF_IT_FAILS}") from exc
 
 
 async def _get_json(context: ToolContext, url: str, what: str, **params: Any) -> Any:
@@ -177,11 +180,12 @@ async def _get_json(context: ToolContext, url: str, what: str, **params: Any) ->
     async with _network(context, what) as client:
         resp = await client.get(url, params=params)
     if resp.status_code >= 400:
-        raise ToolError(f"{what} failed: HTTP {resp.status_code} from {urllib.parse.urlsplit(url).netloc}")
+        raise ToolError(f"{what} failed: HTTP {resp.status_code} from {urllib.parse.urlsplit(url).netloc}: "
+                        f"{_IF_IT_FAILS}")
     try:
         return resp.json()
     except ValueError:
-        raise ToolError(f"{what} failed: the answer was not JSON: try again later") from None
+        raise ToolError(f"{what} failed: the answer was not JSON: {_IF_IT_FAILS}") from None
 
 
 # ------------------------------------------------------------------ web_search, web_fetch
@@ -207,8 +211,12 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     the backends often refuse or answer nothing at one moment and give results the next. An empty
     list means no round found anything (a backend that timed out counts as finding nothing); a
     search whose every round failed with another error (no connection, say) is an error.
-    ``max_results`` is at most 20. The
-    library's ``DDGS_PROXY`` environment variable is honoured."""
+    ``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
+
+    Unreliable: the backends are free and now and then all refuse, so an empty list does not show
+    that nothing exists. On an empty list or an error, search once more with a shorter or reworded
+    query; if that gives nothing either, use another source (``wikipedia``, or ``web_fetch`` on an
+    address you know) or report that the search was unavailable. Never make results up."""
     from ddgs import DDGS
     from ddgs.exceptions import TimeoutException
 
@@ -225,8 +233,8 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
                     errors.append(exc)
         if len(errors) < SEARCH_ROUNDS:  # some round found nothing, without an error
             return []
-        raise ToolError(f"search failed: {type(errors[-1]).__name__}: {errors[-1]}: check the network "
-                        "connection, or try again in a minute") from errors[-1]
+        raise ToolError(f"search failed: {type(errors[-1]).__name__}: {errors[-1]}: "
+                        f"{_IF_IT_FAILS}") from errors[-1]
 
     results: list[SearchHit] = []
     for hit in await asyncio.to_thread(search):
@@ -677,7 +685,10 @@ async def weather(place: str, days: int = 3, *, context: ToolContext) -> Weather
 
     What follows a comma (a region, a US state or its abbreviation, a country, its code or a
     common spelling such as UK or USA) picks the place among those of that name; without it, the
-    best-known one is taken. A region that fits none of them is an error that lists them."""
+    best-known one is taken. A region that fits none of them is an error that lists them.
+
+    Unreliable: the free service now and then stalls, and the call then fails with a timeout. Call
+    again once; if that fails too, report that the forecast is unavailable. Never make one up."""
     if not 1 <= days <= 16:
         raise ToolError("days must be between 1 and 16: the forecast covers at most 16 days")
     name, *rest = (part.strip() for part in place.split(","))
@@ -718,7 +729,11 @@ class StockQuoteResult(TypedDict):
 
 async def stock_quote(symbol: str, *, context: ToolContext) -> StockQuoteResult:
     """Latest price of a stock, ETF or index (``AAPL``, ``MSFT``, ``^GSPC``) from Yahoo Finance's public
-    data, no key needed. The price may be delayed by a few minutes."""
+    data, no key needed. The price may be delayed by a few minutes.
+
+    Unreliable: the data source is unofficial and rate limited, so a call can fail though the symbol
+    is right. Call again once; if that fails too, report that the quote is unavailable. Never make
+    a price up."""
     if not re.fullmatch(r"[A-Za-z0-9.^=\-]{1,20}", symbol):
         raise ToolError(f"'{symbol}' is not a ticker symbol: pass a symbol such as AAPL")
     async with _network(context, "quote") as client:
@@ -728,7 +743,7 @@ async def stock_quote(symbol: str, *, context: ToolContext) -> StockQuoteResult:
         raise ToolError(f"no quote for symbol '{symbol}': check the ticker (use the exchange suffix "
                         "for non-US stocks, e.g. SAP.DE)")
     if resp.status_code >= 400:
-        raise ToolError(f"quote failed: HTTP {resp.status_code} from Yahoo Finance: try again later")
+        raise ToolError(f"quote failed: HTTP {resp.status_code} from Yahoo Finance: {_IF_IT_FAILS}")
     try:
         meta = resp.json()["chart"]["result"][0]["meta"]
         price, moment = float(meta["regularMarketPrice"]), int(meta["regularMarketTime"])

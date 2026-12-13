@@ -608,9 +608,21 @@ def test_stalled_connection_times_out_with_tool_error(tmp_path, tool, args):
     """Review Focus 4: a host that never answers raises ToolError after fetch_timeout; never hangs."""
     ctx = ToolContext(tmp_path, fetch_timeout=2)
     began = time.monotonic()
-    with pytest.raises(ToolError, match="timed out"):
+    # the error also tells the model what to do: one more call, then another source or "unavailable"
+    with pytest.raises(ToolError, match="timed out.*call again once.*never make one up") as caught:
         asyncio.run(call(ctx, tool, url="https://10.255.255.1", **args))
+    print(caught.value)
     assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("tool", ["web_search", "weather", "stock_quote"])
+def test_unreliable_tools_say_so_and_what_to_do_on_failure(tool):
+    """The description a model is given names the tool as unreliable and says what to do when it
+    fails: call again, then report the result as unavailable, and never invent it."""
+    description = BUILTIN_TOOLS[tool].description
+    print(description)
+    assert "Unreliable:" in description
+    assert "once" in description and "unavailable" in description and "Never make" in description
 
 
 # ------------------------------------------------------------------ browser

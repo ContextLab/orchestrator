@@ -2547,6 +2547,10 @@ Example:
 Latest price of a stock, ETF or index (``AAPL``, ``MSFT``, ``^GSPC``) from Yahoo Finance's public
 data, no key needed. The price may be delayed by a few minutes.
 
+Unreliable: the data source is unofficial and rate limited, so a call can fail though the symbol
+is right. Call again once; if that fails too, report that the quote is unavailable. Never make
+a price up.
+
 | parameter | type | required | default |
 |-|-|-|-|
 | `symbol` | `string` | yes |  |
@@ -2575,6 +2579,9 @@ Celsius, precipitation in mm and its probability in percent.
 What follows a comma (a region, a US state or its abbreviation, a country, its code or a
 common spelling such as UK or USA) picks the place among those of that name; without it, the
 best-known one is taken. A region that fits none of them is an error that lists them.
+
+Unreliable: the free service now and then stalls, and the call then fails with a timeout. Call
+again once; if that fails too, report that the forecast is unavailable. Never make one up.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -2635,8 +2642,12 @@ A search that finds nothing is asked again after a short pause, up to three time
 the backends often refuse or answer nothing at one moment and give results the next. An empty
 list means no round found anything (a backend that timed out counts as finding nothing); a
 search whose every round failed with another error (no connection, say) is an error.
-``max_results`` is at most 20. The
-library's ``DDGS_PROXY`` environment variable is honoured.
+``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
+
+Unreliable: the backends are free and now and then all refuse, so an empty list does not show
+that nothing exists. On an empty list or an error, search once more with a shorter or reworded
+query; if that gives nothing either, use another source (``wikipedia``, or ``web_fetch`` on an
+address you know) or report that the search was unavailable. Never make results up.
 
 | parameter | type | required | default |
 |-|-|-|-|
