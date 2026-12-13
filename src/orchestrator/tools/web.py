@@ -20,6 +20,7 @@ import ipaddress
 import json as _json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
 import zlib
@@ -135,8 +136,8 @@ async def _guard_response(response: Any) -> None:
         raise
 
 
-_CONNECT_TIMEOUT = 4.0  # seconds to wait for one connection attempt
-_CONNECT_RETRIES = 5  # six attempts in all fit in the 30 s limit
+_CONNECT_TIMEOUT = 5.0  # seconds to wait for one connection attempt, at most
+_CONNECT_RETRIES = 3  # so four attempts, which together stay within the limit for one request
 
 
 @contextlib.asynccontextmanager
@@ -159,7 +160,7 @@ async def _network(context: ToolContext, what: str, *, total: bool = True,
                 # with a proxy configured the default transport (no retry) is kept.
                 transport=(None if urllib.request.getproxies()
                            else httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)),
-                timeout=httpx.Timeout(limit, connect=min(limit, _CONNECT_TIMEOUT)),
+                timeout=httpx.Timeout(limit, connect=min(limit / (_CONNECT_RETRIES + 1), _CONNECT_TIMEOUT)),
                 event_hooks={"request": [_guard_request] if guard else [],
                              "response": [_guard_response] if guard else []}))
             yield client
@@ -195,14 +196,15 @@ class WebSearchResult(TypedDict):
 
 
 SEARCH_ROUNDS = 3  # the library's backends often answer nothing at one moment and results the next
+SEARCH_PAUSE = 2.0  # seconds before the second round; twice that before the third
 
 
 async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     """Search the web (with the ddgs library, which asks several search backends). Returns titles,
     URLs and snippets.
 
-    A search that finds nothing is asked again, up to three times in all, as the backends often
-    refuse or answer nothing at one moment and give results the next. An empty list means no round
+    A search that finds nothing is asked again after a short pause, up to three times in all, as
+    the backends often refuse or answer nothing at one moment and give results the next. An empty list means no round
     found anything (a backend that timed out counts as finding nothing); a search whose every round
     failed with another error (no connection, say) is an error. ``max_results`` is at most 20. The
     library's ``DDGS_PROXY`` environment variable is honoured."""
@@ -211,7 +213,8 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
 
     def search() -> list[dict[str, Any]]:
         errors: list[Exception] = []  # of the rounds that failed with an error, not "No results found."
-        for _ in range(SEARCH_ROUNDS):
+        for round_ in range(SEARCH_ROUNDS):
+            time.sleep(round_ * SEARCH_PAUSE)  # backends that refused a moment ago answer after a pause
             try:
                 return DDGS().text(query, backend="auto", max_results=max(1, min(max_results, 20)))
             except TimeoutException:  # a slow backend, while the others found nothing
