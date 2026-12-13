@@ -85,6 +85,44 @@ def test_ask_model_defaults_to_the_steps_own_model_and_takes_a_system_prompt(tmp
 
 
 @pytest.mark.live
+def test_ask_model_in_a_tool_step_uses_the_pipelines_default_model(tmp_path, lmstudio_model, write_pipeline):
+    """A tool step (no agent) calling ask_model without a model asks the pipeline's models: default."""
+    from orchestrator import run
+
+    pipeline = write_pipeline(f"""
+        name: ask-default
+        models:
+          default: {lmstudio_model}
+        steps:
+          - id: ask
+            tool: ask_model
+            args: {{prompt: "What is 2+2? Answer with just the number."}}
+        outputs:
+          answer: $ask
+    """)
+    result = run(pipeline, runs_dir=tmp_path / "runs", echo=None)
+    print(result.outputs)
+    assert result.outputs["answer"]["model"] == lmstudio_model and "4" in result.outputs["answer"]["text"]
+
+
+def test_ask_model_in_a_tool_step_without_a_default_model_says_how_to_give_one(tmp_path, write_pipeline):
+    from orchestrator import RunFailed, run
+
+    pipeline = write_pipeline("""
+        name: ask-no-default
+        steps:
+          - id: ask
+            tool: ask_model
+            args: {prompt: "hi"}
+    """)
+    with pytest.raises(RunFailed) as e:
+        run(pipeline, runs_dir=tmp_path / "runs", echo=None)
+    print(e.value)
+    assert "no model to ask: pass model as provider:model" in str(e.value)
+    assert "models: default" in str(e.value)
+
+
+@pytest.mark.live
 def test_ask_model_tokens_count_in_the_run_totals_and_the_record(tmp_path, anthropic_model, write_pipeline):
     """A tool step calling ask_model: its tokens reach RunResult.usage, events.jsonl has the
     model_call, and the report's token count includes them."""

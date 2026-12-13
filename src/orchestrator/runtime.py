@@ -104,7 +104,11 @@ class Runner:
         self.depth = depth
         # mcp_tools: the tools of this pipeline's own servers under mcp:, opened by whoever runs it
         self.tools = {name: resolve_tool(name, pipeline, mcp_tools) for name in tool_names(pipeline)}
-        self.tool_context = tool_context
+        try:
+            default_model = self.resolve_model(None)
+        except StepFailed:  # the pipeline has no default model
+            default_model = ""
+        self.tool_context = replace(tool_context, default_model=default_model)
         self.env = AgentEnv(self.resolve_model, self.tools, self.tool_context, log, usage,
                             pipeline.base_dir, reviewer_model=self._alias("reviewer"))
 

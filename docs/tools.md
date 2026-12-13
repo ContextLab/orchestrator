@@ -1801,10 +1801,11 @@ Ask another model a question, and index and search files by meaning.
 
 Ask a language model one question and get its reply: ``{text, model}``. ``model`` is written
 ``provider:model`` (``anthropic:claude-haiku-5-5``, ``lmstudio:qwen3``) and uses the providers
-configured for the pipeline; the default is the model of the agent step calling this tool. The
-model sees only ``prompt`` and the optional ``system`` text (not the step's conversation) and has
-no tools. ``text`` is cut to 20000 characters. Each call may cost money on a paid provider; its
-tokens count in the run's totals.
+configured for the pipeline; the default is the model of the agent step calling this tool, and in
+a tool step the pipeline's default model (``models: default``). The model sees only ``prompt``
+and the optional ``system`` text (not the step's conversation) and has no tools. ``text`` is cut
+to 20000 characters. Each call may cost money on a paid provider; its tokens count in the run's
+totals.
 
 | parameter | type | required | default |
 |-|-|-|-|

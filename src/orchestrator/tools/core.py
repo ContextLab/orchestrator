@@ -38,6 +38,7 @@ class ToolContext:
     data_dir: Path = field(default_factory=lambda: Path(
         os.environ.get("ORCHESTRATOR_DATA_DIR", "~/.local/share/orchestrator")).expanduser())
     model: str = ""  # the agent step's model ("" outside agent steps)
+    default_model: str = ""  # the pipeline's default model (models: default, or --model); "" if none
     model_accepts_images: bool = False  # whether that model takes images (providers.accepts_images)
     # images a tool shows the model; the agent loop gives each tool call its own list and sends
     # what is in it after the call's result
