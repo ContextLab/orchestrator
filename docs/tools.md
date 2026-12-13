@@ -2026,6 +2026,8 @@ candidate's, so a record with the right title and authors but a year further off
 and scores at most 0.85. Judge by the score, not by ``found`` alone. A search that cannot be
 completed is an error, never "not found".
 
+**Extra:** `research`
+
 | parameter | type | required | default |
 |-|-|-|-|
 | `title` | `string` | yes |  |

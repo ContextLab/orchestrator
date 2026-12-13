@@ -613,7 +613,6 @@ _US_STATES = {
     "sc": "south carolina", "sd": "south dakota", "tn": "tennessee", "tx": "texas", "ut": "utah",
     "vt": "vermont", "va": "virginia", "wa": "washington", "wv": "west virginia", "wi": "wisconsin",
     "wy": "wyoming", "pr": "puerto rico"}
-_COUNTRY_NAMES = {"usa": "us", "u.s.": "us", "u.s.a.": "us", "america": "us", "uk": "gb", "u.k.": "gb"}
 
 
 def _place_label(spot: dict[str, Any]) -> str:
@@ -628,7 +627,7 @@ def _fits(candidate: dict[str, Any], qualifier: str) -> bool:
     code = str(candidate.get("country_code") or "").lower()
     if code == "us" and _US_STATES.get(qualifier) == names[0]:
         return True
-    return (qualifier == code or _COUNTRY_NAMES.get(qualifier) == code
+    return (qualifier == code
             or any(name == qualifier or name.startswith(qualifier + " ") for name in names if name))
 
 
