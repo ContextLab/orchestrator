@@ -172,7 +172,7 @@ def test_close_kills_process_without_its_own_session(ctx):
 
 def test_kill_process_group_takes_a_leader_that_has_exited_but_is_not_reaped():
     """report_pdf's pandoc can exit just as its time runs out: on macOS, os.killpg on a group whose
-    leader is a zombie raises PermissionError. The shared helper (used by run_process and report_pdf)
+    leader is a zombie raises PermissionError. The shared helper (run_process uses it, for report_pdf too)
     must not raise, for a group leader and for a process that leads no group."""
     import subprocess
 

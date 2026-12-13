@@ -28,7 +28,9 @@ Every run writes `report.md` in its run folder: the inputs, each output in reada
 text as written, lists of records as tables) and the files the run left in its workspace.
 
 The exit status is 0 on success, 1 if the run failed (the failing step's path and the location of its
-record are printed), and 2 if the pipeline is invalid.
+record are printed), 2 if the pipeline is invalid, and 130 if the run was interrupted with Ctrl-C
+(`interrupted` is printed; a `--pdf` build that is under way is stopped, and an earlier `report.pdf`
+is left as it was).
 
 ## validate
 

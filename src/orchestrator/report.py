@@ -7,15 +7,13 @@ become labelled fields. Files the run left in the workspace are listed so a read
 
 from __future__ import annotations
 
-import os
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from .tools.core import SHELL_TIMEOUT, kill_process_group, part_file
+from .tools.core import SHELL_TIMEOUT, part_file, run_process
 
 _IMAGES_LUA = """
 local workspace = os.getenv("ORCHESTRATOR_WORKSPACE")
@@ -74,13 +72,16 @@ def write_report(name: str, description: str | None, inputs: dict[str, Any], out
     return path
 
 
-def report_pdf(markdown: Path, workspace: Path, *, timeout: float = SHELL_TIMEOUT) -> Path:
+async def report_pdf(markdown: Path, workspace: Path, *, timeout: float = SHELL_TIMEOUT) -> Path:
     """Convert a report to PDF with pandoc (which needs a LaTeX engine for PDF output). Images are
     drawn only from the run's ``workspace``; any other image becomes a link. The PDF is written to a
     part file that replaces ``<markdown>.pdf`` only on success, so an existing PDF survives a failure.
     pandoc and the programs it starts are stopped after ``timeout`` seconds (the tools' fixed limit),
-    which is a ReportTimeout; their temporary files are kept in a folder that is removed either way."""
-    if shutil.which("pandoc") is None:
+    which is a ReportTimeout, and at once if the call is cancelled (Ctrl-C); their temporary files are
+    kept in a folder that is removed either way. pandoc runs as a subprocess, so the event loop is
+    free while it works."""
+    pandoc = shutil.which("pandoc")
+    if pandoc is None:
         raise ReportError("PDF reports need pandoc (https://pandoc.org/installing.html); "
                           f"the markdown report is at {markdown}")
     out = markdown.with_suffix(".pdf")
@@ -91,22 +92,18 @@ def report_pdf(markdown: Path, workspace: Path, *, timeout: float = SHELL_TIMEOU
     with tempfile.TemporaryDirectory() as tmp, part_file(out, ".pdf") as partial:
         lua = Path(tmp) / "images.lua"
         lua.write_text(_IMAGES_LUA)
-        # TMPDIR: pandoc's own temporary files go in tmp, removed even when pandoc is killed
-        env = os.environ | {"ORCHESTRATOR_WORKSPACE": str(workspace.resolve()), "TMPDIR": tmp}
-        # its own process group, so a timeout stops the LaTeX engine pandoc started as well
-        proc = subprocess.Popen(["pandoc", "--sandbox", "-f", _UNTRUSTED_MARKDOWN, "--lua-filter", str(lua),
-                                 str(markdown), "-o", str(partial), "-V", "geometry:margin=2.5cm"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                start_new_session=True)
-        try:
-            _, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_process_group(proc)
-            proc.communicate()
+        # TMPDIR: pandoc's own temporary files go in tmp, removed even when pandoc is killed;
+        # run_process gives pandoc its own process group and kills the group (the LaTeX engine pandoc
+        # started as well) on a timeout or when cancelled
+        result = await run_process(
+            [pandoc, "--sandbox", "-f", _UNTRUSTED_MARKDOWN, "--lua-filter", str(lua),
+             str(markdown.resolve()), "-o", str(partial.resolve()), "-V", "geometry:margin=2.5cm"],
+            Path.cwd(), timeout, env={"ORCHESTRATOR_WORKSPACE": str(workspace.resolve()), "TMPDIR": tmp})
+        if result["timed_out"]:
             raise ReportTimeout(f"pandoc did not finish within {timeout:g} s (the fixed limit): shorten "
-                                f"the document; the markdown is at {markdown}") from None
-        if proc.returncode != 0:
-            raise ReportError(f"pandoc could not make a PDF: {stderr.strip()[:500]}")
+                                f"the document; the markdown is at {markdown}")
+        if result["exit_code"] != 0:
+            raise ReportError(f"pandoc could not make a PDF: {result['stderr'].strip()[:500]}")
     return out
 
 

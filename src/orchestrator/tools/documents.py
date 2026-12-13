@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import csv
 import dataclasses
@@ -235,7 +234,7 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
         raise ToolError(f"{default.relative_to(context.workspace.resolve())} already exists and would be "
                         "overwritten: choose that name as the output, or move or delete it first")
     try:
-        made = await asyncio.to_thread(report_pdf, src, context.workspace, timeout=context.shell_timeout)
+        made = await report_pdf(src, context.workspace, timeout=context.shell_timeout)
     except ReportTimeout:
         raise ToolError(f"pandoc did not finish making a PDF of {path} within {context.shell_timeout:g} s "
                         "(the fixed limit): shorten the document, or split it into parts and convert "

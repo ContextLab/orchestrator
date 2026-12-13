@@ -37,7 +37,7 @@ def make_pdf(ctx: ToolContext, name: str, markdown: str) -> Path:
     need("pdflatex", NEEDS_TEX)
     md = ctx.workspace / f"{name}.md"
     md.write_text(markdown)
-    return report_pdf(md, ctx.workspace)
+    return asyncio.run(report_pdf(md, ctx.workspace))
 
 
 def pdftotext(pdf: Path) -> str:

@@ -216,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
     except ReportError as exc:
         print(f"report: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:  # Ctrl-C: asyncio.run has cancelled the run
+        print("interrupted", file=sys.stderr)
+        return 130
 
 
 def _draft(args: argparse.Namespace) -> int:

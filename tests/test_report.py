@@ -1,6 +1,7 @@
 """The readable report every run writes (report.md, and report.pdf on request), from real runs of
 deterministic pipelines: no model is called, so every value in the report is known exactly."""
 
+import asyncio
 import shutil
 import subprocess
 
@@ -97,7 +98,7 @@ def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     unsafe = tmp_path / "unsafe.pdf"
     subprocess.run(["pandoc", str(md), "-o", str(unsafe)], check=True)
     assert "TOPSECRET" in pdf_text(unsafe)
-    text = pdf_text(report_pdf(md, tmp_path / "ws"))
+    text = pdf_text(asyncio.run(report_pdf(md, tmp_path / "ws")))
     print(md.read_text(), text)
     assert "TOPSECRET" not in text and "and $x$" in text  # TeX math is shown as typed, not run
 
@@ -115,7 +116,7 @@ def test_pdf_report_draws_images_only_from_the_workspace(tmp_path):
 
     def images(text):
         md = write_report("t", None, {}, {"text": text}, tmp_path, ws, seconds=0, tokens=0, warnings=[])
-        listing = subprocess.run(["pdfimages", "-list", str(report_pdf(md, ws))], capture_output=True,
+        listing = subprocess.run(["pdfimages", "-list", str(asyncio.run(report_pdf(md, ws)))], capture_output=True,
                                  text=True, check=True).stdout
         print(text, listing)
         return sum(1 for line in listing.splitlines()[2:] if " image " in line)
@@ -168,7 +169,7 @@ def _convert_watching(md, ws, timeout, marker):
 
     began, first, seen = time.monotonic(), None, set()
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        job = pool.submit(report_pdf, md, ws, timeout=timeout)
+        job = pool.submit(asyncio.run, report_pdf(md, ws, timeout=timeout))
         while not job.done():
             engines = _engines_of_pandoc(marker)
             if engines and first is None:
@@ -229,7 +230,6 @@ def test_a_pdf_that_takes_too_long_stops_the_engine_and_leaves_no_files(tmp_path
 def test_a_pdf_report_is_built_off_the_event_loop(tmp_path):
     """--pdf: a real, slow pandoc run (several seconds) while a ticker task shares the run's event
     loop. The ticker must keep turning: no gap between its ticks may come near the build's length."""
-    import asyncio
     import time
 
     from orchestrator import load_pipeline
@@ -268,3 +268,65 @@ def test_a_pdf_report_is_built_off_the_event_loop(tmp_path):
     assert (result.run_dir / "report.pdf").read_bytes().startswith(b"%PDF-")
     assert took > 2, "the build must be slow enough to show a frozen loop"
     assert gap < 1, "the event loop kept turning while the PDF was built"
+
+
+def test_ctrl_c_during_a_pdf_report_stops_the_build(tmp_path):
+    """--pdf, interrupted: a real CLI process resumes an earlier run (whose report.pdf is kept) and
+    builds a slow PDF report; once pandoc's LaTeX engine runs, the process gets a real SIGINT (what
+    Ctrl-C sends). It must exit within a couple of seconds, not when the build would have ended; no
+    pandoc or engine it started may be left running; the earlier report.pdf must be intact; nothing
+    may be left in the temporary folder, nor a part file in the run folder; and the CLI says it was
+    interrupted and exits with 130 (the shell's code for Ctrl-C), without a traceback."""
+    import os
+    import signal
+    import sys
+    import time
+
+    if shutil.which("pandoc") is None or shutil.which("pdflatex") is None:
+        pytest.skip("pandoc and pdflatex are needed: brew install pandoc; brew install --cask mactex-no-gui")
+    (tmp_path / "helpers.py").write_text(
+        "def long_text() -> str:\n"
+        "    line = 'Paragraph {} has words enough to fill a line of the page. ' * 3\n"
+        "    return '\\n\\n'.join(line.format(i, i, i) for i in range(60_000))\n")
+    (tmp_path / "pipeline.yaml").write_text(
+        "name: long-report\nsteps:\n  - id: text\n    function: helpers.py:long_text\n    output: string\n"
+        "outputs:\n  text: $text\n")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    marker = f"orchestrator-ctrl-c-test-{os.getpid()}"
+    env = os.environ | {"TMPDIR": str(temp_root), "ORCH_REPORT_TEST_MARKER": marker}
+    cli = [sys.executable, "-m", "orchestrator.cli", "run", str(tmp_path / "pipeline.yaml"), "--quiet",
+           "--runs-dir", str(tmp_path / "runs"), "--workspace", str(tmp_path / "ws")]
+    subprocess.run(cli, env=env, check=True, capture_output=True, timeout=120)
+    run_dir = next((tmp_path / "runs").iterdir())
+    earlier = b"%PDF-1.4 the report an earlier run made\n"
+    (run_dir / "report.pdf").write_bytes(earlier)
+
+    proc = subprocess.Popen([*cli, "--resume", str(run_dir), "--pdf"], env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    began, seen = time.monotonic(), set()
+    try:
+        while not seen and proc.poll() is None and time.monotonic() - began < 120:
+            seen = _engines_of_pandoc(marker)
+            time.sleep(0.05)
+        print(f"engine seen after {time.monotonic() - began:.1f} s: {seen}")
+        assert seen, "the LaTeX engine must be running when Ctrl-C comes"
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGINT)
+        sent = time.monotonic()
+        _, stderr = proc.communicate(timeout=120)
+        took = time.monotonic() - sent
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    print(f"exit {proc.returncode} {took:.2f} s after SIGINT; stderr tail: {stderr[-300:]!r}")
+    assert took < 3, "Ctrl-C must stop the build, not wait for it"
+    assert proc.returncode == 130 and "Traceback" not in stderr and "interrupted" in stderr
+    assert _alive(seen) == set() and _engines_of_pandoc(marker) == set()
+    left = subprocess.run(["pgrep", "-f", "pdflatex|pandoc"], capture_output=True, text=True).stdout.split()
+    assert [pid for pid in left if marker in subprocess.run(["ps", "eww", "-o", "command=", "-p", pid],
+                                                            capture_output=True, text=True).stdout] == []
+    assert (run_dir / "report.pdf").read_bytes() == earlier
+    assert sorted(p.name for p in run_dir.iterdir() if p.name.startswith(".report.pdf")) == []
+    assert list(temp_root.rglob("*")) == [], "nothing is left in the temporary folder"
