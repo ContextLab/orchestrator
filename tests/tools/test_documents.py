@@ -266,10 +266,33 @@ def test_markdown_to_pdf_keeps_to_the_tools_time_limit(tmp_path):
     (tmp_path / "ws").mkdir()
     slow = ToolContext(tmp_path / "ws", shell_timeout=0.05)
     (slow.workspace / "in.md").write_text("# Title\n\nSome text.\n")
-    with pytest.raises(ToolError, match=r"did not finish within 0\.05 s") as e:
+    with pytest.raises(ToolError, match=r"did not finish making a PDF of in\.md within 0\.05 s") as e:
         call(slow, "markdown_to_pdf", path="in.md", output="in.pdf")
     print(e.value)
+    message = str(e.value)
+    assert message.startswith("pandoc did not finish making a PDF of in.md within 0.05 s (the fixed limit)")
+    assert "shorten the document, or split it" in message
+    assert "LaTeX engine is installed" not in message and str(tmp_path) not in message
     assert not (slow.workspace / "in.pdf").exists()
+    assert [p.name for p in slow.workspace.iterdir()] == ["in.md"]
+
+
+@pytest.mark.parametrize("why", ["timeout", "failure"])
+def test_markdown_to_pdf_keeps_an_existing_pdf_when_it_fails(tmp_path, why):
+    """The PDF is written to a part file and replaces the output only on success: the user's existing
+    in.pdf survives a timeout, and a document pdflatex cannot set (a snowman, which it has no glyph
+    for), and no part file is left."""
+    need("pandoc", NEEDS_PANDOC)
+    need("pdflatex", NEEDS_TEX)
+    (tmp_path / "ws").mkdir()
+    ctx = ToolContext(tmp_path / "ws", shell_timeout=0.05 if why == "timeout" else 300)
+    (ctx.workspace / "in.md").write_text("# Title\n\nSome text.\n" if why == "timeout" else "Snow ☃\n")
+    (ctx.workspace / "in.pdf").write_bytes(b"%PDF-1.4 the user's own PDF")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "markdown_to_pdf", path="in.md", output="in.pdf")
+    print(e.value)
+    assert (ctx.workspace / "in.pdf").read_bytes() == b"%PDF-1.4 the user's own PDF"
+    assert sorted(p.name for p in ctx.workspace.iterdir()) == ["in.md", "in.pdf"]
 
 
 def test_missing_pandoc_names_every_installer(ctx, monkeypatch, tmp_path):
@@ -636,7 +659,7 @@ def test_compile_latex_refuses_a_loop_of_links(ctx, loop):
     compile is refused with a ToolError that names the link."""
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
-    for name, to in zip(loop, loop[1:] + loop[:1]):
+    for name, to in zip(loop, loop[1:] + loop[:1], strict=True):
         (ctx.workspace / name).symlink_to(ctx.workspace / to)
     with pytest.raises(ToolError) as e:
         call(ctx, "compile_latex", path="q.tex")

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
-from ..report import ReportError, report_pdf
+from ..report import ReportError, ReportTimeout, report_pdf
 from .core import (
     MAX_OUTPUT_CHARS,
     ToolContext,
@@ -222,7 +222,8 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
     """Make a PDF from a Markdown file in the workspace with pandoc and LaTeX.
 
     Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
-    workspace. ``output`` is the PDF to write (an existing file is replaced)."""
+    workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
+    made, so it survives a failure or a timeout."""
     _pandoc()
     system_program("pdflatex", **_TEX_INSTALL)
     src = _existing_file(context, path)
@@ -233,6 +234,10 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
                         "overwritten: choose that name as the output, or move or delete it first")
     try:
         made = await asyncio.to_thread(report_pdf, src, context.workspace, timeout=context.shell_timeout)
+    except ReportTimeout:
+        raise ToolError(f"pandoc did not finish making a PDF of {path} within {context.shell_timeout:g} s "
+                        "(the fixed limit): shorten the document, or split it into parts and convert "
+                        "each") from None
     except ReportError as exc:
         raise ToolError(f"{exc}: fix the Markdown, or check that a LaTeX engine is installed") from None
     if made != dst:

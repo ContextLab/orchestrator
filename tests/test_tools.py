@@ -170,6 +170,26 @@ def test_close_kills_process_without_its_own_session(ctx):
     assert seconds < 5
 
 
+def test_kill_process_group_takes_a_leader_that_has_exited_but_is_not_reaped():
+    """report_pdf's pandoc can exit just as its time runs out: on macOS, os.killpg on a group whose
+    leader is a zombie raises PermissionError. The shared helper (used by run_process and report_pdf)
+    must not raise, for a group leader and for a process that leads no group."""
+    import subprocess
+
+    from orchestrator.tools.core import kill_process_group
+
+    for own_session in (True, False):
+        proc = subprocess.Popen(["true"], start_new_session=own_session)
+        deadline = time.time() + 5
+        while subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True,
+                             text=True).stdout.strip() != "Z" and time.time() < deadline:
+            time.sleep(0.02)
+        print(own_session, "zombie" if time.time() < deadline else "not seen as a zombie")
+        assert time.time() < deadline
+        kill_process_group(proc)
+        assert proc.wait(5) == 0
+
+
 @pytest.mark.network
 def test_web_fetch_real_page(ctx):
     result = call(ctx, "web_fetch", url="https://example.com/")

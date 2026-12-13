@@ -140,26 +140,87 @@ def _png() -> bytes:
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-def test_a_pdf_that_takes_too_long_is_a_report_error_and_leaves_nothing_running(tmp_path, monkeypatch):
-    """pandoc and its LaTeX run take far more than 0.05 s: the whole process group is stopped and
-    the error says what to do."""
-    import os
+def _engines_of_pandoc(marker: str) -> set[str]:
+    """Process ids of the children (the LaTeX engine) of every running pandoc whose environment holds
+    ``marker``, read from the real process table."""
+    found = set()
+    for pid in subprocess.run(["pgrep", "-x", "pandoc"], capture_output=True, text=True).stdout.split():
+        command = subprocess.run(["ps", "eww", "-o", "command=", "-p", pid], capture_output=True,
+                                 text=True).stdout
+        if marker in command:
+            found |= set(subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True).stdout.split())
+    return found
 
-    from orchestrator.report import ReportError, report_pdf
+
+def _alive(pids: set[str]) -> set[str]:
+    return {pid for pid in pids
+            if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+            not in ("", "Z")}
+
+
+def _convert_watching(md, ws, timeout, marker):
+    """report_pdf in a thread, while the process table is polled for its LaTeX engine: (the result or
+    the exception, seconds until the engine was first seen or None, the engine pids seen)."""
+    import concurrent.futures
+    import time
+
+    from orchestrator.report import report_pdf
+
+    began, first, seen = time.monotonic(), None, set()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        job = pool.submit(report_pdf, md, ws, timeout=timeout)
+        while not job.done():
+            engines = _engines_of_pandoc(marker)
+            if engines and first is None:
+                first = time.monotonic() - began
+            seen |= engines
+            time.sleep(0.05)
+        outcome = job.exception() or job.result()
+    return outcome, first, seen
+
+
+def test_a_pdf_that_takes_too_long_stops_the_engine_and_leaves_no_files(tmp_path, monkeypatch):
+    """A long document, converted once to see when pandoc starts the LaTeX engine and when it ends;
+    then again with the limit set halfway through the engine's run. The limit must land while the
+    engine runs; afterwards no engine pandoc started may be left running, the error says what to do,
+    no PDF is left, and nothing pandoc wrote is left in the temporary folder (pandoc, killed, cannot
+    clean up after itself)."""
+    import os
+    import tempfile
+    import time
+
+    from orchestrator.report import ReportError
 
     if shutil.which("pandoc") is None or shutil.which("pdflatex") is None:
         pytest.skip("pandoc and pdflatex are needed: brew install pandoc; brew install --cask mactex-no-gui")
-    md = write_report("slow", None, {}, {"text": "Some text."}, tmp_path, tmp_path / "ws",
-                      seconds=0, tokens=0, warnings=[])
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
     marker = f"orchestrator-report-test-{os.getpid()}"
-    monkeypatch.setenv("ORCH_REPORT_TEST_MARKER", marker)  # pandoc's children inherit it
-    with pytest.raises(ReportError, match=r"did not finish within 0\.05 s") as e:
-        report_pdf(md, tmp_path / "ws", timeout=0.05)
-    print(e.value)
-    assert "shorten" in str(e.value)
-    assert not md.with_suffix(".pdf").exists()
+    monkeypatch.setenv("ORCH_REPORT_TEST_MARKER", marker)  # pandoc and its children inherit it
+    line = "Paragraph {} has words enough to fill a line of the page. " * 3
+    text = "\n\n".join(line.format(*[i] * 3) for i in range(10_000))
+    md = write_report("slow", None, {}, {"text": text}, tmp_path, tmp_path / "ws",
+                      seconds=0, tokens=0, warnings=[])
+
+    began = time.monotonic()
+    pdf, first, _ = _convert_watching(md, tmp_path / "ws", 300, marker)
+    total = time.monotonic() - began
+    print(f"engine started after {first} s; the PDF took {total:.1f} s")
+    assert pdf == md.with_suffix(".pdf") and first is not None and total - first > 1
+    pdf.unlink()
+    assert list(temp_root.iterdir()) == []
+
+    limit = round(first + (total - first) / 2, 2)
+    error, first, seen = _convert_watching(md, tmp_path / "ws", limit, marker)
+    print(f"limit {limit} s; engine seen after {first} s: {seen}; {error}")
+    assert isinstance(error, ReportError) and f"did not finish within {limit:g} s" in str(error)
+    assert "shorten" in str(error)
+    assert seen, "the limit must land while the LaTeX engine runs"
+    assert _alive(seen) == set() and _engines_of_pandoc(marker) == set()
     left = subprocess.run(["pgrep", "-f", "pdflatex|pandoc"], capture_output=True, text=True).stdout.split()
-    mine = [pid for pid in left
-            if marker in subprocess.run(["ps", "eww", "-o", "command=", "-p", pid], capture_output=True,
-                                        text=True).stdout]
-    assert mine == [], "pandoc and the LaTeX engine it started were stopped"
+    assert [pid for pid in left if marker in subprocess.run(["ps", "eww", "-o", "command=", "-p", pid],
+                                                            capture_output=True, text=True).stdout] == []
+    assert not md.with_suffix(".pdf").exists()
+    assert list(temp_root.rglob("*")) == [], "nothing pandoc wrote is left in the temporary folder"

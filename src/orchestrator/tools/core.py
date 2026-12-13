@@ -129,14 +129,22 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text[:half] + f"\n... [{len(text) - limit} characters omitted] ...\n" + text[-half:]
 
 
-async def _kill_group(proc: asyncio.subprocess.Process) -> None:
+def kill_process_group(proc: Any) -> None:
+    """SIGKILL the process group ``proc`` leads (an asyncio or a ``subprocess.Popen`` process). When
+    the group cannot be signalled, ``proc`` alone is killed: it leads no group (it was started without
+    its own session), or, on macOS, it has exited but is not yet reaped (os.killpg then raises
+    PermissionError)."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:  # not a group leader (started without its own session): kill just the process
+    except OSError:
         try:
             proc.kill()
         except ProcessLookupError:
             pass
+
+
+async def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    kill_process_group(proc)
     await proc.wait()
 
 

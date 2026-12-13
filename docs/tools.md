@@ -956,7 +956,8 @@ Example:
 Make a PDF from a Markdown file in the workspace with pandoc and LaTeX.
 
 Raw LaTeX and TeX math in the Markdown are read as plain text, and images load only from the
-workspace. ``output`` is the PDF to write (an existing file is replaced).
+workspace. ``output`` is the PDF to write; an existing file is replaced only when the PDF is
+made, so it survives a failure or a timeout.
 
 **Programs:** `pandoc`, `pdflatex`  
 **Runs code as you.**
