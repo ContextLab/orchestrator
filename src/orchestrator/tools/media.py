@@ -136,7 +136,7 @@ def _output_file(context: ToolContext, output: str, allowed: tuple[str, ...]) ->
     if Path(output).suffix.lower() not in allowed:
         raise ToolError(f"output '{output}' must end in {', '.join(allowed)}: the extension picks the "
                         "format")
-    return _output_path(context, output)
+    return _output_path(context, output, format_by_name=True)
 
 
 def _finite(value: float, name: str) -> float:

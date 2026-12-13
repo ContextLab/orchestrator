@@ -384,3 +384,41 @@ def test_every_path_parameter_is_in_the_table():
     stale = [(t, p) for t, p in covered | set(EXEMPT) if t not in BUILTIN_TOOLS
              or (p not in BUILTIN_TOOLS[t].parameters["properties"] and (t, p) not in NOT_IN_SIGNATURE)]
     assert not stale, f"rows or exemptions for parameters that do not exist: {stale}"
+
+
+# tools whose output's extension picks the format it is written in: (tool, base args, output parameter,
+# output extension, inputs to make)
+FORMAT_BY_NAME = [
+    ("video_edit", {"action": "trim", "path": "base.mp4", "end": 0.5}, "output", "mp4", {"base.mp4": "mp4"}),
+    ("generate_video", {"prompt": "a cat"}, "output", "mp4", {}),
+    ("image_edit", {"path": "base.png", "rotate": 90}, "output", "png", {"base.png": "png"}),
+    ("generate_image", {"prompt": "a cat"}, "output", "png", {}),
+    ("plot", {"kind": "hist", "x": "a", "path": "base.csv"}, "output", "png", {"base.csv": "csv"}),
+    ("browser", {"action": "screenshot"}, "output", "png", {}),
+    ("write_table", {"columns": ["a"], "rows": [["1"]]}, "path", "csv", {}),
+    ("convert_document", {"path": "base.md", "to": "html"}, "output", "html", {"base.md": "md"}),
+    ("markdown_to_pdf", {"path": "base.md"}, "output", "pdf", {"base.md": "md"}),
+]
+
+
+@pytest.mark.parametrize(("tool", "args", "param", "ext", "inputs"), FORMAT_BY_NAME,
+                         ids=[row[0] for row in FORMAT_BY_NAME])
+def test_an_output_link_to_a_file_of_another_extension_is_refused(tmp_path, monkeypatch, tool, args, param,
+                                                                  ext, inputs):
+    """``out.<ext>`` is a link in the workspace to ``evil.sh``: the tool picks the format by the name it
+    was given, but would write the file the link leads to, so it must refuse, and leave evil.sh as it
+    was."""
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for name, kind in inputs.items():
+        make_file(ws / name, kind)
+    script = "#!/bin/sh\necho planted\n"
+    (ws / "evil.sh").write_text(script)
+    (ws / f"out.{ext}").symlink_to("evil.sh")
+    ctx = ToolContext(ws, data_dir=tmp_path / "data")
+    outcome, value = run_tool(Row(tool, {}, {}), ctx, {**args, param: f"out.{ext}"})
+    print(f"{tool}: {outcome}: {value}")
+    assert outcome == "error" and value.startswith(f"out.{ext} is a link to evil.sh"), value
+    assert (ws / "evil.sh").read_text() == script and (ws / f"out.{ext}").is_symlink()

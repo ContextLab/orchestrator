@@ -201,7 +201,7 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
     in other files. PDF output is not offered here: use markdown_to_pdf."""
     pandoc = _pandoc()
     src = _existing_file(context, path)
-    dst = _output_path(context, output, in_place=True)  # (pandoc writes the file itself)
+    dst = _output_path(context, output, in_place=True, format_by_name=True)  # (pandoc writes it itself)
     # pandoc makes a PDF (running LaTeX) for a pdf format or for any output named *.pdf
     if to.lower().lstrip(".") in ("pdf", "beamer") or dst.suffix.lower() == ".pdf":
         raise ToolError(f"cannot make a PDF (to={to}, output={output}): "
@@ -228,7 +228,7 @@ async def markdown_to_pdf(path: str, output: str, *, context: ToolContext) -> Ou
     _pandoc()
     system_program("pdflatex", **_TEX_INSTALL)
     src = _existing_file(context, path)
-    dst = _output_path(context, output)
+    dst = _output_path(context, output, format_by_name=True)
     default = src.with_suffix(".pdf")  # where report_pdf writes
     default_name = str(default.relative_to(context.workspace.resolve()))
     if dst != default and _lookup(context, default, default_name, "written") is not None:
@@ -367,7 +367,7 @@ def write_table(path: str, columns: list[str], rows: list[list[str]], *,
 
     ``columns`` are the column names and ``rows`` a list of rows, each a list of cells (text, numbers,
     true/false or null) with one cell per column. Parquet needs one type per column."""
-    p = _output_path(context, path, in_place=True)
+    p = _output_path(context, path, in_place=True, format_by_name=True)
     suffix = _suffix(p, path)
     for number, row in enumerate(rows, 1):
         if len(row) != len(columns):

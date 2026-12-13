@@ -150,13 +150,20 @@ def _existing_file(context: ToolContext, path: str) -> Path:
     return _readable(context, p, path)
 
 
-def _output_path(context: ToolContext, name: str, *, folder: bool = False, in_place: bool = False) -> Path:
+def _output_path(context: ToolContext, name: str, *, folder: bool = False, in_place: bool = False,
+                 format_by_name: bool = False) -> Path:
     """The workspace path ``name`` a tool will write: a file, or with ``folder`` a folder to write files
     into (made if needed). A ToolError when it is a folder (with ``folder``: a file), when a file is in
     the way of the folders to make for it, or when it cannot be written: a file is written through a
     new file next to it, so the folder it goes in, or the nearest one above that exists, must allow
-    writing; with ``in_place`` an existing file is written itself, so it must allow writing."""
+    writing; with ``in_place`` an existing file is written itself, so it must allow writing. With
+    ``format_by_name`` (the tool picks the format by ``name``'s extension), ``name`` may not be a link
+    to a file with another extension, which would be written in a format its name does not say."""
     p = context.path(name)
+    if format_by_name and p.suffix.lower() != Path(name).suffix.lower():
+        raise ToolError(f"{name} is a link to {p.relative_to(context.workspace.resolve())}, whose extension "
+                        "is not the one that picks the format: give the name of the file itself, or another "
+                        "name")
     found = _lookup(context, p, name, "written")
     if found is not None and stat.S_ISDIR(found.st_mode) != folder:
         raise ToolError(f"{name} is a file, not a folder: give a folder name" if folder else

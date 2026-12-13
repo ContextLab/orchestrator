@@ -46,7 +46,8 @@ A workspace path given to a tool that cannot be read (a file without read permis
 cannot be listed or entered) is an error that names it and says it cannot be read, and a path a tool
 would write that cannot be written is an error that says so. Files and folders that a tool only meets
 while going through a folder (`find_files`, `list_files`, `search_files`, `embed_index`) are left out
-when they cannot be read.
+when they cannot be read. A tool that picks the format of a file it writes by the name it is given
+refuses a name that is a link to a file with another extension.
 """
 
 

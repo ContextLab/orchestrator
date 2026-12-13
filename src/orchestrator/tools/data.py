@@ -547,7 +547,8 @@ def plot(
         raise ToolError("give exactly one of path and rows: a table file or JSON rows")
     if Path(output).suffix.lower() != ".png":
         raise ToolError(f"output '{output}' must be a .png file name")
-    target = _output_path(context, output, in_place=True)  # (savefig writes the file itself)
+    # (savefig writes the file itself)
+    target = _output_path(context, output, in_place=True, format_by_name=True)
     lazy_import("matplotlib", "plot", "drawing plots")
     pd = lazy_import("pandas", "plot", "drawing plots")
     if path is not None:

@@ -517,7 +517,8 @@ async def browser(action: str, url: str | None = None, selector: str | None = No
         raise ToolError("action type needs text: pass the text to type")
     if action == "screenshot" and Path(output or "").suffix.lower() != ".png":
         raise ToolError(f"output '{output}' must be a .png file name: name the screenshot like shot.png")
-    shot = _output_path(context, output) if output is not None and action == "screenshot" else None
+    shot = (_output_path(context, output, format_by_name=True)
+            if output is not None and action == "screenshot" else None)
     pw_api = lazy_import("playwright.async_api", "browser", "driving a browser")
     async with context.browser_lock:
         if not context.browser and url is None:
