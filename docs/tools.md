@@ -1342,7 +1342,8 @@ Read a text file from the workspace.
 file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
 ``truncated`` is true when the selection was longer, and the content then ends with a note
 saying which line to read on from; when the first selected line alone is longer than the limit,
-the note says so, as read_file cannot return the rest of that line.
+the note says so, as read_file cannot return the rest of that line, and that a ``start_line`` one
+past it reads the lines after it.
 
 | parameter | type | required | default |
 |-|-|-|-|

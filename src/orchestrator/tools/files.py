@@ -98,7 +98,8 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
     ``truncated`` is true when the selection was longer, and the content then ends with a note
     saying which line to read on from; when the first selected line alone is longer than the limit,
-    the note says so, as read_file cannot return the rest of that line."""
+    the note says so, as read_file cannot return the rest of that line, and that a ``start_line`` one
+    past it reads the lines after it."""
     p = _existing_file(context, path)
     start = 1 if start_line is None else start_line
     if start < 1:
@@ -107,14 +108,14 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
         raise ToolError(f"bad line range {start}-{end_line}: end_line must not be before start_line")
     parts: list[str] = []
     size = 0
-    truncated = False
+    cut = 0  # the line the selection was cut in (0: not cut)
     total = 0
     # streamed, so a few lines of a huge file never load all of it; newline=None splits lines on
     # \n, \r\n and \r, as read_text does
     with p.open(errors="replace", newline=None) as f:
         at_line_start = True
         # (a line split into pieces is read to its end, so a cut inside line end_line is noticed)
-        while not truncated and (end_line is None or total < end_line or not at_line_start):
+        while not cut and (end_line is None or total < end_line or not at_line_start):
             piece = f.readline(MAX_OUTPUT_CHARS)  # a bounded piece of one line
             if not piece:
                 break
@@ -124,7 +125,8 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
                 room = MAX_OUTPUT_CHARS - size
                 parts.append(piece[:room])
                 size += min(len(piece), room)
-                truncated = len(piece) > room
+                if len(piece.rstrip("\n")) > room:  # a newline alone past the limit cuts nothing
+                    cut = total
         # the rest of the file is only counted, a block at a time
         while block := f.read(1 << 20):
             total += at_line_start + block.count("\n") - block.endswith("\n")
@@ -133,14 +135,14 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
         raise ToolError(f"start_line {start} is past the end of {path}, which has {total} lines: "
                         f"use a start_line of at most {total}")
     content = "".join(parts)
-    if truncated:
-        line = start + content.count("\n")
+    if cut:
         content += (f"\n... [truncated at {MAX_OUTPUT_CHARS} characters: read on with start_line "
-                    f"{line}] ..." if line > start else
-                    f"\n... [truncated: line {line} alone is longer than {MAX_OUTPUT_CHARS} characters "
-                    "and read_file cannot return the rest of it; shell or run_python, where the step "
-                    "has them, can read it in pieces] ...")
-    return {"path": path, "content": content, "total_lines": total, "truncated": truncated}
+                    f"{cut}] ..." if cut > start else
+                    f"\n... [truncated: line {cut} alone is longer than {MAX_OUTPUT_CHARS} characters "
+                    f"and read_file cannot return the rest of it; start_line {cut + 1} reads the lines "
+                    "after it, and shell or run_python, where the step has them, can read it in "
+                    "pieces] ...")
+    return {"path": path, "content": content, "total_lines": total, "truncated": bool(cut)}
 
 
 def edit_file(path: str, old: str, new: str, replace_all: bool = False, *,

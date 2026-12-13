@@ -109,6 +109,31 @@ def test_a_range_that_ends_on_a_long_line_says_it_was_cut(ctx):
     assert whole == {"path": "long.txt", "content": "last\n", "total_lines": 3, "truncated": False}
 
 
+@pytest.mark.parametrize("length", [19_999, 20_000, 20_001])
+def test_the_note_after_a_long_first_line_is_true(ctx, length):
+    """A first line of 19,999 or 20,000 characters is returned whole (only a newline may fall past the
+    limit), so the note says to read on with start_line 2; one of 20,001 is cut, and the note says so
+    and that start_line 2 reads the lines after it. Reading only that line is not truncated unless it
+    is longer than the limit."""
+    write(ctx, "f.txt", "x" * length + "\nsecond\nthird\n")
+    result = call(ctx, "read_file", path="f.txt")
+    note = result["content"][min(length, MAX_OUTPUT_CHARS):]
+    print(length, repr(note))
+    assert result["truncated"] is True and result["content"].startswith("x" * min(length, MAX_OUTPUT_CHARS))
+    if length <= MAX_OUTPUT_CHARS:
+        assert "read on with start_line 2" in note and "cannot return" not in note
+    else:
+        assert "line 1 alone is longer than 20000 characters" in note
+        assert "read_file cannot return the rest of it" in note
+        assert "start_line 2 reads the lines after it" in note
+    alone = call(ctx, "read_file", path="f.txt", start_line=1, end_line=1)
+    print(repr(alone["content"][-120:]))
+    assert alone["truncated"] is (length > MAX_OUTPUT_CHARS)
+    if length <= MAX_OUTPUT_CHARS:
+        assert alone["content"].rstrip("\n") == "x" * length
+    assert call(ctx, "read_file", path="f.txt", start_line=2)["content"] == "second\nthird\n"
+
+
 def test_read_counts_lines_like_universal_newlines(ctx):
     (ctx.workspace / "nl.txt").write_bytes(b"a\r\nb\rc\nd")
     result = call(ctx, "read_file", path="nl.txt")
