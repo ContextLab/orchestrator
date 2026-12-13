@@ -100,6 +100,10 @@ orchestrator show pipeline.yaml                   # print the structure and step
 orchestrator run pipeline.yaml -i topic="..."     # run; prints outputs as JSON
 orchestrator run pipeline.yaml -m lmstudio:qwen/qwen4-35b-a3b   # every step on a local model
 orchestrator run pipeline.yaml --resume runs/<id> # continue a failed run
+orchestrator plot pipeline.yaml                   # draw the pipeline as a clickable HTML flow chart
+orchestrator draft outline.md -o pipeline.yaml    # turn an outline into a pipeline
+orchestrator tool new "count the words in a file" # write a tool and its tests (saved in tools/)
+orchestrator tool list                            # print the built-in and saved tools
 ```
 
 ```python

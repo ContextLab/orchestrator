@@ -82,6 +82,32 @@ def test_tool_reference_covers_every_tool_and_names_no_machine_paths():
     assert str(ROOT) not in page and str(Path.home()) not in page
 
 
+def test_the_generator_writes_only_when_asked(tmp_path):
+    """A copy of the generator next to a planted docs/tools.md: --help and --check write nothing
+    (--check fails on the stale page), a wrong option fails, and the plain command writes the page."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "docs").mkdir()
+    script = tmp_path / "scripts" / "gen_tool_docs.py"
+    script.write_text(GENERATOR.read_text())
+    page = tmp_path / "docs" / "tools.md"
+    page.write_text("a stale page\n")
+
+    def generate(*args):
+        out = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+        print(args, out.returncode, out.stdout, out.stderr, sep="\n")
+        return out
+
+    shown = generate("--help")
+    assert shown.returncode == 0 and "usage:" in shown.stdout and "--check" in shown.stdout
+    assert page.read_text() == "a stale page\n"
+    checked = generate("--check")
+    assert checked.returncode == 1 and "out of date" in checked.stdout + checked.stderr
+    assert page.read_text() == "a stale page\n"
+    assert generate("--wrong").returncode == 2 and page.read_text() == "a stale page\n"
+    assert generate().returncode == 0 and page.read_text() == load_generator().render()
+    assert generate("--check").returncode == 0
+
+
 def test_generating_the_reference_imports_no_optional_library():
     code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('g', sys.argv[1]); "
             "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); m.render(); "

@@ -92,8 +92,8 @@ async def hf_download(repo_id: str, kind: str = "model", filename: str | None = 
     of the repo (default: all of them); ``path`` is the workspace folder to put them in (default
     ``hf/<org>__<name>``). The files are downloaded at the repo's current commit, which is looked up
     first. A repo or file over 500 MB is refused before anything is downloaded, the bytes on disk are
-    checked during the download, and the whole job is limited to 20 times the fetch timeout (10
-    minutes by default), checked between files. Nothing downloaded is run or loaded. ``HF_TOKEN`` from
+    checked during the download, and the whole job is limited to 10 minutes (a fixed limit),
+    checked between files. Nothing downloaded is run or loaded. ``HF_TOKEN`` from
     the environment, if set, is used for private or gated repos."""
     hub_id(repo_id)
     if kind not in KINDS:
@@ -213,7 +213,7 @@ async def hf_run_model(task: str, model: str, inputs: str, options: str | None =
     ``{"max_new_tokens": 30}``). For safety the model is loaded at its current commit from
     ``.safetensors`` weights only and remote code is never trusted: a model that has only pickle
     weights (``.bin``) is refused, as is one with over 2000 MB of weights. The first use of a model
-    downloads it into the Hugging Face cache; the whole call is limited to 20 times the fetch timeout.
+    downloads it into the Hugging Face cache; the whole call is limited to 10 minutes (a fixed limit).
     Output over 20000 characters is refused. ``HF_TOKEN`` from the environment is used for private or
     gated models."""
     hub_id(model, "model", bare=True)

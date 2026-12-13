@@ -171,10 +171,12 @@ async def serial_port(action: str, port: str | None = None, baudrate: int = 9600
     hwid}]}); 'write' (send `data`: {written}); 'read' (wait up to `timeout` seconds for bytes, then
     return what has arrived, at most 4096 bytes: {data, encoding, bytes}; nothing arriving gives
     data ''). `port` is a device such as /dev/cu.usbserial-0001, /dev/ttyUSB0 or COM3; only character
-    devices are opened, never files. `data` is text, or 'hex:' followed by hexadecimal bytes
-    ('hex:00 ff 7e'); start text that begins with 'hex:' with 'text:'. Read bytes come back as text
-    when they are UTF-8 (encoding 'text') and as hexadecimal otherwise (encoding 'hex'). `timeout` is
-    0 to 60 seconds, `baudrate` 50 to 4000000. Needs the `devices` extra."""
+    devices are opened, never files. A pseudo-terminal (/dev/ttysN, /dev/ttyp*, /dev/pts/N) may be
+    another terminal window, so it is refused unless ORCHESTRATOR_SERIAL_ALLOW_PTY=1 is set in the
+    environment (for a virtual serial port such as socat's). `data` is text, or 'hex:' followed by
+    hexadecimal bytes ('hex:00 ff 7e'); start text that begins with 'hex:' with 'text:'. Read bytes
+    come back as text when they are UTF-8 (encoding 'text') and as hexadecimal otherwise (encoding
+    'hex'). `timeout` is 0 to 60 seconds, `baudrate` 50 to 4000000. Needs the `devices` extra."""
     _action(action, ("list", "write", "read"))
     if action == "list":
         return await asyncio.to_thread(_serial_ports)

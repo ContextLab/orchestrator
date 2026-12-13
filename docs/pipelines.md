@@ -312,6 +312,18 @@ any environment variable anywhere (`http_request`). The other tools still act on
 read and write the workspace, reach the network and devices, and run fixed programs (`ffmpeg`,
 `tesseract`) and models on the inputs a step gives them; what they never do is run code a step wrote.
 
+Tools have fixed time limits, which no pipeline setting changes. A tool that runs a program (`shell`,
+`run_python`, `git`, `compile_latex`, `ffmpeg` for the media tools ...) or asks a model (`ask_model`,
+`describe_video`) gives it 300 seconds, except `python_env` and `run_notebook`, which take a
+`timeout` argument. One network request may take 30 seconds (`github` 60 seconds,
+`generate_image` 2 minutes). `ask_human` waits up to 1 hour for an answer; `generate_video` up to 10
+minutes on a provider and 30 minutes with `model="local"`; the Hugging Face tools that download or
+load a model or dataset (`hf_download`, `hf_run_model`, `hf_bucket`, `download_dataset`,
+`embed_index`, `embed_search`) up to 10 minutes. When `shell` or `run_python`
+reaches its limit, the command and its child processes are stopped and the tool returns a result
+with `timed_out: true` and `exit_code: -1`, not an error; the other tools fail with an error that
+says the call timed out.
+
 The web tools other than `http_request` refuse link-local and cloud-metadata addresses
 (169.254.0.0/16, fe80::/10, the AWS, GCP, Alibaba and Oracle metadata addresses, and IPv6 forms that
 embed them). The host name is checked after it is resolved, on every redirect, and a host that does
@@ -415,9 +427,10 @@ Server names are identifiers (letters, digits and `_`). A command server gets on
 safe variables from your environment (such as `HOME` and `PATH`), and this Python's folder comes
 first on its `PATH`, so `python` is the Python that runs orchestrator. Write `$$` for a literal `$` in
 an `env:` value. The values are never logged, and the parts taken from your environment (`$NAME`)
-are hidden as `[redacted:NAME]` wherever a server's error output, a tool error or the run's files
-would show them, except ordinary variables such as `$HOME`, `$PATH`, `$USER` and `$TMPDIR`, and
-values shorter than 8 characters, which are never hidden. A tool call that gets no answer within 5
+are hidden as `[redacted:NAME]` wherever the console, a server's error output, a tool error or the
+run's files would show them, except ordinary variables such as `$HOME`, `$PATH`, `$USER`, `$TMPDIR`
+and the `$LC_*` locale variables, and values shorter than 8 characters, which are never hidden. A
+value written into the YAML itself is not hidden. A tool call that gets no answer within 5
 minutes fails.
 
 `orchestrator validate` and every run start each server and list its tools, so a misspelled tool
@@ -465,10 +478,19 @@ Each run writes `runs/<timestamp>-<name>-<id>/` containing:
 definition and resolved inputs match a step that already finished there is not run again: its
 recorded value is reused. Everything else runs.
 
-`events.jsonl` never holds the value of an environment variable whose name ends in `_KEY`, `_TOKEN` or
-`_SECRET` (values of 8 or more characters), and of any variable whose value `http_request` put in a
-header: wherever it appears, in tool calls, outputs or agent transcripts, it is written as `[redacted:NAME]`. A step whose record had to be redacted is not reused
-when the run is resumed: it runs again, so later steps get the real value, not the placeholder.
+The run's files (`events.jsonl`, `outputs.json`, `report.md`), the console and the tool errors an
+agent sees never hold the value of an environment variable whose name ends in `_KEY`, `_TOKEN` or
+`_SECRET` (values of 8 or more characters), nor of a variable whose value `http_request` put in a
+header or an MCP server's `env:` took as `$NAME` (other than ordinary variables such as `HOME` and
+the `LC_*` ones): wherever it appears, in tool calls, outputs or agent transcripts, it is written as
+`[redacted:NAME]`. A value written into the pipeline's YAML itself is not hidden, and
+`result.outputs` in Python keeps the real values. A step whose record had to be redacted is not
+reused when the run is resumed: it runs again, so later steps get the real value, not the
+placeholder.
+
+The token counts of a run (per model in `result.usage` and the `run_done` event, and in total on the
+console's last line and in `report.md`) include the model calls that the `ask_model` and
+`describe_video` tools make, as well as the agent steps'.
 
 ## Python API
 

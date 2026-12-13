@@ -435,7 +435,7 @@ async def check_citation(title: str, authors: list[str] | None = None, year: int
 # ------------------------------------------------------------------ Hugging Face datasets
 SOURCES = ("huggingface",)
 HUB_ID = re.compile(r"[A-Za-z0-9_][\w.\-]*/[A-Za-z0-9_][\w.\-]*")  # org/name, no leading dots
-DATASET_TIME_FACTOR = 20  # a download may take this many times the fetch timeout (10 min by default)
+DATASET_TIME_FACTOR = 20  # a download may take this many times the fetch timeout (30 s): 10 minutes
 
 
 class DatasetHit(TypedDict):
@@ -586,10 +586,10 @@ async def download_dataset(id: str, source: str = "huggingface", split: str | No
     loaded from there, so a local folder of the same name is never used; a dataset whose card
     points at data in other repos or URLs is refused. A dataset whose files total more than
     ``max_mb`` megabytes (default 500) is refused before anything is downloaded, the bytes on disk
-    are checked during the download and for the Parquet output, and the whole job is limited to 20
-    times the fetch timeout (10 minutes by default), checked between files, so one very large file
-    can overrun it. Dataset loading scripts are never run (``datasets`` 4 or later does not support
-    them). ``HF_TOKEN`` from the environment, if set, is used for private or gated datasets."""
+    are checked during the download and for the Parquet output, and the whole job is limited to 10
+    minutes (a fixed limit), checked between files, so one very large file can overrun it. Dataset
+    loading scripts are never run (``datasets`` 4 or later does not support them). ``HF_TOKEN`` from
+    the environment, if set, is used for private or gated datasets."""
     _check_source(source)
     if not HUB_ID.fullmatch(id):
         raise ToolError(f"'{id}' is not a dataset id: use the Hub's id such as scikit-learn/iris "

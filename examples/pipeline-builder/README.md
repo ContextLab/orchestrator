@@ -29,7 +29,9 @@ construction.
 - A **review check** by a separate reviewer confirms that the pipeline does what the description
   asks (including the parallel work) and has the contracted interface.
 - The engine validates the pipeline again before running it. A pipeline written during a run may
-  not run code: no function or tool steps, custom tools, shell or `run_python`.
+  not run code: no function steps, function checks, custom or MCP tools, and none of the code tools
+  (marked in [the tool reference](../../docs/tools.md)). Every other built-in tool is allowed, in
+  tool steps too.
 - `assess` requires that the run succeeded, that there is one valid label per review, and that
   `share_positive` equals the fraction of `positive` labels. Accuracy is measured against labels
   that no model produced.

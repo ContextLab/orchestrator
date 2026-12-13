@@ -38,7 +38,8 @@ Answer a question about a video: ``frames`` frames spread evenly over it (1 to 1
 are shown, with the time of each, to the model of the step that calls this tool, and its reply is
 returned as ``answer``. The model must accept images (see view_image) and sees only the frames
 and the question, not the conversation; it reads no sound (use transcribe for speech). Each call
-sends the frames to the model's provider and may cost money. Needs ffmpeg.
+sends the frames to the model's provider and may cost money; its tokens count in the run's
+totals. Needs ffmpeg.
 
 **Programs:** `ffmpeg`, `ffprobe`
 
@@ -792,10 +793,12 @@ Talk to a serial port (pyserial). Actions: 'list' (the ports: {ports: [{device, 
 hwid}]}); 'write' (send `data`: {written}); 'read' (wait up to `timeout` seconds for bytes, then
 return what has arrived, at most 4096 bytes: {data, encoding, bytes}; nothing arriving gives
 data ''). `port` is a device such as /dev/cu.usbserial-0001, /dev/ttyUSB0 or COM3; only character
-devices are opened, never files. `data` is text, or 'hex:' followed by hexadecimal bytes
-('hex:00 ff 7e'); start text that begins with 'hex:' with 'text:'. Read bytes come back as text
-when they are UTF-8 (encoding 'text') and as hexadecimal otherwise (encoding 'hex'). `timeout` is
-0 to 60 seconds, `baudrate` 50 to 4000000. Needs the `devices` extra.
+devices are opened, never files. A pseudo-terminal (/dev/ttysN, /dev/ttyp*, /dev/pts/N) may be
+another terminal window, so it is refused unless ORCHESTRATOR_SERIAL_ALLOW_PTY=1 is set in the
+environment (for a virtual serial port such as socat's). `data` is text, or 'hex:' followed by
+hexadecimal bytes ('hex:00 ff 7e'); start text that begins with 'hex:' with 'text:'. Read bytes
+come back as text when they are UTF-8 (encoding 'text') and as hexadecimal otherwise (encoding
+'hex'). `timeout` is 0 to 60 seconds, `baudrate` 50 to 4000000. Needs the `devices` extra.
 
 **Extra:** `devices`
 
@@ -841,12 +844,19 @@ Read PDFs, Word files and tables; convert documents; compile LaTeX.
 
 Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files stay there too).
 
-``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
-the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
-twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
+``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs once; if that pass
+reports errors, nothing more runs. Otherwise bibtex (or biber if the document uses biblatex) runs
+when it cites and makeindex when it makes an index; if either ran, the engine runs again to read
+their output, and then once more to settle references (two engine passes without them, three
+with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
 tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
 ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
-can. The file name may use only letters, digits, spaces and ``. _ + -``.
+can, and biber fetches any remote bibliography the document names
+(``\addbibresource[location=remote]``) without the address checks of the web tools. If a file
+next to the document named like it (``paper.aux``, ``paper.bbl`` ... for ``paper.tex``) is a
+link, the compile is refused; TeX can still write through a link elsewhere in the document's
+folder or below it when the document writes to that name (``\include{ch1}`` writes
+``ch1.aux``). The file name may use only letters, digits, spaces and ``. _ + -``.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 
@@ -1323,7 +1333,8 @@ Read a text file from the workspace.
 ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
 file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
 ``truncated`` is true when the selection was longer, and the content then ends with a note
-saying which line to read on from.
+saying which line to read on from; when the first selected line alone is longer than the limit,
+the note says so, as read_file cannot return the rest of that line.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1462,8 +1473,8 @@ where ``files`` are the downloaded files relative to the workspace. ``repo_id`` 
 of the repo (default: all of them); ``path`` is the workspace folder to put them in (default
 ``hf/<org>__<name>``). The files are downloaded at the repo's current commit, which is looked up
 first. A repo or file over 500 MB is refused before anything is downloaded, the bytes on disk are
-checked during the download, and the whole job is limited to 20 times the fetch timeout (10
-minutes by default), checked between files. Nothing downloaded is run or loaded. ``HF_TOKEN`` from
+checked during the download, and the whole job is limited to 10 minutes (a fixed limit),
+checked between files. Nothing downloaded is run or loaded. ``HF_TOKEN`` from
 the environment, if set, is used for private or gated repos.
 
 **Extra:** `hf`
@@ -1502,7 +1513,7 @@ or object (or plain text), such as ``"I love this"`` or
 ``{"max_new_tokens": 30}``). For safety the model is loaded at its current commit from
 ``.safetensors`` weights only and remote code is never trusted: a model that has only pickle
 weights (``.bin``) is refused, as is one with over 2000 MB of weights. The first use of a model
-downloads it into the Hugging Face cache; the whole call is limited to 20 times the fetch timeout.
+downloads it into the Hugging Face cache; the whole call is limited to 10 minutes (a fixed limit).
 Output over 20000 characters is refused. ``HF_TOKEN`` from the environment is used for private or
 gated models.
 
@@ -1785,7 +1796,8 @@ Ask a language model one question and get its reply: ``{text, model}``. ``model`
 ``provider:model`` (``anthropic:claude-haiku-5-5``, ``lmstudio:qwen3``) and uses the providers
 configured for the pipeline; the default is the model of the agent step calling this tool. The
 model sees only ``prompt`` and the optional ``system`` text (not the step's conversation) and has
-no tools. ``text`` is cut to 20000 characters. Each call may cost money on a paid provider.
+no tools. ``text`` is cut to 20000 characters. Each call may cost money on a paid provider; its
+tokens count in the run's totals.
 
 | parameter | type | required | default |
 |-|-|-|-|
@@ -1880,7 +1892,7 @@ Ask the person at the terminal a question, or send a message out of band.
 | tool | does |
 |-|-|
 | [`ask_human`](#ask_human) | Ask the person at the terminal a question and return ``{answer}``. |
-| [`notify`](#notify) | Send ``message`` (with an optional ``subject``) through a channel the user configured in ``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a ``content`` field instead, so they do not suit) or an SMTP mailbox. |
+| [`notify`](#notify) | Send ``message`` (with an optional ``subject``) through a channel the user configured in ``~/.config/orchestrator/notify.yaml`` (or the file ``ORCHESTRATOR_NOTIFY_CONFIG`` names): a webhook (the text is POSTed as JSON ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a ``content`` field instead, so they do not suit) or an SMTP mailbox. |
 
 ### `ask_human`
 
@@ -1914,7 +1926,8 @@ Example:
 ### `notify`
 
 Send ``message`` (with an optional ``subject``) through a channel the user configured in
-``~/.config/orchestrator/notify.yaml``: a webhook (the text is POSTed as JSON
+``~/.config/orchestrator/notify.yaml`` (or the file ``ORCHESTRATOR_NOTIFY_CONFIG`` names): a
+webhook (the text is POSTed as JSON
 ``{"text", "subject"}``, the shape Slack-style incoming webhooks take; Discord webhooks need a
 ``content`` field instead, so they do not suit) or an SMTP mailbox. ``channel`` is the name used
 in that file; an unknown one is an error that lists the configured names. Returns ``{sent: true,
@@ -2061,10 +2074,10 @@ revision just checked, into a scratch folder in the workspace that is deleted af
 loaded from there, so a local folder of the same name is never used; a dataset whose card
 points at data in other repos or URLs is refused. A dataset whose files total more than
 ``max_mb`` megabytes (default 500) is refused before anything is downloaded, the bytes on disk
-are checked during the download and for the Parquet output, and the whole job is limited to 20
-times the fetch timeout (10 minutes by default), checked between files, so one very large file
-can overrun it. Dataset loading scripts are never run (``datasets`` 4 or later does not support
-them). ``HF_TOKEN`` from the environment, if set, is used for private or gated datasets.
+are checked during the download and for the Parquet output, and the whole job is limited to 10
+minutes (a fixed limit), checked between files, so one very large file can overrun it. Dataset
+loading scripts are never run (``datasets`` 4 or later does not support them). ``HF_TOKEN`` from
+the environment, if set, is used for private or gated datasets.
 
 **Extra:** `hf`, `documents`
 
@@ -2548,8 +2561,9 @@ Example:
 ### `web_fetch`
 
 Fetch a web page and return it. ``format`` is ``text`` (readable text, the default),
-``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read, and its
-text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
+``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read,
+counted after a gzip or deflate body is decoded; a page sent in any other content encoding is
+refused. Its text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
 localhost and private network addresses are reachable.
 
 **Extra:** `documents`

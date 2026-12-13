@@ -15,11 +15,12 @@ Optional extras:
 | extra | what it adds |
 |-|-|
 | `examples` | pandas and matplotlib, which the data-analysis example's agent uses |
-| `dev` | pytest and ruff, for running the tests |
+| `dev` | pytest and ruff, for running the tests, with pillow and aiosmtpd (the image tests draw real images; the notify tests run a real SMTP server) |
 | `docs` | Sphinx and its extensions, for building this documentation |
 | `build` | pytest, which runs the tests that `orchestrator draft` and `orchestrator tool new` write (installed on first use) |
 | `documents`, `data`, `stats`, `plot`, `notebooks`, `browser`, `images`, `audio`, `video`, `hf`, `embeddings`, `devices`, `mcp`, `research` | the libraries behind one category of tools |
-| `all` | every tool category above |
+| `video-local` | the libraries `generate_video` needs with `model="local"` (Wan 2.2 5B on an Apple or CUDA GPU: diffusers, torch, transformers and others) |
+| `all` | the libraries of every tool category above, `video-local` included (which covers `examples` too); not `dev`, `docs` or `build` |
 
 To install one, run for example `pip install -e '.[examples]'`.
 

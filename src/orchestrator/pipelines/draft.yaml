@@ -183,9 +183,9 @@ steps:
       - Quote YAML values that contain ': ' or start with '{' or '[', and quote types such as
         'list[string]' inside flow mappings.
       - Start the file with a comment block listing the plan's assumptions, so a reader sees them.
-      - A tool step's result is the tool's result object, not text: read_file gives {path, content},
-        web_fetch gives {url, status, title, text}, shell and run_python give {exit_code, stdout,
-        stderr}. Refer to the field you need ($doc.content, $page.text).
+      - A tool step's result is the tool's result object, not text: read_file gives {path, content,
+        total_lines, truncated}, web_fetch gives {url, status, title, text}, shell and run_python give
+        {exit_code, stdout, stderr, timed_out}. Refer to the field you need ($doc.content, $page.text).
       - Function steps are written `function: helpers.py:<name>` with `inputs:` (its keyword
         arguments) and an `output:` type matching what the function returns.
 

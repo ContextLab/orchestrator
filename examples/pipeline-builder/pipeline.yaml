@@ -18,8 +18,9 @@ inputs:
       'positive' labels divided by the number of reviews (a number between 0 and 1, not rounded).
       Declare `models:` with `default: anthropic:claude-sonnet-5-5` and
       `fast: anthropic:claude-haiku-5-5`, and use `model: fast` for per-review steps. A pipeline
-      written during a run may not run code, so use only agent, value, for_each, parallel and
-      until steps (no function or tool steps, custom tools, shell or run_python).
+      written during a run may not run code: use no function steps, function checks, custom or MCP
+      tools, and none of the code tools (such as shell, run_python and http_request; see the
+      reference). Every other built-in tool is allowed, in tool steps too.
 
 models:
   default: anthropic:claude-sonnet-5-5

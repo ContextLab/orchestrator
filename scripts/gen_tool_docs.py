@@ -1,13 +1,16 @@
 """Write docs/tools.md, the reference of the built-in tools, from the tools themselves.
 
 Run ``python scripts/gen_tool_docs.py`` after changing a tool (tests/test_docs.py fails while the page
-is out of date). Everything comes from ``BUILTIN_TOOLS`` and the tool modules' declarations, so
-nothing here imports an optional library, and the page holds no dates, paths or versions.
+is out of date); ``--check`` writes nothing and fails if the page is out of date. Everything comes
+from ``BUILTIN_TOOLS`` and the tool modules' declarations, so nothing here imports an optional
+library, and the page holds no dates, paths or versions.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +117,21 @@ def render() -> str:
     return "\n".join(out).rstrip("\n") + "\n"
 
 
-if __name__ == "__main__":
-    PAGE.write_text(render())
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Write docs/tools.md from the built-in tools.")
+    parser.add_argument("--check", action="store_true",
+                        help="write nothing; exit with 1 if docs/tools.md is out of date")
+    args = parser.parse_args(argv)
+    page = render()
+    if args.check:
+        current = PAGE.exists() and PAGE.read_text() == page
+        print(f"{PAGE} is up to date" if current else
+              f"{PAGE} is out of date: run python scripts/gen_tool_docs.py")
+        return 0 if current else 1
+    PAGE.write_text(page)
     print(f"wrote {PAGE}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

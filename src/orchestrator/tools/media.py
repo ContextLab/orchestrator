@@ -496,7 +496,8 @@ async def describe_video(path: str, question: str, frames: int = 8, *,
     are shown, with the time of each, to the model of the step that calls this tool, and its reply is
     returned as ``answer``. The model must accept images (see view_image) and sees only the frames
     and the question, not the conversation; it reads no sound (use transcribe for speech). Each call
-    sends the frames to the model's provider and may cost money. Needs ffmpeg."""
+    sends the frames to the model's provider and may cost money; its tokens count in the run's
+    totals. Needs ffmpeg."""
     need_vision_model(context, "describe_video", "asks the step's model")
     if not question.strip():
         raise ToolError("question is empty: say what you want to know about the video")
