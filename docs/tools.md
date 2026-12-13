@@ -1306,7 +1306,8 @@ Example:
 ### `move_file`
 
 Move or rename a file or folder inside the workspace. ``dst`` must not exist; its folders are
-created.
+created. A move that fails leaves everything as it was, except a folder moved to another file
+system (a mount inside the workspace) that cannot then be deleted whole: its copy stays.
 
 | parameter | type | required | default |
 |-|-|-|-|

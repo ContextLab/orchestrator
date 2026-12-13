@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError
+from orchestrator.tools import BUILTIN_TOOLS, CODE_TOOLS, ToolContext, ToolError, call_tool
 from orchestrator.tools.core import MAX_OUTPUT_CHARS
 
 
@@ -578,6 +578,26 @@ def test_move_a_folder(ctx):
     write(ctx, "dir/x.txt", "x")
     call(ctx, "move_file", src="dir", dst="dir2")
     assert (ctx.workspace / "dir2/x.txt").read_text() == "x" and not (ctx.workspace / "dir").exists()
+
+
+@pytest.mark.parametrize("src", ["ro/a.txt", "ro/sub"])
+def test_a_failed_move_changes_nothing(ctx, src):
+    """Out of a read-only folder a file or folder cannot be moved. The move fails with the system's
+    reason and leaves everything as it was: no copy at the destination, no folder made for it, and
+    the source whole."""
+    write(ctx, "ro/a.txt", "a")
+    write(ctx, "ro/sub/x.txt", "x")
+    (ctx.workspace / "ro").chmod(0o555)
+    try:
+        with pytest.raises(ToolError) as e:
+            asyncio.run(call_tool(BUILTIN_TOOLS["move_file"], ctx, {"src": src, "dst": "new/moved"}))
+        print(e.value)
+        after = sorted(str(p.relative_to(ctx.workspace)) for p in ctx.workspace.rglob("*"))
+    finally:
+        (ctx.workspace / "ro").chmod(0o755)
+    assert str(e.value).startswith("Permission denied")
+    assert after == ["ro", "ro/a.txt", "ro/sub", "ro/sub/x.txt"]
+    assert (ctx.workspace / "ro/sub/x.txt").read_text() == "x"
 
 
 def test_move_and_copy_refuse_existing_missing_and_folders(ctx):

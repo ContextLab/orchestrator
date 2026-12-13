@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import mimetypes
 import os
 import re
@@ -487,13 +488,40 @@ def _free_destination(context: ToolContext, src: str, dst: str) -> Path:
     return d
 
 
+def _move_across_devices(s: Path, d: Path) -> None:
+    """Copy ``s`` to ``d`` (on another device) and delete ``s``; when ``s`` (a file) cannot be deleted,
+    the copy is removed again."""
+    if s.is_dir():
+        shutil.copytree(s, d, symlinks=True)
+        shutil.rmtree(s)
+        return
+    shutil.copy2(s, d, follow_symlinks=False)
+    try:
+        s.unlink()
+    except OSError:
+        d.unlink()
+        raise
+
+
 def move_file(src: str, dst: str, *, context: ToolContext) -> MoveCopyResult:
     """Move or rename a file or folder inside the workspace. ``dst`` must not exist; its folders are
-    created."""
+    created. A move that fails leaves everything as it was, except a folder moved to another file
+    system (a mount inside the workspace) that cannot then be deleted whole: its copy stays."""
     s = _inside_path(context, src)
     d = _free_destination(context, src, dst)
+    made = [a for a in reversed(d.parents) if not a.exists()]  # the folders made for dst, outermost first
     d.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(s, d)
+    try:
+        try:
+            os.rename(s, d)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            _move_across_devices(s, d)
+    except OSError:
+        for folder in reversed(made):
+            folder.rmdir()
+        raise
     return {"src": src, "dst": dst}
 
 
