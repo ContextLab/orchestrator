@@ -852,11 +852,12 @@ with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks
 tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
 ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
 can, and biber fetches any remote bibliography the document names
-(``\addbibresource[location=remote]``) without the address checks of the web tools. If a file
-next to the document named like it (``paper.aux``, ``paper.bbl`` ... for ``paper.tex``) is a
-link, the compile is refused; TeX can still write through a link elsewhere in the document's
-folder or below it when the document writes to that name (``\include{ch1}`` writes
-``ch1.aux``). The file name may use only letters, digits, spaces and ``. _ + -``.
+(``\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
+write any file in the document's folder or below it, so before compiling, that folder is searched
+(without following links) and the compile is refused if any link there leads out of the
+workspace; links that stay in the workspace are allowed, and the files they reach can be
+overwritten. A folder of over 20 000 files and folders is refused rather than searched. The
+file name may use only letters, digits, spaces and ``. _ + -``.
 Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
 compile with errors can still give a PDF, but a PDF-less one raises.
 

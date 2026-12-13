@@ -9,6 +9,7 @@ import dataclasses
 import datetime
 import json
 import math
+import os
 import re
 import shutil
 from pathlib import Path
@@ -81,6 +82,7 @@ MAX_CELL_CHARS = 500  # a longer table cell is cut to this
 TABLE_SUFFIXES = (".csv", ".tsv", ".xlsx", ".parquet")
 LATEX_ENGINES = ("pdflatex", "xelatex", "lualatex")
 BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
+MAX_LATEX_FOLDER_ENTRIES = 20_000  # files and folders checked for links before a compile
 _TEX_ENV = {"openout_any": "p"}  # TeX may not write outside the working folder (it can still read files)
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
@@ -425,11 +427,12 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
     ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
     can, and biber fetches any remote bibliography the document names
-    (``\\addbibresource[location=remote]``) without the address checks of the web tools. If a file
-    next to the document named like it (``paper.aux``, ``paper.bbl`` ... for ``paper.tex``) is a
-    link, the compile is refused; TeX can still write through a link elsewhere in the document's
-    folder or below it when the document writes to that name (``\\include{ch1}`` writes
-    ``ch1.aux``). The file name may use only letters, digits, spaces and ``. _ + -``.
+    (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
+    write any file in the document's folder or below it, so before compiling, that folder is searched
+    (without following links) and the compile is refused if any link there leads out of the
+    workspace; links that stay in the workspace are allowed, and the files they reach can be
+    overwritten. A folder of over 20 000 files and folders is refused rather than searched. The
+    file name may use only letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -442,10 +445,7 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         raise ToolError(f"the file name {tex.name!r} has characters TeX would not read as a file name "
                         "(only letters, digits, spaces and . _ + - are allowed): rename the file and "
                         "compile again")
-    for link in sorted(tex.parent.glob(f"{tex.stem}.*")):
-        if link.is_symlink() and link.name != tex.name:
-            raise ToolError(f"{link.relative_to(context.workspace.resolve())} is a link, and the compile "
-                            "writes files with this name: delete it and compile again")
+    _refuse_links_out(tex.parent, context.workspace.resolve())
     pdf = tex.with_suffix(".pdf")
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one
     tex.with_suffix(".log").unlink(missing_ok=True)
@@ -479,6 +479,26 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         raise ToolError(f"LaTeX produced no PDF for {path} ({detail}): fix the errors and compile again")
     return {"pdf": str(pdf.relative_to(context.workspace.resolve())), "errors": errors,
             "warnings": warnings}
+
+
+def _refuse_links_out(folder: Path, workspace: Path) -> None:
+    """Refuse a link anywhere under ``folder`` (links are not followed) that leads out of the
+    workspace: TeX may write any name in the folder or below it, and would write through the link."""
+    seen = 0
+    for top, dirs, files in os.walk(folder):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            seen += 1
+            if seen > MAX_LATEX_FOLDER_ENTRIES:
+                raise ToolError(f"the folder of the document holds over {MAX_LATEX_FOLDER_ENTRIES} files "
+                                "and folders, too many to check for links: move the document and its "
+                                "files into a folder of their own")
+            entry = Path(top, name)
+            target = entry.resolve() if entry.is_symlink() else workspace
+            if target != workspace and workspace not in target.parents:
+                raise ToolError(f"{entry.relative_to(workspace)} is a link to a place outside the "
+                                "workspace, which the compile could write through: delete it (or copy "
+                                "the file it points to into the workspace) and compile again")
 
 
 def _read_aux(tex: Path) -> str:

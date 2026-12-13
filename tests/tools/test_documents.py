@@ -546,6 +546,71 @@ def test_compile_latex_refuses_a_link_at_a_name_it_writes(ctx, tmp_path, planted
     assert (ctx.workspace / planted).is_symlink(), "the link is left for the user to remove"
 
 
+def test_compile_latex_refuses_a_link_out_of_the_workspace_under_any_name(ctx, tmp_path):
+    """The document writes a file named unlike itself (\\openout); a link planted at that name would
+    send the write outside the workspace."""
+    need("pdflatex", NEEDS_TEX)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    (ctx.workspace / "q.tex").write_text(
+        "\\documentclass{article}\n\\newwrite\\f\n\\immediate\\openout\\f=notes.txt\n"
+        "\\immediate\\write\\f{overwritten}\n\\immediate\\closeout\\f\n"
+        "\\begin{document}x\\end{document}\n")
+    (ctx.workspace / "notes.txt").symlink_to(outside)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert "notes.txt" in str(e.value) and "outside the workspace" in str(e.value)
+    assert outside.read_text() == "keep me\n"
+
+
+def test_compile_latex_refuses_a_link_out_of_the_workspace_in_a_subfolder(ctx, tmp_path):
+    """\\include{sub/x} makes TeX write sub/x.aux."""
+    need("pdflatex", NEEDS_TEX)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    (ctx.workspace / "sub").mkdir()
+    (ctx.workspace / "sub" / "x.tex").write_text("Included text.\n")
+    (ctx.workspace / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\include{sub/x}\n\\end{document}\n")
+    (ctx.workspace / "sub" / "x.aux").symlink_to(outside)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="main.tex")
+    print(e.value)
+    assert "sub/x.aux" in str(e.value) and "outside the workspace" in str(e.value)
+    assert outside.read_text() == "keep me\n"
+
+
+def test_compile_latex_takes_links_that_stay_in_the_workspace(ctx):
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "library").mkdir()
+    (ctx.workspace / "library" / "all.bib").write_text(BIB)
+    (ctx.workspace / "paper").mkdir()
+    (ctx.workspace / "paper" / "refs.bib").symlink_to(ctx.workspace / "library" / "all.bib")
+    (ctx.workspace / "paper" / "shared").symlink_to(ctx.workspace / "library")
+    (ctx.workspace / "paper" / "paper.tex").write_text(CITED)
+    out = call(ctx, "compile_latex", path="paper/paper.tex")
+    print(out)
+    assert out["pdf"] == "paper/paper.pdf" and out["errors"] == []
+    assert "Knuth" in pdftotext(ctx.workspace / "paper" / "paper.pdf")
+
+
+def test_compile_latex_refuses_a_folder_too_large_to_check(ctx, monkeypatch):
+    from orchestrator.tools import documents
+
+    need("pdflatex", NEEDS_TEX)
+    monkeypatch.setattr(documents, "MAX_LATEX_FOLDER_ENTRIES", 5)
+    for i in range(6):
+        (ctx.workspace / f"f{i}.txt").write_text("x")
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError, match=r"over 5 files and folders, too many to check for links"):
+        call(ctx, "compile_latex", path="q.tex")
+    assert not (ctx.workspace / "q.pdf").exists()
+    (ctx.workspace / "up").symlink_to(ctx.workspace)  # a link to the workspace itself stays inside
+    monkeypatch.setattr(documents, "MAX_LATEX_FOLDER_ENTRIES", 100)
+    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
+
+
 def test_compile_latex_errors(ctx):
     need("pdflatex", NEEDS_TEX)
     with pytest.raises(ToolError, match="no such file"):
