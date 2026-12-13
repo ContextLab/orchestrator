@@ -428,11 +428,13 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
     can, and biber fetches any remote bibliography the document names
     (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
-    write any file in the document's folder or below it, so before compiling, that folder is searched
-    (without following links) and the compile is refused if any link there leads out of the
-    workspace; links that stay in the workspace are allowed, and the files they reach can be
-    overwritten. A folder of over 20 000 files and folders is refused rather than searched. The
-    file name may use only letters, digits, spaces and ``. _ + -``.
+    write any file in the document's folder or below it, so before compiling, that folder is searched,
+    with every folder of the workspace a link there leads to, and the compile is refused if any link
+    found leads out of the workspace, if a folder cannot be listed, or if the search passes 20 000
+    files and folders. Links that stay in the workspace are allowed, and the compile can overwrite
+    the files they reach. Not covered: a link made after the search (while the compile runs, say,
+    by another process) and hard links, which look like ordinary files. The file name may use only
+    letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -482,23 +484,39 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
 
 
 def _refuse_links_out(folder: Path, workspace: Path) -> None:
-    """Refuse a link anywhere under ``folder`` (links are not followed) that leads out of the
-    workspace: TeX may write any name in the folder or below it, and would write through the link."""
-    seen = 0
-    for top, dirs, files in os.walk(folder):
-        dirs.sort()
-        for name in sorted(dirs + files):
+    """Refuse a link under ``folder`` that leads out of the workspace: TeX may write any name in the
+    folder or below it, and would write through the link. A link to a folder in the workspace is
+    searched too (each folder once); a folder that cannot be listed is refused, and so is a search
+    of over MAX_LATEX_FOLDER_ENTRIES entries."""
+    seen, visited, pending = 0, set(), [folder.resolve()]
+    while pending:
+        top = pending.pop()
+        if top in visited:
+            continue
+        visited.add(top)
+        try:
+            entries = sorted(os.scandir(top), key=lambda e: e.name, reverse=True)
+        except OSError as exc:
+            raise ToolError(f"{top.relative_to(workspace)} cannot be listed ({exc.strerror}), so it "
+                            "cannot be checked for links: make it readable, or move it out of the "
+                            "document's folder") from None
+        for entry in entries:
             seen += 1
             if seen > MAX_LATEX_FOLDER_ENTRIES:
                 raise ToolError(f"the folder of the document holds over {MAX_LATEX_FOLDER_ENTRIES} files "
                                 "and folders, too many to check for links: move the document and its "
                                 "files into a folder of their own")
-            entry = Path(top, name)
-            target = entry.resolve() if entry.is_symlink() else workspace
-            if target != workspace and workspace not in target.parents:
-                raise ToolError(f"{entry.relative_to(workspace)} is a link to a place outside the "
-                                "workspace, which the compile could write through: delete it (or copy "
-                                "the file it points to into the workspace) and compile again")
+            path = Path(entry.path)
+            if entry.is_symlink():
+                target = path.resolve()
+                if target != workspace and workspace not in target.parents:
+                    raise ToolError(f"{path.relative_to(workspace)} is a link to a place outside the "
+                                    "workspace, which the compile could write through: delete it (or "
+                                    "copy what it points to into the workspace) and compile again")
+                if target.is_dir():
+                    pending.append(target)
+            elif entry.is_dir(follow_symlinks=False):
+                pending.append(path)
 
 
 def _read_aux(tex: Path) -> str:

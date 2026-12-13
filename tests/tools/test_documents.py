@@ -595,6 +595,44 @@ def test_compile_latex_takes_links_that_stay_in_the_workspace(ctx):
     assert "Knuth" in pdftotext(ctx.workspace / "paper" / "paper.pdf")
 
 
+def test_compile_latex_searches_a_linked_folder_in_the_workspace(ctx, tmp_path):
+    """paper/shared links to library (inside the workspace), where notes.txt links outside: TeX could
+    write outside through shared/notes.txt."""
+    need("pdflatex", NEEDS_TEX)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    (ctx.workspace / "library").mkdir()
+    (ctx.workspace / "library" / "notes.txt").symlink_to(outside)
+    (ctx.workspace / "paper").mkdir()
+    (ctx.workspace / "paper" / "shared").symlink_to(ctx.workspace / "library")
+    (ctx.workspace / "paper" / "loop").symlink_to(ctx.workspace / "paper")  # must not loop forever
+    (ctx.workspace / "paper" / "q.tex").write_text(
+        "\\documentclass{article}\n\\newwrite\\f\n\\immediate\\openout\\f=shared/notes.txt\n"
+        "\\immediate\\write\\f{overwritten}\n\\immediate\\closeout\\f\n"
+        "\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="paper/q.tex")
+    print(e.value)
+    assert "library/notes.txt" in str(e.value) and "outside the workspace" in str(e.value)
+    assert outside.read_text() == "keep me\n"
+
+
+def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):
+    need("pdflatex", NEEDS_TEX)
+    locked = ctx.workspace / "locked"
+    locked.mkdir()
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    locked.chmod(0)
+    try:
+        with pytest.raises(ToolError) as e:
+            call(ctx, "compile_latex", path="q.tex")
+    finally:
+        locked.chmod(0o755)
+    print(e.value)
+    assert "locked cannot be listed" in str(e.value)
+    assert not (ctx.workspace / "q.pdf").exists()
+
+
 def test_compile_latex_refuses_a_folder_too_large_to_check(ctx, monkeypatch):
     from orchestrator.tools import documents
 
