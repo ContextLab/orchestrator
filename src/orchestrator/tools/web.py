@@ -204,9 +204,10 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     URLs and snippets.
 
     A search that finds nothing is asked again after a short pause, up to three times in all, as
-    the backends often refuse or answer nothing at one moment and give results the next. An empty list means no round
-    found anything (a backend that timed out counts as finding nothing); a search whose every round
-    failed with another error (no connection, say) is an error. ``max_results`` is at most 20. The
+    the backends often refuse or answer nothing at one moment and give results the next. An empty
+    list means no round found anything (a backend that timed out counts as finding nothing); a
+    search whose every round failed with another error (no connection, say) is an error.
+    ``max_results`` is at most 20. The
     library's ``DDGS_PROXY`` environment variable is honoured."""
     from ddgs import DDGS
     from ddgs.exceptions import TimeoutException
