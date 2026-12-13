@@ -389,3 +389,49 @@ def test_ctrl_c_during_a_step_is_recorded_and_reported(tmp_path):
                            text=True, timeout=120)
     print(again.stderr)
     assert again.returncode == 0 and "the run it resumes was interrupted" in again.stderr
+
+
+def test_a_resume_after_a_killed_resume_says_the_run_has_no_ending(tmp_path):
+    """A real CLI run finishes; a resume of it is killed (SIGKILL, so nothing is recorded) while a step
+    waits. Resuming again must not say the run it resumes finished (the first run's run_done): the
+    killed resume, the latest, left no ending."""
+    import json
+    import os
+    import signal
+    import sys
+    import time
+
+    (tmp_path / "pipeline.yaml").write_text(
+        "name: pause\ninputs:\n  seconds: number\nsteps:\n  - id: pause\n    tool: wait\n"
+        "    args: {seconds: $inputs.seconds}\n")
+    cli = [sys.executable, "-m", "orchestrator.cli", "run", str(tmp_path / "pipeline.yaml"),
+           "--runs-dir", str(tmp_path / "runs"), "--workspace", str(tmp_path / "ws")]
+    subprocess.run([*cli, "-i", "seconds=0", "--quiet"], check=True, capture_output=True, timeout=120)
+    run_dir = next((tmp_path / "runs").iterdir())
+    events = run_dir / "events.jsonl"
+
+    def records() -> list[dict]:
+        return [json.loads(line) for line in events.read_text().splitlines() if line.strip()]
+
+    earlier = len(records())
+    proc = subprocess.Popen([*cli, "-i", "seconds=60", "--resume", str(run_dir)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=os.environ | {"PYTHONUNBUFFERED": "1"})
+    try:
+        began = time.monotonic()
+        while proc.poll() is None and time.monotonic() - began < 60:
+            if any(r["event"] == "step_start" for r in records()[earlier:]):
+                break
+            time.sleep(0.05)
+        assert proc.poll() is None, "the resume must still be waiting when it is killed"
+        proc.send_signal(signal.SIGKILL)
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    print([r["event"] for r in records()])
+    again = subprocess.run([*cli, "-i", "seconds=0", "--resume", str(run_dir)], capture_output=True,
+                           text=True, timeout=120)
+    print(again.stderr)
+    assert again.returncode == 0
+    assert "the run it resumes has no record of how it ended" in again.stderr

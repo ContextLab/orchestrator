@@ -113,9 +113,10 @@ class RunLog:
 
 
 def run_ending(run_dir: Path) -> str | None:
-    """How the run recorded in ``run_dir`` ended: ``done``, ``failed`` or ``interrupted`` (its last
-    ``run_done``, ``run_failed`` or ``run_interrupted`` event), or None when the record has none of
-    them (the run was killed, or is still running)."""
+    """How the latest run recorded in ``run_dir`` (the one after the last ``run_start``: a resume adds
+    to the record) ended: ``done``, ``failed`` or ``interrupted`` (its ``run_done``, ``run_failed`` or
+    ``run_interrupted`` event), or None when it has none of them (it was killed, or is still
+    running)."""
     ending = None
     with (run_dir / "events.jsonl").open(encoding="utf-8") as fh:
         for line in fh:
@@ -123,7 +124,9 @@ def run_ending(run_dir: Path) -> str | None:
                 event = json.loads(line).get("event", "")
             except json.JSONDecodeError:
                 continue  # a run killed mid-write leaves a partial last line
-            if event in ("run_done", "run_failed", "run_interrupted"):
+            if event == "run_start":
+                ending = None
+            elif event in ("run_done", "run_failed", "run_interrupted"):
                 ending = event.removeprefix("run_")
     return ending
 
