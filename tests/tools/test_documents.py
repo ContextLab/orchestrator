@@ -791,6 +791,50 @@ def test_compile_latex_runs_no_helper_after_a_first_pass_that_failed(ctx):
     assert "see the .log file" not in str(e.value)
 
 
+def _latex_detail(message: str) -> list[str]:
+    """The parts of a "LaTeX produced no PDF for <path> (<detail>): fix ..." error's detail."""
+    return message[message.index(" (") + 2:message.rindex("): fix the errors")].split("; ")
+
+
+@pytest.mark.parametrize("before", ["", "\\undefinedthing\n"], ids=["input", "undefined-then-input"])
+def test_compile_latex_error_gives_what_tex_said_first(ctx, before):
+    r"""\input of a missing file stops TeX with "! LaTeX Error: File `nothere.tex' not found." (a line
+    with no file:line:) followed by file:line: "Emergency stop." lines. The error's detail starts with
+    TeX's own message, then has the file:line: errors (an undefined control sequence before the
+    \input among them), each once."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "q.tex").write_text(
+        f"\\documentclass{{article}}\n\\begin{{document}}\n{before}\\input{{nothere}}\n\\end{{document}}\n")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    message = str(e.value)
+    print(message)
+    detail = _latex_detail(message)
+    assert detail[0] == "LaTeX Error: File `nothere.tex' not found.", detail
+    stop_line = 4 if before else 3
+    assert f"q.tex:{stop_line}: Emergency stop." in detail, detail
+    if before:
+        assert "q.tex:3: Undefined control sequence." in detail, detail
+    assert len(detail) == len(set(detail)), detail
+
+
+def test_compile_latex_error_detail_is_bounded(ctx):
+    """Fifty undefined control sequences and then a missing \\input: TeX's own message still
+    comes first, and the detail stays short (a few parts, at most about 600 characters)."""
+    need("pdflatex", NEEDS_TEX)
+    body = "\\undefinedthing\n" * 50
+    (ctx.workspace / "q.tex").write_text(
+        f"\\documentclass{{article}}\n\\begin{{document}}\n{body}\\input{{nothere}}\n\\end{{document}}\n")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    message = str(e.value)
+    print(message)
+    detail = _latex_detail(message)
+    assert detail[0] == "LaTeX Error: File `nothere.tex' not found.", detail
+    assert "q.tex:3: Undefined control sequence." in detail and len("; ".join(detail)) <= 600, detail
+    assert len(detail) == len(set(detail)), detail
+
+
 def test_compile_latex_advice_beside_a_plain_virtual_environment(ctx):
     """A venv made with `python -m venv venv` (no dot) beside a root-level document: its python links
     out of the workspace, so the compile is refused. The error names the link by its workspace path,

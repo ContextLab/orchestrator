@@ -860,15 +860,18 @@ read their output, and then once more to settle references (two engine passes wi
 with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
 tool and ``none`` skips it. No program runs through a shell, shell escape is off and biber reads
 no ``biber.conf``. With ``pdflatex`` and ``xelatex``, TeX may not write outside the workspace nor
-any path with a dot name in it (it runs with ``openout_any=p``). With ``lualatex`` neither holds:
-a document's Lua code (``\directlua``) can write wherever the user can, for example with
-``io.output`` or ``os.tmpdir``. Every engine can read any file the user can, and biber fetches any
-remote bibliography the document names (``\addbibresource[location=remote]``) without the address
-checks of the web tools. TeX may write any file in the document's folder or below it, so before
-compiling, that folder is searched, with every folder of the workspace a link there leads to, and
-the compile is refused if any link found leads out of the workspace or cannot be followed (a loop
-of links), if a folder cannot be listed, or if the search passes 200 000 files and folders.
-Folders (not links) whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
+to any name with a part that starts with a dot, relative to the document's folder (such as
+``.hidden``, ``sub/.x`` or ``../x``; a leading ``./`` is allowed; it runs with ``openout_any=p``);
+a document in a dot folder, such as ``.scratch/p/q.tex``, is compiled and written there as usual.
+With ``lualatex`` neither holds: a document's Lua code (``\directlua``) can write wherever the
+user can, for example with ``io.output`` or ``os.tmpdir``. Every engine can read any file the user
+can, and biber fetches any remote bibliography the document names
+(``\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
+write any file in the document's folder or below it, so before compiling, that folder is searched,
+with every folder of the workspace a link there leads to, and the compile is refused if any link
+found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
+listed or entered, or if the search passes 200 000 files and folders. Folders (not links) below
+the document's folder whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
 searched, which is sound for ``pdflatex`` and ``xelatex`` only, as TeX writes nothing inside them.
 The search is the same for ``lualatex``, where it still stops TeX's own writes going through a link
 by accident, but not a document's Lua code, which can write anywhere the user can, through links

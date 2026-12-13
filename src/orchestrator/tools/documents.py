@@ -81,8 +81,9 @@ TABLE_SUFFIXES = (".csv", ".tsv", ".xlsx", ".parquet")
 LATEX_ENGINES = ("pdflatex", "xelatex", "lualatex")
 BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
 MAX_LATEX_FOLDER_ENTRIES = 200_000  # files and folders checked for links before a compile
-# TeX's own writes may not leave the working folder nor go to any path with a dot name in it
-# (openout_any=p; lualatex's Lua code can get round it, with io.output or os.tmpdir); TeX may read any
+# TeX's own writes may not leave the working folder nor go to a name with a part that starts with a dot,
+# relative to that folder, a leading ./ aside (openout_any=p; lualatex's Lua code can get round it, with
+# io.output or os.tmpdir); a working folder that is itself in a dot folder is fine; TeX may read any
 # file (openin_any=a); set here, so the user's environment cannot change them
 _TEX_ENV = {"openout_any": "p", "openin_any": "a"}
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
@@ -95,6 +96,7 @@ _FORMAT_NAME = re.compile(r"[a-z0-9_]+([+-][a-z0-9_]+)*")
 _TEX_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-latex-extra", "conda": "texlive-core"}
 _TEX_TOOL_INSTALL = {"brew": "--cask mactex-no-gui", "apt": "texlive-binaries", "conda": "texlive-core"}
 _LATEX_ERROR = re.compile(r"^(.+?):(\d+): (.*)$")
+LATEX_DETAIL_CHARS = 500  # of TeX's messages in a failed compile's error
 _LATEX_STOP = re.compile(r"^(! |\*\*\* )")  # what TeX says when it stops without a file:line: error
 
 
@@ -421,6 +423,19 @@ def _latex_log(tex: Path, workspace: Path) -> tuple[list[LatexError], int, list[
     return errors, warnings, stops
 
 
+def _latex_detail(errors: list[LatexError], stops: list[str]) -> str:
+    """What a failed compile's error says: TeX's own ``!`` and ``***`` lines first (they say why it
+    stopped, such as a file that was not found), then the file:line: errors, each once, in at most
+    LATEX_DETAIL_CHARS characters (and a count of the rest)."""
+    parts = list(dict.fromkeys([*stops, *(f"{e['file']}:{e['line']}: {e['message']}" for e in errors)]))
+    shown: list[str] = []
+    for part in parts:
+        if shown and len("; ".join([*shown, part])) > LATEX_DETAIL_CHARS:
+            return "; ".join(shown) + f"; ... ({len(parts) - len(shown)} more in the .log file)"
+        shown.append(part[:LATEX_DETAIL_CHARS])
+    return "; ".join(shown) or "see the .log file next to the source"
+
+
 async def _tex(argv: list[str], context: ToolContext, cwd: Path) -> dict[str, Any]:
     result = await run_process(argv, cwd, context.shell_timeout, env=_TEX_ENV)
     if result["timed_out"]:
@@ -440,15 +455,18 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
     tool and ``none`` skips it. No program runs through a shell, shell escape is off and biber reads
     no ``biber.conf``. With ``pdflatex`` and ``xelatex``, TeX may not write outside the workspace nor
-    any path with a dot name in it (it runs with ``openout_any=p``). With ``lualatex`` neither holds:
-    a document's Lua code (``\\directlua``) can write wherever the user can, for example with
-    ``io.output`` or ``os.tmpdir``. Every engine can read any file the user can, and biber fetches any
-    remote bibliography the document names (``\\addbibresource[location=remote]``) without the address
-    checks of the web tools. TeX may write any file in the document's folder or below it, so before
-    compiling, that folder is searched, with every folder of the workspace a link there leads to, and
-    the compile is refused if any link found leads out of the workspace or cannot be followed (a loop
-    of links), if a folder cannot be listed, or if the search passes 200 000 files and folders.
-    Folders (not links) whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
+    to any name with a part that starts with a dot, relative to the document's folder (such as
+    ``.hidden``, ``sub/.x`` or ``../x``; a leading ``./`` is allowed; it runs with ``openout_any=p``);
+    a document in a dot folder, such as ``.scratch/p/q.tex``, is compiled and written there as usual.
+    With ``lualatex`` neither holds: a document's Lua code (``\\directlua``) can write wherever the
+    user can, for example with ``io.output`` or ``os.tmpdir``. Every engine can read any file the user
+    can, and biber fetches any remote bibliography the document names
+    (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
+    write any file in the document's folder or below it, so before compiling, that folder is searched,
+    with every folder of the workspace a link there leads to, and the compile is refused if any link
+    found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
+    listed or entered, or if the search passes 200 000 files and folders. Folders (not links) below
+    the document's folder whose names start with a dot (``.venv``, ``.scratch``, ``.git``) are not
     searched, which is sound for ``pdflatex`` and ``xelatex`` only, as TeX writes nothing inside them.
     The search is the same for ``lualatex``, where it still stops TeX's own writes going through a link
     by accident, but not a document's Lua code, which can write anywhere the user can, through links
@@ -508,9 +526,8 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         await _tex(run, context, cwd)  # and one to settle references
     errors, warnings, stops = _latex_log(tex, context.workspace)
     if not pdf.exists():
-        detail = "; ".join([f"{e['file']}:{e['line']}: {e['message']}" for e in errors[:3]]
-                           or stops[:3]) or "see the .log file next to the source"
-        raise ToolError(f"LaTeX produced no PDF for {path} ({detail}): fix the errors and compile again")
+        raise ToolError(f"LaTeX produced no PDF for {path} ({_latex_detail(errors, stops)}): fix the "
+                        "errors and compile again")
     return {"pdf": str(pdf.relative_to(context.workspace.resolve())), "errors": errors,
             "warnings": warnings}
 
