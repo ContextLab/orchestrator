@@ -553,7 +553,7 @@ def test_compile_latex_refuses_a_link_at_a_name_it_writes(ctx, tmp_path, planted
     with pytest.raises(ToolError) as e:
         call(ctx, "compile_latex", path="q.tex")
     print(e.value)
-    assert planted in str(e.value) and "delete" in str(e.value)
+    assert planted in str(e.value) and "remove the link" in str(e.value)
     assert outside.read_text() == "keep me\n"
     assert (ctx.workspace / planted).is_symlink(), "the link is left for the user to remove"
 
@@ -627,6 +627,77 @@ def test_compile_latex_searches_a_linked_folder_in_the_workspace(ctx, tmp_path):
     print(e.value)
     assert "library/notes.txt" in str(e.value) and "outside the workspace" in str(e.value)
     assert outside.read_text() == "keep me\n"
+
+
+@pytest.mark.parametrize("loop", [["x"], ["a", "b"]])
+def test_compile_latex_refuses_a_loop_of_links(ctx, loop):
+    """A link that leads to itself (x -> x) or a pair that lead to each other (a -> b -> a): Python 3.11
+    and 3.12 raise RuntimeError from Path.resolve() on these, later versions do not; either way the
+    compile is refused with a ToolError that names the link."""
+    need("pdflatex", NEEDS_TEX)
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    for name, to in zip(loop, loop[1:] + loop[:1]):
+        (ctx.workspace / name).symlink_to(ctx.workspace / to)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert any(f"{name} is a link that cannot be followed" in str(e.value) for name in loop)
+    assert not (ctx.workspace / "q.pdf").exists()
+
+
+def test_compile_latex_compiles_next_to_a_virtual_environment(ctx, tmp_path):
+    """A real venv at <workspace>/.venv (its python links out of the workspace) and python_env's under
+    .scratch: TeX refuses to write any path with a dot name in it, so the search skips them and a
+    document at the workspace root compiles. A non-dot link to such a folder is still searched, and a
+    non-dot link out of the workspace is still refused."""
+    import venv
+
+    need("pdflatex", NEEDS_TEX)
+    venv.create(ctx.workspace / ".venv", symlinks=True)
+    venv.create(ctx.workspace / ".scratch" / "run" / "venv-x", symlinks=True)
+    python = next((ctx.workspace / ".venv" / "bin").glob("python3*"))
+    assert python.is_symlink() and ctx.workspace not in python.resolve().parents
+    (ctx.workspace / "q.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
+    assert call(ctx, "compile_latex", path="q.tex")["pdf"] == "q.pdf"
+
+    (ctx.workspace / "env").symlink_to(ctx.workspace / ".venv")
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert ".venv/bin/" in str(e.value) and "outside the workspace" in str(e.value)
+    (ctx.workspace / "env").unlink()
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    (ctx.workspace / "notes.txt").symlink_to(outside)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    message = str(e.value)
+    assert "notes.txt is a link to" in message and "outside the workspace" in message
+    assert "folder of their own" in message and "delete" not in message
+
+
+@pytest.mark.parametrize("target", [".hidden.txt", ".out/x.txt", "sub/.h/x.txt"])
+def test_tex_writes_no_dot_path(ctx, tmp_path, monkeypatch, target):
+    """The search skips dot names because TeX refuses to write them: compile_latex runs TeX with
+    openout_any=p whatever the user's environment says (here openout_any=a), so a document that opens
+    a dot file, or a file in a dot folder, for writing writes nothing, even through a dot link that
+    leads out of the workspace."""
+    need("pdflatex", NEEDS_TEX)
+    monkeypatch.setenv("openout_any", "a")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / ".hidden.txt").symlink_to(outside / "hidden.txt")
+    (ctx.workspace / ".out").symlink_to(outside)
+    (ctx.workspace / "sub" / ".h").mkdir(parents=True)
+    (ctx.workspace / "q.tex").write_text(
+        f"\\documentclass{{article}}\n\\newwrite\\f\n\\immediate\\openout\\f={target}\n"
+        "\\immediate\\write\\f{written}\n\\immediate\\closeout\\f\n\\begin{document}x\\end{document}\n")
+    with pytest.raises(ToolError, match="write on file") as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert list(outside.iterdir()) == [] and list((ctx.workspace / "sub" / ".h").iterdir()) == []
 
 
 def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):

@@ -83,7 +83,9 @@ TABLE_SUFFIXES = (".csv", ".tsv", ".xlsx", ".parquet")
 LATEX_ENGINES = ("pdflatex", "xelatex", "lualatex")
 BIBLIOGRAPHY_MODES = ("auto", "bibtex", "biber", "none")
 MAX_LATEX_FOLDER_ENTRIES = 20_000  # files and folders checked for links before a compile
-_TEX_ENV = {"openout_any": "p"}  # TeX may not write outside the working folder (it can still read files)
+# TeX may not write outside the working folder nor any path with a dot name in it (openout_any=p);
+# it may read any file (openin_any=a); set here, so the user's environment cannot change them
+_TEX_ENV = {"openout_any": "p", "openin_any": "a"}
 _FORMAT_ALIASES = {"md": "markdown", "tex": "latex", "htm": "html", "txt": "plain"}
 _TEX_FLAGS = ["-no-shell-escape", "-interaction=nonstopmode", "-file-line-error"]
 # a .tex name TeX reads as a file name: its command line is TeX input, so \, %, quotes and the like
@@ -430,9 +432,12 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
     (``\\addbibresource[location=remote]``) without the address checks of the web tools. TeX may
     write any file in the document's folder or below it, so before compiling, that folder is searched,
     with every folder of the workspace a link there leads to, and the compile is refused if any link
-    found leads out of the workspace, if a folder cannot be listed, or if the search passes 20 000
-    files and folders. Links that stay in the workspace are allowed, and the compile can overwrite
-    the files they reach. Not covered: a link made after the search (while the compile runs, say,
+    found leads out of the workspace or cannot be followed (a loop of links), if a folder cannot be
+    listed, or if the search passes 20 000 files and folders. Files and folders whose names start
+    with a dot (``.venv``, ``.scratch``) are skipped, and so is everything in them: TeX is run with
+    ``openout_any=p`` and so writes no path with such a name in it. A folder that a link without a
+    dot leads to is still searched, whatever its own name. Links that stay in the workspace are
+    allowed, and the compile can overwrite the files they reach. Not covered: a link made after the search (while the compile runs, say,
     by another process) and hard links, which look like ordinary files. The file name may use only
     letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
@@ -484,10 +489,11 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
 
 
 def _refuse_links_out(folder: Path, workspace: Path) -> None:
-    """Refuse a link under ``folder`` that leads out of the workspace: TeX may write any name in the
-    folder or below it, and would write through the link. A link to a folder in the workspace is
-    searched too (each folder once); a folder that cannot be listed is refused, and so is a search
-    of over MAX_LATEX_FOLDER_ENTRIES entries."""
+    """Refuse a link under ``folder`` that leads out of the workspace or cannot be followed: TeX may
+    write any name in the folder or below it, and would write through the link. A link to a folder in
+    the workspace is searched too (each folder once); a folder that cannot be listed is refused, and
+    so is a search of over MAX_LATEX_FOLDER_ENTRIES entries. Dot names are skipped: TeX writes no
+    path that has one (openout_any=p in _TEX_ENV)."""
     seen, visited, pending = 0, set(), [folder.resolve()]
     while pending:
         top = pending.pop()
@@ -501,6 +507,8 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
                             "cannot be checked for links: make it readable, or move it out of the "
                             "document's folder") from None
         for entry in entries:
+            if entry.name.startswith("."):
+                continue
             seen += 1
             if seen > MAX_LATEX_FOLDER_ENTRIES:
                 raise ToolError(f"the folder of the document holds over {MAX_LATEX_FOLDER_ENTRIES} files "
@@ -508,11 +516,21 @@ def _refuse_links_out(folder: Path, workspace: Path) -> None:
                                 "files into a folder of their own")
             path = Path(entry.path)
             if entry.is_symlink():
-                target = path.resolve()
+                try:  # Python 3.11 and 3.12 raise RuntimeError on a loop; later ones return a link
+                    target = path.resolve()
+                    loop = target.is_symlink()
+                except (RuntimeError, OSError):
+                    loop = True
+                if loop:
+                    raise ToolError(f"{path.relative_to(workspace)} is a link that cannot be followed (a "
+                                    "loop of links), so where the compile could write through it cannot "
+                                    "be checked: move the document and its files into a folder of their "
+                                    "own, or remove the link, and compile again")
                 if target != workspace and workspace not in target.parents:
-                    raise ToolError(f"{path.relative_to(workspace)} is a link to a place outside the "
-                                    "workspace, which the compile could write through: delete it (or "
-                                    "copy what it points to into the workspace) and compile again")
+                    raise ToolError(f"{path.relative_to(workspace)} is a link to {target}, outside the "
+                                    "workspace, which the compile could write through: move the document "
+                                    "and its files into a folder of their own, or remove the link, and "
+                                    "compile again")
                 if target.is_dir():
                     pending.append(target)
             elif entry.is_dir(follow_symlinks=False):
