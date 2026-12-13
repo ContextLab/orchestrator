@@ -821,6 +821,56 @@ def test_lualatex_lua_code_writes_only_where_tex_may(ctx, tmp_path, where):
     assert sorted(p.name for p in outside.iterdir()) == (["xremove", "xtouch"] if real == outside else [])
 
 
+@pytest.mark.parametrize("where", ["OUTSIDE", ".git", "plain/../..", "plain"])
+def test_lualatex_lua_code_cannot_move_its_working_folder_out_of_reach(ctx, tmp_path, where):
+    """TeX checks write paths relative to the working folder, and lfs.chdir could move it. Probed with
+    the real engine under compile_latex's flags and environment: lfs.chdir to a folder outside the
+    workspace, to a real dot folder, or out again through .. returns nil and leaves the folder where it
+    was, so io.open, os.rename and os.remove on plain names then act in the document's folder (they
+    find no src or xremove there and do nothing). The control, lfs.chdir("plain"), is allowed, and
+    the writes land in plain (a searched folder); the compile then fails, as TeX looks for its .aux
+    there too. From plain, lfs.chdir("../..") (out of the workspace) returns nil as well."""
+    need("lualatex", "lualatex is not installed: brew install --cask mactex-no-gui")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ctx.workspace / ".git").mkdir()
+    (ctx.workspace / "plain").mkdir()
+    folders = [outside, ctx.workspace / ".git", ctx.workspace / "plain", tmp_path]
+    for folder in folders:
+        (folder / "xremove").write_text("keep")
+        (folder / "src").write_text("s")
+    target = str(outside) if where == "OUTSIDE" else where
+    steps = (['lfs.chdir("plain")', 'lfs.chdir("../..")'] if where == "plain/../.."
+             else [f'lfs.chdir("{target}")'])
+    lua = ("local r = {} " + " ".join(f"table.insert(r, tostring({c}))" for c in steps)
+           + ' texio.write_nl("CHDIR " .. table.concat(r, " ")) '
+           'pcall(function() local f = io.open("xopen", "w"); f:write("x"); f:close() end) '
+           'pcall(function() os.rename("src", "xrename") end) pcall(function() os.remove("xremove") end)')
+    (ctx.workspace / "q.tex").write_text(
+        "\\documentclass{article}\\begin{document}\\directlua{" + lua + "}x\\end{document}\n")
+    try:
+        print(call(ctx, "compile_latex", path="q.tex", engine="lualatex"))
+    except ToolError as e:
+        print(e)
+        assert where.startswith("plain"), "only a chdir that was allowed breaks the compile"
+    log = next(line for line in (ctx.workspace / "q.log").read_text(errors="replace").splitlines()
+               if line.startswith("CHDIR")).split("[")[0].strip()  # the page number may follow
+    print(where, log)
+    landed = {f.name: [n for n in ("xopen", "xrename") if (f / n).exists()] + (
+        [] if (f / "xremove").exists() else ["xremove"]) for f in folders}
+    print(landed)
+    if where == "plain":
+        assert log == "CHDIR true"
+        assert landed == {"outside": [], ".git": [], "plain": ["xopen", "xrename", "xremove"],
+                          tmp_path.name: []}
+    else:
+        assert log == ("CHDIR true nil" if where == "plain/../.." else "CHDIR nil")
+        expected = {f.name: [] for f in folders}
+        if where == "plain/../..":  # the first chdir worked: the writes land in plain
+            expected["plain"] = ["xopen", "xrename", "xremove"]
+        assert landed == expected
+
+
 def test_compile_latex_refuses_a_folder_it_cannot_list(ctx):
     need("pdflatex", NEEDS_TEX)
     locked = ctx.workspace / "locked"
