@@ -228,6 +228,25 @@ def test_convert_document_takes_only_format_names(ctx, to):
     assert call(ctx, "convert_document", path="in.md", to="gfm+smart", output="ok.md")
 
 
+@pytest.mark.parametrize("to", ["HTML", "Docx", "MD"])
+def test_convert_document_takes_format_names_in_any_case(ctx, to):
+    """pandoc reads -t values in any case; so does the tool."""
+    need("pandoc", NEEDS_PANDOC)
+    (ctx.workspace / "in.md").write_text("# Title\n\nHello **world**.\n")
+    out = call(ctx, "convert_document", path="in.md", to=to, output=f"out.{to.lower()}")
+    print(out, (ctx.workspace / out["output"]).stat().st_size)
+    assert (ctx.workspace / out["output"]).stat().st_size > 0
+
+
+def test_a_refused_format_leaves_no_output_folder(ctx):
+    need("pandoc", NEEDS_PANDOC)
+    (ctx.workspace / "in.md").write_text("hi")
+    with pytest.raises(ToolError, match=r"is not a pandoc output format name"):
+        call(ctx, "convert_document", path="in.md", to="evil.lua", output="new/folder/out.txt")
+    print(sorted(p.name for p in ctx.workspace.iterdir()))
+    assert not (ctx.workspace / "new").exists()
+
+
 def test_convert_document_does_not_read_files_outside_the_input(ctx, tmp_path):
     need("pandoc", NEEDS_PANDOC)
     secret = tmp_path / "secret.txt"
@@ -453,7 +472,8 @@ def test_compile_latex_runs_makeindex_for_an_index(ctx):
 
 def test_compile_latex_runs_no_command_named_by_a_file_the_document_writes(ctx):
     """An ordinarily named document writes an index file whose name holds a backtick command; a
-    build tool that puts such names into a shell command line (as latexmk did) would run it."""
+    build tool that puts such names into a shell command line would run it (latexmk, which
+    compile_latex used in earlier versions, did)."""
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / "doc.tex").write_text(
         "\\documentclass{article}\n\\newwrite\\f\n"
@@ -472,7 +492,8 @@ def test_compile_latex_runs_no_command_named_by_a_file_the_document_writes(ctx):
                                   "a\nb.tex"])
 def test_compile_latex_refuses_file_names_a_shell_would_read(ctx, name):
     """TeX reads its command line as TeX input; a name with these characters could be read as
-    something other than a file name (latexmk, used before, also ran a backtick command in it)."""
+    something other than a file name (latexmk, which compile_latex used in earlier versions, also
+    ran a backtick command in it)."""
     need("pdflatex", NEEDS_TEX)
     (ctx.workspace / name).write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
     with pytest.raises(ToolError, match=r"rename the file"):
@@ -503,6 +524,26 @@ def test_compile_latex_cannot_write_outside_the_workspace(ctx, tmp_path):
     with pytest.raises(ToolError, match="write on file"):
         call(ctx, "compile_latex", path="w.tex")
     assert not target.exists()
+
+
+@pytest.mark.parametrize("planted", ["q.aux", "q.ind", "q.log", "q.pdf"])
+def test_compile_latex_refuses_a_link_at_a_name_it_writes(ctx, tmp_path, planted):
+    """The engine and the helpers write <stem>.aux, .ind, .bbl ... in the document's folder; a link
+    planted at one of those names would send the write to the file it points to."""
+    need("pdflatex", NEEDS_TEX)
+    need("makeindex", NEEDS_TEX)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    (ctx.workspace / "q.tex").write_text(
+        "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n"
+        "Zebras\\index{zebra}.\n\\printindex\n\\end{document}\n")
+    (ctx.workspace / planted).symlink_to(outside)
+    with pytest.raises(ToolError) as e:
+        call(ctx, "compile_latex", path="q.tex")
+    print(e.value)
+    assert planted in str(e.value) and "delete" in str(e.value)
+    assert outside.read_text() == "keep me\n"
+    assert (ctx.workspace / planted).is_symlink(), "the link is left for the user to remove"
 
 
 def test_compile_latex_errors(ctx):

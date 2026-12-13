@@ -37,6 +37,20 @@ def register_secret(name: str, value: str) -> None:
     _REGISTERED[name] = value
 
 
+# ordinary variables a value may be taken from: not hidden, or every home path would be [redacted:HOME]
+# (and every locale variable, LC_*)
+NOT_SECRET = frozenset({"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR",
+                        "TEMP", "TMP", "TERM", "HOSTNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                        "XDG_DATA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX"})
+
+
+def register_env_secret(name: str, value: str) -> None:
+    """Register the value of environment variable ``name``, which a tool sent somewhere, as a secret,
+    unless the variable is an ordinary one (NOT_SECRET or LC_*)."""
+    if name not in NOT_SECRET and not name.startswith("LC_"):
+        register_secret(name, value)
+
+
 def secrets_in_environment() -> list[tuple[str, str]]:
     """(name, value) of each environment variable whose name ends in _KEY, _TOKEN or _SECRET, and of
     each registered secret, whose value has at least 8 characters; longest values first, so a value

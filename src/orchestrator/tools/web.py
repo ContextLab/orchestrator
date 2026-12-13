@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from .._lazy import lazy_import
-from ..runlog import redact, register_secret, secrets_in_environment
+from ..runlog import redact, register_env_secret, secrets_in_environment
 from .core import MAX_OUTPUT_CHARS, ToolContext, ToolError, _truncate, part_file, tool_from_function
 from .documents import html_text_to_markdown
 
@@ -216,8 +216,9 @@ class WebFetchResult(TypedDict):
 
 async def web_fetch(url: str, format: str = "text", *, context: ToolContext) -> WebFetchResult:
     """Fetch a web page and return it. ``format`` is ``text`` (readable text, the default),
-    ``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read, and its
-    text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
+    ``markdown`` or ``html`` (the page's source). At most the first 10 MB of the page is read,
+    counted after a gzip or deflate body is decoded; a page sent in any other content encoding is
+    refused. Its text is capped at 40 000 characters. Link-local and cloud-metadata addresses are refused;
     localhost and private network addresses are reachable."""
     from bs4 import BeautifulSoup
 
@@ -333,7 +334,8 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
 
 def _substitute_env(headers: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
     """Header values with ``$NAME`` and ``${NAME}`` replaced from the environment, and the names of the
-    headers that were changed. Each value used is registered as a secret, so it never reaches the run
+    headers that were changed. Each value used (other than that of an ordinary variable such as
+    ``HOME``, see runlog.register_env_secret) is registered as a secret, so it never reaches the run
     record. A value with a control character (a trailing newline, say) is refused: it could inject
     headers, and the HTTP library would put it in its error message."""
     def replace(match: re.Match[str]) -> str:
@@ -345,7 +347,7 @@ def _substitute_env(headers: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
         if any(ord(c) < 32 or ord(c) == 127 for c in value):
             raise ToolError(f"environment variable {name} holds a control character (a newline, "
                             "say): remove it, e.g. strip the trailing newline of a key read from a file")
-        register_secret(name, value)
+        register_env_secret(name, value)
         return value
 
     out, changed = {}, set()

@@ -202,11 +202,11 @@ async def convert_document(path: str, to: str, output: str, *, context: ToolCont
     if to.lower().lstrip(".") in ("pdf", "beamer") or dst.suffix.lower() == ".pdf":
         raise ToolError(f"cannot make a PDF (to={to}, output={output}): "
                         "use markdown_to_pdf to make a PDF from Markdown")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fmt = _FORMAT_ALIASES.get(to.lower(), to)
+    fmt = _FORMAT_ALIASES.get(to.lower(), to.lower())
     if not _FORMAT_NAME.fullmatch(fmt):
         raise ToolError(f"'{to}' is not a pandoc output format name: use one such as docx, html, "
                         "markdown or gfm+smart (`pandoc --list-output-formats`)")
+    dst.parent.mkdir(parents=True, exist_ok=True)
     result = await run_process([pandoc, "--sandbox", str(src), "-t", fmt, "-o", str(dst)],
                                context.workspace, context.shell_timeout)
     _check(result, f"pandoc could not convert {path} to {to}",
@@ -417,12 +417,19 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
                         context: ToolContext) -> CompileLatexResult:
     """Compile a ``.tex`` file in the workspace to a PDF next to it (auxiliary files stay there too).
 
-    ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs, then bibtex (or biber if
-    the document uses biblatex) when it cites and makeindex when it makes an index, then the engine
-    twice more. ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
+    ``engine`` is ``pdflatex``, ``xelatex`` or ``lualatex``. The engine runs once; if that pass
+    reports errors, nothing more runs. Otherwise bibtex (or biber if the document uses biblatex) runs
+    when it cites and makeindex when it makes an index; if either ran, the engine runs again to read
+    their output, and then once more to settle references (two engine passes without them, three
+    with them). ``bibliography`` (``auto``, ``bibtex``, ``biber`` or ``none``) picks the bibliography
     tool and ``none`` skips it. No program runs through a shell, shell escape is off, biber reads no
     ``biber.conf`` and TeX may not write outside the workspace, but it can read any file the user
-    can. The file name may use only letters, digits, spaces and ``. _ + -``.
+    can, and biber fetches any remote bibliography the document names
+    (``\\addbibresource[location=remote]``) without the address checks of the web tools. If a file
+    next to the document named like it (``paper.aux``, ``paper.bbl`` ... for ``paper.tex``) is a
+    link, the compile is refused; TeX can still write through a link elsewhere in the document's
+    folder or below it when the document writes to that name (``\\include{ch1}`` writes
+    ``ch1.aux``). The file name may use only letters, digits, spaces and ``. _ + -``.
     Returns the PDF's path, the errors as ``{file, line, message}`` and the number of warnings; a
     compile with errors can still give a PDF, but a PDF-less one raises."""
     if engine not in LATEX_ENGINES:
@@ -435,6 +442,10 @@ async def compile_latex(path: str, engine: str = "pdflatex", bibliography: str =
         raise ToolError(f"the file name {tex.name!r} has characters TeX would not read as a file name "
                         "(only letters, digits, spaces and . _ + - are allowed): rename the file and "
                         "compile again")
+    for link in sorted(tex.parent.glob(f"{tex.stem}.*")):
+        if link.is_symlink() and link.name != tex.name:
+            raise ToolError(f"{link.relative_to(context.workspace.resolve())} is a link, and the compile "
+                            "writes files with this name: delete it and compile again")
     pdf = tex.with_suffix(".pdf")
     pdf.unlink(missing_ok=True)  # a PDF left by an earlier compile must not pass for this one
     tex.with_suffix(".log").unlink(missing_ok=True)

@@ -42,7 +42,8 @@ async def ask_model(prompt: str, model: str | None = None, system: str | None = 
     ``provider:model`` (``anthropic:claude-haiku-5-5``, ``lmstudio:qwen3``) and uses the providers
     configured for the pipeline; the default is the model of the agent step calling this tool. The
     model sees only ``prompt`` and the optional ``system`` text (not the step's conversation) and has
-    no tools. ``text`` is cut to 20000 characters. Each call may cost money on a paid provider."""
+    no tools. ``text`` is cut to 20000 characters. Each call may cost money on a paid provider; its
+    tokens count in the run's totals."""
     model = model or context.model
     if not model:
         raise ToolError("no model to ask: pass model as provider:model, such as anthropic:claude-haiku-5-5 "
@@ -111,6 +112,9 @@ def _file_chunks(context: ToolContext, paths: list[str]) -> list[dict[str, str]]
                     raise ToolError(f"{given} is not UTF-8 text: convert it to text first "
                                     "(read_pdf, read_docx ...)") from None
                 continue
+            except OSError as exc:
+                raise ToolError(f"{rel} cannot be read ({exc.strerror}): check its permissions, or "
+                                "leave it out of paths") from None
             found += [{"path": rel, "chunk": chunk} for chunk in _chunks(text)]
             if len(found) > MAX_CHUNKS:
                 raise ToolError(f"{', '.join(paths)} make over {MAX_CHUNKS} chunks, the limit: index "

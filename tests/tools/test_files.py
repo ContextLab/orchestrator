@@ -87,16 +87,24 @@ def test_read_output_is_capped(ctx):
     result = call(ctx, "read_file", path="big.txt")
     print(result["content"][-200:])
     assert len(result["content"]) < 21_000 and result["truncated"] is True
-    assert "start_line" in result["content"][-200:] and result["total_lines"] == 1
+    assert "line 1 alone is longer than 20000 characters" in result["content"][-300:]
+    assert result["total_lines"] == 1
 
 
 def test_a_range_that_ends_on_a_long_line_says_it_was_cut(ctx):
+    """The note names a way on that works: a start_line that returns new text, or, for a line longer
+    than the limit by itself, that read_file cannot return the rest of it."""
     write(ctx, "long.txt", "a\n" + "x" * 30000 + "\nlast\n")
+    first = call(ctx, "read_file", path="long.txt")
+    print(first["content"][-200:])
+    assert first["truncated"] is True and "read on with start_line 2" in first["content"][-200:]
     result = call(ctx, "read_file", path="long.txt", start_line=2, end_line=2)
-    print(result["content"][-200:], result["truncated"], result["total_lines"])
+    print(result["content"][-300:], result["truncated"], result["total_lines"])
     assert result["truncated"] is True and result["total_lines"] == 3
     assert result["content"].startswith("x" * 20000)
-    assert "read on with start_line 2" in result["content"][-200:]
+    assert "read on with start_line" not in result["content"], "start_line 2 would return the same text"
+    assert "line 2 alone is longer than 20000 characters" in result["content"][-300:]
+    assert "read_file cannot return the rest of it" in result["content"][-300:]
     whole = call(ctx, "read_file", path="long.txt", start_line=3, end_line=3)
     assert whole == {"path": "long.txt", "content": "last\n", "total_lines": 3, "truncated": False}
 

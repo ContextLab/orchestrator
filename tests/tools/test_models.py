@@ -214,8 +214,10 @@ def test_embed_index_stops_reading_once_over_the_chunk_cap(ctx):
     sentinel.write_text("never read")
     os.chmod(sentinel, 0)
     try:
-        with pytest.raises(PermissionError):  # what reading past the cap would run into
+        # what reading past the cap would run into
+        with pytest.raises(ToolError, match=r"^many/zzzz.txt cannot be read \(.*\): ") as e:
             _file_chunks(ctx, ["many/zzzz.txt"])
+        print(e.value)
         began = time.monotonic()
         with pytest.raises(ToolError, match=r"over 10000 chunks, the limit: index fewer or smaller files"):
             call(ctx, "embed_index", paths=["many"])

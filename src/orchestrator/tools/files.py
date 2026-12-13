@@ -97,7 +97,8 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     ``start_line`` and ``end_line`` (1-based, inclusive) select a range; leave them out for the whole
     file. ``total_lines`` is the number of lines in the file. At most 20,000 characters are returned;
     ``truncated`` is true when the selection was longer, and the content then ends with a note
-    saying which line to read on from."""
+    saying which line to read on from; when the first selected line alone is longer than the limit,
+    the note says so, as read_file cannot return the rest of that line."""
     p = _existing_file(context, path)
     start = 1 if start_line is None else start_line
     if start < 1:
@@ -135,7 +136,10 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     if truncated:
         line = start + content.count("\n")
         content += (f"\n... [truncated at {MAX_OUTPUT_CHARS} characters: read on with start_line "
-                    f"{line}] ...")
+                    f"{line}] ..." if line > start else
+                    f"\n... [truncated: line {line} alone is longer than {MAX_OUTPUT_CHARS} characters "
+                    "and read_file cannot return the rest of it; shell or run_python, where the step "
+                    "has them, can read it in pieces] ...")
     return {"path": path, "content": content, "total_lines": total, "truncated": truncated}
 
 

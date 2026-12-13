@@ -312,8 +312,74 @@ def test_browser_refuses_content_after_a_redirect_to_a_refused_address(tmp_path,
     assert str(exc.value).startswith("::1 is a link-local or cloud-metadata address")
 
 
+class _Unlocks(http.server.BaseHTTPRequestHandler):
+    """For the screenshot test, on 127.0.0.1. /start is a page with a field: when a screenshot hides
+    the field's caret (Playwright sets its style), the page adds a frame that is redirected to the
+    [::1] server and starts loading a font that /held-font keeps back until /release is asked for.
+    The screenshot waits for that font, so the frame is at [::1] by the time it is taken."""
+
+    v6_port = 0
+    seen: list
+    released: threading.Event
+
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, status: int, body: bytes = b"", content_type: str = "text/html", **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        type(self).seen.append(self.path)
+        if self.path == "/start":
+            return self._reply(200, (
+                b"<html><head><title>start</title></head><body><input id=i>"
+                b"<script>const i = document.getElementById('i');"
+                b"new MutationObserver((_, observer) => { observer.disconnect();"
+                b" const face = new FontFace('held', 'url(/held-font)'); document.fonts.add(face);"
+                b" face.load().catch(() => {});"
+                b" document.body.appendChild(Object.assign(document.createElement('iframe'),"
+                b" {src: '/to-v6'})); }).observe(i, {attributes: true, attributeFilter: ['style']});"
+                b"</script></body></html>"))
+        if self.path == "/to-v6":
+            return self._reply(302, Location=f"http://[::1]:{self.v6_port}/framed")
+        if self.path == "/held-font":
+            type(self).released.wait(15)
+            return self._reply(200, b"not really a font", "font/woff2")
+        if self.path == "/release":
+            type(self).released.set()
+            return self._reply(200, b"ok", "text/plain")
+        return self._reply(404)
+
+
+class _Framed(http.server.BaseHTTPRequestHandler):
+    """On [::1]: a page that, once it runs, asks the 127.0.0.1 server to let the font through."""
+
+    v4_port = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = (f"<html><body>framed<script>fetch('http://127.0.0.1:{self.v4_port}/release',"
+                "{mode: 'no-cors'})</script></body></html>").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 def test_a_refused_screenshot_leaves_an_existing_file_as_it_was(tmp_path, server, monkeypatch):
-    """The screenshot is held in memory and written only once every check has passed."""
+    """The page passes the check before the screenshot and is refused only by the check after it (a
+    frame redirected to [::1], blocked here, arrives while the screenshot is taken): the screenshot
+    is held in memory and written only once every check has passed, so the file already there is
+    left as it was and no other file is left behind."""
     import ipaddress
     import socket
 
@@ -324,8 +390,13 @@ def test_a_refused_screenshot_leaves_an_existing_file_as_it_was(tmp_path, server
     class _V6(http.server.ThreadingHTTPServer):
         address_family = socket.AF_INET6
 
-    v6 = _V6(("::1", 0), _Echo)
-    threading.Thread(target=v6.serve_forever, daemon=True).start()
+    v4_handler = type("Unlocks", (_Unlocks,), {"seen": [], "released": threading.Event()})
+    v4 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), v4_handler)
+    v6_handler = type("Framed", (_Framed,), {"v4_port": v4.server_port})
+    v6 = _V6(("::1", 0), v6_handler)
+    v4_handler.v6_port = v6.server_port
+    for srv in (v4, v6):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
     ctx = ToolContext(tmp_path, fetch_timeout=10)
     (tmp_path / "shot.png").write_bytes(b"an older screenshot")
 
@@ -337,14 +408,19 @@ def test_a_refused_screenshot_leaves_an_existing_file_as_it_was(tmp_path, server
 
     monkeypatch.setattr(web, "_BLOCKED_NETWORKS", [*web._BLOCKED_NETWORKS, ipaddress.ip_network("::1/128")])
     try:
-        with pytest.raises(ToolError, match=r"^::1 is a link-local or cloud-metadata address"):
-            asyncio.run(scenario(f"{server}/to-ipv6-loopback?port={v6.server_port}"))
+        with pytest.raises(ToolError, match=r"^::1 is a link-local or cloud-metadata address") as refused:
+            asyncio.run(scenario(f"http://127.0.0.1:{v4.server_port}/start"))
+        print(refused.value, v4_handler.seen, sep="\n")
+        assert v4_handler.seen[:1] == ["/start"] and "/held-font" in v4_handler.seen, \
+            "the screenshot was being taken, so the check before it had passed"
+        assert v4_handler.released.is_set(), "the [::1] frame was loaded before the screenshot was taken"
         assert (tmp_path / "shot.png").read_bytes() == b"an older screenshot"
         assert [p.name for p in tmp_path.iterdir()] == ["shot.png"], "no part file is left behind"
         written = asyncio.run(scenario(f"{server}/page"))
     finally:
-        v6.shutdown()
-        v6.server_close()
+        for srv in (v4, v6):
+            srv.shutdown()
+            srv.server_close()
     print(written)
     assert written["screenshot"] == "shot.png"
     assert (tmp_path / "shot.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
@@ -458,6 +534,18 @@ def test_http_request_substitutes_env_and_redacts_the_echo(ctx, server, monkeypa
     print(result)
     assert "s3cret-value-12345" not in json.dumps(result), "the server echoed it; it must not reach the model"
     assert result["json"]["headers"]["Authorization"] == "Bearer [redacted:WEBTEST_CREDENTIAL]"
+
+
+@pytest.mark.parametrize("name, value", [("HOME", "/home/folder-of-the-test"), ("USER", "user-of-the-test"),
+                                         ("LC_TIME", "en_GB.UTF-8"), ("LC_MESSAGES", "de_DE.UTF-8")])
+def test_http_request_does_not_hide_ordinary_variables(ctx, server, monkeypatch, name, value):
+    """$HOME, $USER and the LC_* locale variables are not secrets: hiding them would turn every home
+    path in the record into [redacted:HOME] (the rule MCP env: values follow too)."""
+    monkeypatch.setenv(name, value)
+    result = asyncio.run(call(ctx, "http_request", method="GET", url=f"{server}/x",
+                              headers=json.dumps({"X-Ordinary": f"${name}/x"})))
+    print(result["json"]["headers"])
+    assert result["json"]["headers"]["X-Ordinary"] == f"{value}/x"
 
 
 def test_http_request_missing_env_var_is_an_error(ctx, server, monkeypatch):
