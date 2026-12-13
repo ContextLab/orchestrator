@@ -173,7 +173,8 @@ def test_close_kills_process_without_its_own_session(ctx):
 def test_kill_process_group_takes_a_leader_that_has_exited_but_is_not_reaped():
     """report_pdf's pandoc can exit just as its time runs out: on macOS, os.killpg on a group whose
     leader is a zombie raises PermissionError. The shared helper (run_process uses it, for report_pdf too)
-    must not raise, for a group leader and for a process that leads no group."""
+    must not raise, for a group leader and for a process that leads no group. ps shows a zombie as
+    ``Z`` on macOS and as ``Z`` plus flags on Linux (``Zs`` for a session leader)."""
     import subprocess
 
     from orchestrator.tools.core import kill_process_group
@@ -181,8 +182,8 @@ def test_kill_process_group_takes_a_leader_that_has_exited_but_is_not_reaped():
     for own_session in (True, False):
         proc = subprocess.Popen(["true"], start_new_session=own_session)
         deadline = time.time() + 5
-        while subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True,
-                             text=True).stdout.strip() != "Z" and time.time() < deadline:
+        while not subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True,
+                             text=True).stdout.startswith("Z") and time.time() < deadline:
             time.sleep(0.02)
         print(own_session, "zombie" if time.time() < deadline else "not seen as a zombie")
         assert time.time() < deadline
@@ -198,9 +199,10 @@ def test_kill_process_group_kills_a_child_that_outlives_its_leader():
 
     from orchestrator.tools.core import kill_process_group
 
-    def state(pid):
-        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+    def state(pid):  # "" (gone), "Z" (a zombie, whatever flags ps adds on Linux) or what ps prints
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
                               text=True).stdout.strip()
+        return "Z" if stat.startswith("Z") else stat
 
     proc = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!"], start_new_session=True,
                             stdout=subprocess.PIPE, text=True)

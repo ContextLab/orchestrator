@@ -177,14 +177,22 @@ def test_run_pad_list_holds_only_the_pads_files(tmp_path):
 
 
 def test_lock_file_case_variants_refused(tmp_path):
+    """A name that is ``.lock`` in any case is refused everywhere. ``MEMORY.JSON`` is refused where
+    names differing only in case are one file (macOS, Windows); where they are different files
+    (Linux) the pad may use it as its own. On both, the lock file and the memory stay as they were."""
     ctx = make_ctx(tmp_path)
     call(ctx, "scratchpad", action="write", text="n")
     call(ctx, "memory", action="set", key="k", value="v")
     pad = ctx.workspace / ".scratch/run"
     inode = (pad / ".lock").stat().st_ino
+    same_file = (pad / "MEMORY.JSON").exists()  # the volume ignores case
+    print("case-insensitive volume:", same_file)
     for path in (".LOCK", ".Lock", "MEMORY.JSON"):
-        for action in ("write", "append", "delete", "read"):
-            with pytest.raises(ToolError, match="may use"):
+        for action in ("write", "append", "read", "delete"):
+            if same_file or path != "MEMORY.JSON":
+                with pytest.raises(ToolError, match="may use"):
+                    call(ctx, "scratchpad", action=action, path=path, text="t")
+            else:
                 call(ctx, "scratchpad", action=action, path=path, text="t")
     assert (pad / ".lock").stat().st_ino == inode
     assert call(ctx, "memory", action="get", key="k")["value"] == "v"
