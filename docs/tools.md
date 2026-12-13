@@ -2390,7 +2390,7 @@ Search and fetch pages, download files, call HTTP APIs, drive a browser, and loo
 | [`stock_quote`](#stock_quote) | Latest price of a stock, ETF or index (``AAPL``, ``MSFT``, ``^GSPC``) from Yahoo Finance's public data, no key needed. |
 | [`weather`](#weather) | Daily weather forecast for a place (Open-Meteo, no key needed): ``place`` is a name such as ``Boston, MA`` or ``Paris, France``; ``days`` is 1 to 16 (default 3). |
 | [`web_fetch`](#web_fetch) | Fetch a web page and return it. |
-| [`web_search`](#web_search) | Search the web (DuckDuckGo). |
+| [`web_search`](#web_search) | Search the web (through the ddgs library's search backends). |
 | [`wikipedia`](#wikipedia) | Look up Wikipedia (MediaWiki API). |
 
 ### `browser`
@@ -2600,7 +2600,12 @@ Example:
 
 ### `web_search`
 
-Search the web (DuckDuckGo). Returns titles, URLs and snippets.
+Search the web (through the ddgs library's search backends). Returns titles, URLs and snippets.
+
+The backends (Yahoo, Startpage, DuckDuckGo, Brave and others, encyclopedias last) are asked one at
+a time, twice round if need be, until ``max_results`` results (at most 20) are found. An empty list
+means the backends that answered found nothing; when every backend refused or failed, that is an
+error.
 
 | parameter | type | required | default |
 |-|-|-|-|

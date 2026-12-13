@@ -239,12 +239,15 @@ def test_web_fetch_returns_xml_feeds_as_text(ctx):
 
 
 @pytest.mark.network
-def test_web_search_real_query(ctx):
-    result = call(ctx, "web_search", query="Python programming language", max_results=3)
-    print(result)
-    if not result["results"]:
-        pytest.skip("search backend returned no results (rate limited?)")
-    assert all(r["url"].startswith("http") for r in result["results"])
+@pytest.mark.parametrize("query", ["python asyncio tutorial", "Lab Streaming Layer pylsl documentation",
+                                   "Dartmouth College"])
+def test_web_search_finds_results_for_ordinary_queries(ctx, query):
+    """Ordinary queries have answers: a backend that refuses or returns nothing must not end the
+    search with an empty list."""
+    result = call(ctx, "web_search", query=query, max_results=5)
+    print(query, result)
+    assert 1 <= len(result["results"]) <= 5
+    assert all(r["url"].startswith(("http://", "https://")) and r["title"] for r in result["results"])
 
 
 def test_web_fetch_rejects_non_http(ctx):

@@ -183,25 +183,51 @@ class WebSearchResult(TypedDict):
     results: list[SearchHit]
 
 
+SEARCH_ROUNDS = 2  # a backend's answer can be a page of another layout or a block page: ask again
+_ENCYCLOPEDIAS = ("wikipedia", "grokipedia")  # ddgs backends that find only articles named like the query
+
+
 async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
-    """Search the web (DuckDuckGo). Returns titles, URLs and snippets."""
-    from ddgs import DDGS
+    """Search the web (through the ddgs library's search backends). Returns titles, URLs and snippets.
 
-    def search() -> list[dict[str, Any]]:
-        return list(DDGS().text(query, max_results=max(1, min(max_results, 20))))
+    The backends (Yahoo, Startpage, DuckDuckGo, Brave and others, encyclopedias last) are asked one at
+    a time, twice round if need be, until ``max_results`` results (at most 20) are found. An empty list
+    means the backends that answered found nothing; when every backend refused or failed, that is an
+    error."""
+    from ddgs.engines import ENGINES
 
-    try:
-        hits = await asyncio.to_thread(search)
-    except Exception as exc:  # the search backend raises its own exception types
-        if "no results found" in str(exc).lower():
-            return {"results": []}  # an answer, not a failure: the pipeline decides what to do
-        raise ToolError(f"search failed: {type(exc).__name__}: {exc}") from exc
-    results: list[SearchHit] = []
-    for hit in hits:
-        url = hit.get("href") or hit.get("url") or ""
-        if url.startswith(("http://", "https://")):
-            results.append({"title": hit.get("title", ""), "url": url, "snippet": hit.get("body", "")})
-    return {"results": results}
+    limit = max(1, min(max_results, 20))
+    names = sorted(ENGINES["text"], key=lambda name: name in _ENCYCLOPEDIAS)
+
+    def search() -> tuple[dict[str, SearchHit], dict[str, str]]:
+        found: dict[str, SearchHit] = {}
+        failed: dict[str, str] = {}  # backend: why, for those that never answered
+        for _ in range(SEARCH_ROUNDS):
+            for name in names:
+                try:
+                    hits = ENGINES["text"][name](timeout=5).search(query)
+                except Exception as exc:  # the backends raise their own exception types
+                    failed.setdefault(name, f"{type(exc).__name__}: {exc}"[:200])
+                    continue
+                if hits is None:  # an answer other than 200 OK, such as 429 or 202 (too many searches)
+                    failed.setdefault(name, "refused the search")
+                    continue
+                failed.pop(name, None)
+                for hit in hits:
+                    if hit.href.startswith(("http://", "https://")):
+                        found.setdefault(hit.href, {"title": hit.title, "url": hit.href, "snippet": hit.body})
+                if len(found) >= limit:
+                    return found, failed
+            if found:
+                break
+        return found, failed
+
+    found, failed = await asyncio.to_thread(search)
+    if not found and len(failed) == len(names):
+        raise ToolError("search failed: every backend refused or failed ("
+                        + "; ".join(f"{name}: {why}" for name, why in failed.items())
+                        + "): try again in a minute")
+    return {"results": list(found.values())[:limit]}
 
 
 # content types that are text even though they are not text/*: JSON and XML APIs (Atom, RSS), CSV, YAML
