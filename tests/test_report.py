@@ -72,7 +72,8 @@ def test_report_shows_nested_records_and_empty_values(tmp_path):
     assert "## Files written" not in text
 
 
-@pytest.mark.skipif(shutil.which("pandoc") is None, reason="pandoc is not installed")
+@pytest.mark.skipif(shutil.which("pandoc") is None or shutil.which("pdflatex") is None,
+                    reason="needs pandoc and pdflatex")
 def test_pdf_report_is_a_real_pdf(write_pipeline):
     p = write_pipeline(PIPELINE)
     result = run(p, {"customer": "Ada"}, runs_dir=p.base_dir / "runs", echo=None, pdf=True)
@@ -82,8 +83,8 @@ def test_pdf_report_is_a_real_pdf(write_pipeline):
     assert data.startswith(b"%PDF-") and len(data) > 5000
 
 
-@pytest.mark.skipif(shutil.which("pandoc") is None or shutil.which("pdftotext") is None,
-                    reason="needs pandoc and pdftotext")
+@pytest.mark.skipif(any(shutil.which(p) is None for p in ("pandoc", "pdflatex", "pdftotext")),
+                    reason="needs pandoc, pdflatex and pdftotext")
 def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     from orchestrator.report import report_pdf
     secret = tmp_path / "secret.tex"
@@ -103,8 +104,8 @@ def test_pdf_report_treats_raw_latex_in_outputs_as_text(tmp_path):
     assert "TOPSECRET" not in text and "and $x$" in text  # TeX math is shown as typed, not run
 
 
-@pytest.mark.skipif(shutil.which("pandoc") is None or shutil.which("pdfimages") is None,
-                    reason="needs pandoc and pdfimages")
+@pytest.mark.skipif(any(shutil.which(p) is None for p in ("pandoc", "pdflatex", "pdfimages")),
+                    reason="needs pandoc, pdflatex and pdfimages")
 def test_pdf_report_draws_images_only_from_the_workspace(tmp_path):
     from orchestrator.report import report_pdf
     ws = tmp_path / "ws"
