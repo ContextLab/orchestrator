@@ -199,8 +199,9 @@ class WebSearchResult(TypedDict):
 
 
 # the library's automatic choice first; when it finds nothing, each backend by name, as "auto" can
-# stop before it reaches the one backend that is answering
-SEARCH_BACKENDS = ("auto", "yahoo", "duckduckgo", "brave", "mojeek", "startpage")
+# stop before it reaches the one backend that is answering; then "auto" twice more, as a throttled
+# address gets an answer from it in about two tries of three while every named backend refuses
+SEARCH_BACKENDS = ("auto", "yahoo", "duckduckgo", "brave", "mojeek", "startpage", "auto", "auto")
 
 
 async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
@@ -208,7 +209,8 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     URLs and snippets.
 
     The library chooses the backends first; when that finds nothing, each backend is asked by name
-    in turn, as they often refuse or answer nothing while another one gives results. An empty list
+    in turn, and then the library chooses twice more, as backends often refuse or answer nothing
+    while another one, or a later try, gives results. An empty list
     means none of them found anything (a backend that timed out counts as finding nothing); a
     search in which every one failed with another error (no connection, say) is an error.
     ``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
@@ -479,7 +481,7 @@ async def http_request(method: str, url: str, headers: str | None = None, json: 
 # ------------------------------------------------------------------ browser
 _BROWSER_ACTIONS = ("open", "click", "type", "text", "screenshot")
 _NO_BROWSER = ("the browser is not installed: run `playwright install chromium` "
-               "(the Python package comes with orchestrator[browser])")
+               "(the Python package comes with py-orc[browser])")
 
 
 class BrowserResult(TypedDict):
