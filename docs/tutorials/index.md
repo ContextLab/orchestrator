@@ -14,8 +14,16 @@ suite validates them, and the outputs shown come from real runs.
 | [5. Composing pipelines](05-composing.md) | a translation checker, and a pipeline that an agent writes | sub-pipelines, generated pipelines, `on_error` and `$errors` |
 | [6. Flow charts](06-flow-charts.md) | a clickable chart of the headline workshop | `orchestrator plot`, reading data flow |
 
-To run the tutorials as written, you need an Anthropic key (each run costs a few cents at most). To
-use another provider, add `-m provider:model` to any command.
+To run the tutorials, install orchestrator (`pip install py-orc`) and clone the repository for the
+pipeline files; the commands are run from its top folder:
+
+```bash
+git clone https://github.com/ContextLab/orchestrator.git
+cd orchestrator
+```
+
+To run the tutorials as written, you also need an Anthropic key (each run costs a few cents at
+most). To use another provider, add `-m provider:model` to any command.
 
 ```{toctree}
 :hidden:

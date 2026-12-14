@@ -87,10 +87,31 @@ orchestrator run fact-check.yaml -i claim="Honey never spoils"
 ## Install
 
 ```bash
-pip install -e .              # Python 3.11+
-pip install -e '.[examples]'  # also the data libraries some examples' agents use (pandas, matplotlib)
+pip install py-orc
+```
+
+or upgrade an existing installation:
+
+```bash
+pip install --upgrade py-orc
+```
+
+To install the development version from this repository:
+
+```bash
+pip install --upgrade git+https://github.com/ContextLab/orchestrator.git
+```
+
+The package installs as `py-orc`; the Python module and the command are both `orchestrator`.
+Python 3.11 or later is required. Then set a key for at least one model provider:
+
+```bash
 export ANTHROPIC_API_KEY=...  # and/or OPENAI_API_KEY, or run a local model in LM Studio
 ```
+
+The [examples](https://github.com/ContextLab/orchestrator/tree/main/examples/) and the tutorials' pipelines are files in this repository; to run them,
+clone it (`git clone https://github.com/ContextLab/orchestrator.git`) and run the commands from its
+top folder. Some examples' agents use pandas and matplotlib: `pip install "py-orc[examples]"`.
 
 ## Use
 
@@ -114,11 +135,11 @@ print(result.outputs, result.usage)
 ```
 
 Documentation, with tutorials, is at **<https://orc.readthedocs.io>**. The full syntax is in
-[docs/pipelines.md](docs/pipelines.md).
+[docs/pipelines.md](https://orc.readthedocs.io/en/latest/pipelines.html).
 
 ## Examples
 
-Each folder under [`examples/`](examples/) contains:
+Each folder under [`examples/`](https://github.com/ContextLab/orchestrator/tree/main/examples/) contains:
 
 - a pipeline
 - its inputs
@@ -127,21 +148,23 @@ Each folder under [`examples/`](examples/) contains:
 
 | example | what it shows |
 |-|-|
-| [fact-check](examples/fact-check/) | the example above: every quoted piece of evidence is checked against the fetched page |
-| [verified-report](examples/verified-report/) | research report in which every quote is checked against the fetched source |
-| [review-panel](examples/review-panel/) | parallel reviewers critique a document; the editor's report is reviewed |
-| [quiz-maker](examples/quiz-maker/) | quiz questions kept only if an independent solver gets them right |
-| [software-team](examples/software-team/) | architect → parallel engineers → test-fix loop → review |
-| [bug-fixer](examples/bug-fixer/) | diagnose and patch until the (untouchable) tests pass |
-| [code-review-with-tests](examples/code-review-with-tests/) | findings kept only when a new test proves them |
-| [structured-extraction](examples/structured-extraction/) | parallel typed extraction scored against ground truth |
-| [rubric-grading](examples/rubric-grading/) | two graders in parallel, adjudication only when they disagree |
-| [data-analysis](examples/data-analysis/) | analysis code is run, and every number in the report is traced to results |
-| [pipeline-builder](examples/pipeline-builder/) | a description becomes a validated pipeline, which is then run |
+| [fact-check](https://github.com/ContextLab/orchestrator/tree/main/examples/fact-check/) | the example above: every quoted piece of evidence is checked against the fetched page |
+| [verified-report](https://github.com/ContextLab/orchestrator/tree/main/examples/verified-report/) | research report in which every quote is checked against the fetched source |
+| [review-panel](https://github.com/ContextLab/orchestrator/tree/main/examples/review-panel/) | parallel reviewers critique a document; the editor's report is reviewed |
+| [quiz-maker](https://github.com/ContextLab/orchestrator/tree/main/examples/quiz-maker/) | quiz questions kept only if an independent solver gets them right |
+| [software-team](https://github.com/ContextLab/orchestrator/tree/main/examples/software-team/) | architect → parallel engineers → test-fix loop → review |
+| [bug-fixer](https://github.com/ContextLab/orchestrator/tree/main/examples/bug-fixer/) | diagnose and patch until the (untouchable) tests pass |
+| [code-review-with-tests](https://github.com/ContextLab/orchestrator/tree/main/examples/code-review-with-tests/) | findings kept only when a new test proves them |
+| [structured-extraction](https://github.com/ContextLab/orchestrator/tree/main/examples/structured-extraction/) | parallel typed extraction scored against ground truth |
+| [rubric-grading](https://github.com/ContextLab/orchestrator/tree/main/examples/rubric-grading/) | two graders in parallel, adjudication only when they disagree |
+| [data-analysis](https://github.com/ContextLab/orchestrator/tree/main/examples/data-analysis/) | analysis code is run, and every number in the report is traced to results |
+| [pipeline-builder](https://github.com/ContextLab/orchestrator/tree/main/examples/pipeline-builder/) | a description becomes a validated pipeline, which is then run |
 
 ## Development
 
 ```bash
+git clone https://github.com/ContextLab/orchestrator.git
+cd orchestrator
 pip install -e '.[dev]'
 pytest -m "not live and not network"   # fast, deterministic tests
 pytest                                 # also runs live tests against available models

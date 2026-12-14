@@ -177,7 +177,7 @@ async def run_notebook(path: str, timeout: float = 600, *, context: ToolContext)
             raise ToolError(f"the notebook timed out after {timeout:.0f}s: raise timeout or shorten the "
                             "slow cell") from exc
         raise ToolError(f"could not run {path} ({type(exc).__name__}: {exc}): check that ipykernel is "
-                        "installed (pip install 'orchestrator[notebooks]')") from exc
+                        "installed (pip install 'py-orc[notebooks]')") from exc
     cells: list[NotebookCell] = []
     budget = MAX_OUTPUT_CHARS
     for index, cell in enumerate(notebook.cells):

@@ -77,7 +77,7 @@ def test_python_env_unknown_package_is_a_tool_error(ctx):
 
 # --------------------------------------------------------------------------- run_notebook
 def write_notebook(ctx, name, sources):
-    hint = "{} is not installed: pip install 'orchestrator[notebooks]'"
+    hint = "{} is not installed: pip install 'py-orc[notebooks]'"
     nbformat = pytest.importorskip("nbformat", reason=hint.format("nbformat"))
     pytest.importorskip("nbclient", reason=hint.format("nbclient"))
     pytest.importorskip("ipykernel", reason=hint.format("ipykernel"))
@@ -122,7 +122,7 @@ def test_run_notebook_errors(ctx):
     with pytest.raises(ToolError, match="no such file"):
         call(ctx, "run_notebook", path="missing.ipynb")
     (ctx.workspace / "broken.ipynb").write_text("not json")
-    pytest.importorskip("nbformat", reason="nbformat is not installed: pip install 'orchestrator[notebooks]'")
+    pytest.importorskip("nbformat", reason="nbformat is not installed: pip install 'py-orc[notebooks]'")
     with pytest.raises(ToolError, match="not a valid notebook"):
         call(ctx, "run_notebook", path="broken.ipynb")
     with pytest.raises(ToolError, match="outside the workspace"):

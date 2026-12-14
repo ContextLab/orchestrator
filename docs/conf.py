@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 project = "orchestrator"
 author = "Contextual Dynamics Laboratory"
 copyright = "2026, Contextual Dynamics Laboratory"
-release = _version("orchestrator")
+release = _version("py-orc")
 
 extensions = [
     "myst_parser",

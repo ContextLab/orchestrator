@@ -8,7 +8,7 @@ does, its parameters and result, the optional libraries and programs it needs, a
 `orchestrator tool list` prints the same tools with a one-line summary.
 
 A parameter that is **not required** has a default: leave it out of a tool step, or pass null. A
-tool's **extra** is an optional install of orchestrator (`pip install "orchestrator[audio]"`); it is
+tool's **extra** is an optional install of orchestrator (`pip install "py-orc[audio]"`); it is
 installed on demand the first time the tool needs it, unless `ORCHESTRATOR_AUTO_INSTALL` forbids
 that. A **program** is installed separately (`brew`, `apt` or `conda`); a tool that cannot find one
 fails with the command that installs it.
@@ -2639,7 +2639,8 @@ Search the web (with the ddgs library, which asks several search backends). Retu
 URLs and snippets.
 
 The library chooses the backends first; when that finds nothing, each backend is asked by name
-in turn, as they often refuse or answer nothing while another one gives results. An empty list
+in turn, and then the library chooses twice more, as backends often refuse or answer nothing
+while another one, or a later try, gives results. An empty list
 means none of them found anything (a backend that timed out counts as finding nothing); a
 search in which every one failed with another error (no connection, say) is an error.
 ``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
