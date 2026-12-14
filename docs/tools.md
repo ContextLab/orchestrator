@@ -2638,10 +2638,10 @@ Example:
 Search the web (with the ddgs library, which asks several search backends). Returns titles,
 URLs and snippets.
 
-A search that finds nothing is asked again after a short pause, up to three times in all, as
-the backends often refuse or answer nothing at one moment and give results the next. An empty
-list means no round found anything (a backend that timed out counts as finding nothing); a
-search whose every round failed with another error (no connection, say) is an error.
+The library chooses the backends first; when that finds nothing, each backend is asked by name
+in turn, as they often refuse or answer nothing while another one gives results. An empty list
+means none of them found anything (a backend that timed out counts as finding nothing); a
+search in which every one failed with another error (no connection, say) is an error.
 ``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
 
 Unreliable: the backends are free and now and then all refuse, so an empty list does not show

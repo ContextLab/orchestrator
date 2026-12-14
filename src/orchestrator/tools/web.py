@@ -20,7 +20,6 @@ import ipaddress
 import json as _json
 import os
 import re
-import time
 import urllib.parse
 import urllib.request
 import zlib
@@ -199,18 +198,19 @@ class WebSearchResult(TypedDict):
     results: list[SearchHit]
 
 
-SEARCH_ROUNDS = 3  # the library's backends often answer nothing at one moment and results the next
-SEARCH_PAUSE = 2.0  # seconds before the second round; twice that before the third
+# the library's automatic choice first; when it finds nothing, each backend by name, as "auto" can
+# stop before it reaches the one backend that is answering
+SEARCH_BACKENDS = ("auto", "yahoo", "duckduckgo", "brave", "mojeek", "startpage")
 
 
 async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     """Search the web (with the ddgs library, which asks several search backends). Returns titles,
     URLs and snippets.
 
-    A search that finds nothing is asked again after a short pause, up to three times in all, as
-    the backends often refuse or answer nothing at one moment and give results the next. An empty
-    list means no round found anything (a backend that timed out counts as finding nothing); a
-    search whose every round failed with another error (no connection, say) is an error.
+    The library chooses the backends first; when that finds nothing, each backend is asked by name
+    in turn, as they often refuse or answer nothing while another one gives results. An empty list
+    means none of them found anything (a backend that timed out counts as finding nothing); a
+    search in which every one failed with another error (no connection, say) is an error.
     ``max_results`` is at most 20. The library's ``DDGS_PROXY`` environment variable is honoured.
 
     Unreliable: the backends are free and now and then all refuse, so an empty list does not show
@@ -221,17 +221,16 @@ async def web_search(query: str, max_results: int = 10) -> WebSearchResult:
     from ddgs.exceptions import TimeoutException
 
     def search() -> list[dict[str, Any]]:
-        errors: list[Exception] = []  # of the rounds that failed with an error, not "No results found."
-        for round_ in range(SEARCH_ROUNDS):
-            time.sleep(round_ * SEARCH_PAUSE)  # backends that refused a moment ago answer after a pause
+        errors: list[Exception] = []  # of the backends that failed with an error, not "No results found."
+        for backend in SEARCH_BACKENDS:
             try:
-                return DDGS().text(query, backend="auto", max_results=max(1, min(max_results, 20)))
-            except TimeoutException:  # a slow backend, while the others found nothing
+                return DDGS().text(query, backend=backend, max_results=max(1, min(max_results, 20)))
+            except TimeoutException:  # a slow backend: the next one is asked
                 continue
             except Exception as exc:  # the library raises its own exception types
                 if "no results found" not in str(exc).lower():
                     errors.append(exc)
-        if len(errors) < SEARCH_ROUNDS:  # some round found nothing, without an error
+        if len(errors) < len(SEARCH_BACKENDS):  # some backend found nothing, without an error
             return []
         raise ToolError(f"search failed: {type(errors[-1]).__name__}: {errors[-1]}: "
                         f"{_IF_IT_FAILS}") from errors[-1]
