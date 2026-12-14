@@ -410,7 +410,7 @@ use by name.
 A pipeline can use the tools of [MCP](https://modelcontextprotocol.io) servers. List each server under
 `mcp:`, either as a command to start (it talks over stdin and stdout) or as the URL of a running server
 (streamable HTTP). A server's tools are named `<server>.<tool>`, and steps use them like any other
-tool. This needs the `mcp` extra (`pip install "orchestrator[mcp]"`).
+tool. This needs the `mcp` extra (`pip install "py-orc[mcp]"`).
 
 ```yaml
 mcp:

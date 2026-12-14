@@ -15,7 +15,7 @@ PENGUINS = Path(__file__).parent.parent / "fixtures" / "penguins_messy.csv"
 
 
 def need(module: str, extra: str) -> None:
-    pytest.importorskip(module, reason=f"{module} is not installed: pip install 'orchestrator[{extra}]'")
+    pytest.importorskip(module, reason=f"{module} is not installed: pip install 'py-orc[{extra}]'")
 
 
 def call(ctx: ToolContext, name: str, **args):
@@ -78,7 +78,7 @@ def test_sql_query_joins_two_csvs(ctx):
 
 
 def test_sql_query_parquet_view(ctx):
-    duckdb = pytest.importorskip("duckdb", reason="duckdb is not installed: pip install 'orchestrator[data]'")
+    duckdb = pytest.importorskip("duckdb", reason="duckdb is not installed: pip install 'py-orc[data]'")
     con = duckdb.connect()
     con.execute(
         f"COPY (SELECT range AS n FROM range(5)) TO '{ctx.workspace / 'nums.parquet'}' (FORMAT parquet)"

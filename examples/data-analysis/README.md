@@ -10,7 +10,7 @@ require, are in `inputs/questions.md`. Question 5 has a known twist: pooling the
 the sign of the bill-length/bill-depth correlation.
 
 Requires `pandas` and `matplotlib` in the orchestrator's environment
-(`uv pip install pandas matplotlib`), because `run_python` uses that interpreter.
+(`pip install "py-orc[examples]"`), because `run_python` uses that interpreter.
 
 ## Steps
 1. `data` (function): copies the CSV into the workspace and loads the questions.

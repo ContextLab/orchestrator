@@ -5,9 +5,29 @@
 Orchestrator needs Python 3.11 or newer.
 
 ```bash
+pip install py-orc
+```
+
+or upgrade an existing installation:
+
+```bash
+pip install --upgrade py-orc
+```
+
+To install the development version from the repository:
+
+```bash
+pip install --upgrade git+https://github.com/ContextLab/orchestrator.git
+```
+
+The package installs as `py-orc`; the Python module and the command are both `orchestrator`.
+
+The [tutorials](tutorials/index.md) and [examples](examples.md) run pipelines that are files in the
+repository. To follow them, clone it and run their commands from its top folder:
+
+```bash
 git clone https://github.com/ContextLab/orchestrator.git
 cd orchestrator
-pip install -e .
 ```
 
 Optional extras:
@@ -22,12 +42,12 @@ Optional extras:
 | `video-local` | the libraries `generate_video` needs with `model="local"` (Wan 2.2 5B on an Apple or CUDA GPU: diffusers, torch, transformers and others) |
 | `all` | the libraries of every tool category above, `video-local` included (which covers `examples` too); not `dev`, `docs` or `build` |
 
-To install one, run for example `pip install -e '.[examples]'`.
+To install one, run for example `pip install "py-orc[examples]"`.
 
 Tool libraries are installed on demand: the first time a tool needs one, Orchestrator installs it
 (with [snoozy](https://github.com/ContextLab/snoozy)) and prints a line to standard error. To turn
 this off, set `ORCHESTRATOR_AUTO_INSTALL=0` or call `orchestrator.set_autoinstall(False)`; a tool that
-needs a missing library then fails with the `pip install "orchestrator[extra]"` command to run.
+needs a missing library then fails with the `pip install "py-orc[extra]"` command to run.
 
 ## Choose a model
 

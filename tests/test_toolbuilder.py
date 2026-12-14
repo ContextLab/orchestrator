@@ -221,7 +221,7 @@ for check in (lambda: tool_passes_tests({{"code": {CODE!r}, "tests": {TESTS!r}}}
     assert proc.returncode == 0
     lines = proc.stdout.splitlines()
     assert len(lines) == 2 and all(line.startswith("ToolError:") for line in lines)
-    assert all('pip install "orchestrator[build]"' in line for line in lines)
+    assert all('pip install "py-orc[build]"' in line for line in lines)
 
 
 def test_save_tool_writes_both_files_where_pipelines_find_them(tmp_path):

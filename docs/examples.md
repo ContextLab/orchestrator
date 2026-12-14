@@ -10,7 +10,12 @@ Each example is a complete pipeline in
 The examples' claims are checked by code wherever possible: quotes against fetched pages, tests that
 actually run, and scores against ground truth the models never see.
 
+To run one, install orchestrator (`pip install py-orc`), clone the repository and run from its top
+folder:
+
 ```bash
+git clone https://github.com/ContextLab/orchestrator.git
+cd orchestrator
 orchestrator run examples/<name>/pipeline.yaml
 ```
 

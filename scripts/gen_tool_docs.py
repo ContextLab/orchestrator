@@ -30,7 +30,7 @@ does, its parameters and result, the optional libraries and programs it needs, a
 `orchestrator tool list` prints the same tools with a one-line summary.
 
 A parameter that is **not required** has a default: leave it out of a tool step, or pass null. A
-tool's **extra** is an optional install of orchestrator (`pip install "orchestrator[audio]"`); it is
+tool's **extra** is an optional install of orchestrator (`pip install "py-orc[audio]"`); it is
 installed on demand the first time the tool needs it, unless `ORCHESTRATOR_AUTO_INSTALL` forbids
 that. A **program** is installed separately (`brew`, `apt` or `conda`); a tool that cannot find one
 fails with the command that installs it.

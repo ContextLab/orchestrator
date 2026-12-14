@@ -7,7 +7,7 @@ from types import ModuleType
 import snoozy
 
 _LAZY = snoozy.LazyImporter(
-    "orchestrator",
+    "py-orc",  # the distribution name: what pip installs
     env_var="ORCHESTRATOR_AUTO_INSTALL",
     set_autoinstall_name="orchestrator.set_autoinstall",
 )
@@ -16,7 +16,7 @@ set_autoinstall = _LAZY.set_autoinstall
 
 
 def lazy_import(module: str, extra: str, purpose: str) -> ModuleType:
-    """Import ``module``, installing the ``orchestrator[extra]`` libraries if allowed (else ToolError)."""
+    """Import ``module``, installing the ``py-orc[extra]`` libraries if allowed (else ToolError)."""
     try:
         return _LAZY.lazy_import(module, extra, purpose)
     except ImportError as exc:
